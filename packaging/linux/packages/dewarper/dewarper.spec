@@ -4,7 +4,7 @@
 
 Name:           dewarper
 Version:        1.0.0
-Release:        1%{?dist}
+Release:        2%{?dist}
 Summary:        Automatic page dewarping software
 License:        MIT-0 AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND MIT AND MPL-2.0 AND Zlib
 URL:            https://github.com/dbenjaminmiller/dewarper
@@ -23,6 +23,12 @@ BuildRequires:  pkgconfig(MagickWand)
 BuildRequires:  pkgconfig(gio-2.0)
 BuildRequires:  pkgconfig(gtk+-3.0)
 BuildRequires:  pkgconfig(libglog)
+%if 0%{?fedora}
+BuildRequires:  cmake(gflags)
+%endif
+%if 0%{?suse_version}
+BuildRequires:  pkgconfig(libcurl)
+%endif
 BuildRequires:  pkgconfig(libtiff-4)
 BuildRequires:  pkgconfig(libzstd)
 BuildRequires:  pkgconfig(nlohmann_json)
@@ -83,5 +89,8 @@ DESTDIR=%{buildroot} cmake --install build
 %{_datadir}/dewarper/models
 
 %changelog
+* Tue Dec 08 2026 Daniel Benjamin Miller <dbmiller@dbmiller.org> - 1.0.0-2
+- Build with gflags-devel on Fedora and libcurl-devel on openSUSE.
+
 * Mon Dec 07 2026 Daniel Benjamin Miller <dbmiller@dbmiller.org> - 1.0.0-1
 - Initial release.
