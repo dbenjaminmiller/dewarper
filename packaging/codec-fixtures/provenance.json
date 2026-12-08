@@ -1,0 +1,31 @@
+{
+  "purpose": "Synthetic decoder dependency checks only; no page analysis or image-quality ground truth.",
+  "image": {
+    "width": 160,
+    "height": 240,
+    "content": "uniform white"
+  },
+  "recipe": {
+    "jp2": "PIL.Image.new(\"RGB\", (160,240), \"white\").save(output, format=\"JPEG2000\")",
+    "exr": "cv2.imwrite(output.exr, numpy.ones((240,160,3), dtype=numpy.float32)); OPENCV_IO_ENABLE_OPENEXR=1",
+    "other": "Create a 160x240 white PNG with magick -size 160x240 xc:white; convert to each named format. TIFF uses LZW and MIFF uses Zip compression."
+  },
+  "storage": "Base64-encoded fixed fixture bytes; decode before checking SHA256SUMS.",
+  "reproducibility": "Tool and codec versions or timestamps can alter encoded bytes. The listed hashes identify these exact test inputs, not a cross-version regeneration promise.",
+  "decoded_sha256": {
+    "blank.avif": "b7b8f507f6b914c05cc2e312c92cfc67bdeb53b8cad52854dceb103574ed1700",
+    "blank.exr": "f1ac88f48620dd05d9649fff523eee2c62ad5d8d3b48cfb4a6421488e0528046",
+    "blank.heic": "3cdbac492c77f2c791342753e30ea64aa9810902dacf1b1f6bcdb8e2ee62a812",
+    "blank.jp2": "0014ba2a11a34e4d9999e437b0395e2d8ba67a27059eb5f831a9a12ea01b8b0d",
+    "blank.jpg": "71d03ec723b6e7187dc41beaffa90508a9cdd622846f9f9c9774f04653812510",
+    "blank.miff": "26c6eb6e7c269b055df6f24c5a00ace10a2f00cd66e95cce364d1905b686cfcd",
+    "blank.png": "a401a50883b3dc6ea87d503e4f7fbe482f52ca58972a8e816d028091de9c302b",
+    "blank.tif": "c7c78de37ee9c183d4497de47dbf4f25ef0a839b56ce855d901248905dff0d06",
+    "blank.webp": "ca7de4a0ac41a5c2c814f49eb7604218cfb81df55b17bef5ee13dfefa0503e39"
+  },
+  "generators": {
+    "jpg2000": "Pillow 12.3.0",
+    "openexr": "OpenCV 5.0.0",
+    "other": "ImageMagick 7.1.2-32 Q16-HDRI aarch64"
+  }
+}

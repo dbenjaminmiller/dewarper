@@ -1,0 +1,15 @@
+Source: dewarper-dawn-onnxruntime
+Section: libdevel
+Priority: optional
+Maintainer: Daniel Benjamin Miller <dbmiller@dbmiller.org>
+Build-Depends: debhelper-compat (= 13), cmake, ninja-build, python3
+Standards-Version: 4.6.0
+Homepage: https://github.com/dbenjaminmiller/dewarper
+Rules-Requires-Root: no
+
+Package: dewarper-dawn-onnxruntime
+Architecture: amd64 arm64
+Depends: ${misc:Depends}
+Description: Automatic page dewarping software (Dawn and ONNX Runtime)
+ Dewarper is a program for flattening and correcting photographs of sheet music
+ and other documents.

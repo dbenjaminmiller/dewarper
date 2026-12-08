@@ -1,0 +1,131 @@
+{
+  "jpeg-turbo": {
+    "version": "3.2.0",
+    "url": "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.0/libjpeg-turbo-3.2.0.tar.gz",
+    "tag": null,
+    "revision": null,
+    "using": null,
+    "checksum": "6f30092cef9fb839779646608f4ee14ae3cbac989c47fa05e841b0841f09878e"
+  },
+  "libpng": {
+    "version": "1.6.58",
+    "url": "https://downloads.sourceforge.net/project/libpng/libpng16/1.6.58/libpng-1.6.58.tar.xz",
+    "tag": null,
+    "revision": null,
+    "using": null,
+    "checksum": "28eb403f51f0f7405249132cecfe82ea5c0ef97f1b32c5a65828814ae0d34775"
+  },
+  "libtiff": {
+    "version": "4.7.2",
+    "url": "https://download.osgeo.org/libtiff/tiff-4.7.2.tar.gz",
+    "tag": null,
+    "revision": null,
+    "using": null,
+    "checksum": "672bd7d10aee4606171afb864f3570b83340f6a33e2c186dc0512f7145ffdf6a"
+  },
+  "zstd": {
+    "version": "1.5.7",
+    "url": "https://github.com/facebook/zstd/archive/refs/tags/v1.5.7.tar.gz",
+    "tag": null,
+    "revision": null,
+    "using": null,
+    "checksum": "37d7284556b20954e56e1ca85b80226768902e2edabd3b649e9e72c0c9012ee3"
+  },
+  "xz": {
+    "version": "5.8.4",
+    "url": "https://github.com/tukaani-project/xz/releases/download/v5.8.4/xz-5.8.4.tar.gz",
+    "tag": null,
+    "revision": null,
+    "using": null,
+    "checksum": "0014c7886930454fe8bd4228665b51af55eeae560ea135c9c4cd33f55b2591d9"
+  },
+  "openjpeg": {
+    "version": "2.5.4",
+    "url": "https://github.com/uclouvain/openjpeg/archive/refs/tags/v2.5.4.tar.gz",
+    "tag": null,
+    "revision": null,
+    "using": null,
+    "checksum": "a695fbe19c0165f295a8531b1e4e855cd94d0875d2f88ec4b61080677e27188a"
+  },
+  "little-cms2": {
+    "version": "2.19.1",
+    "url": "https://downloads.sourceforge.net/project/lcms/lcms/2.19.1/lcms2-2.19.1.tar.gz",
+    "tag": null,
+    "revision": null,
+    "using": null,
+    "checksum": "bfc54f7bab59fbc921012014a8032e4cba4abd46db47d46b76416a8c0b2815c8"
+  },
+  "freetype": {
+    "version": "2.14.3",
+    "url": "https://downloads.sourceforge.net/project/freetype/freetype2/2.14.3/freetype-2.14.3.tar.xz",
+    "tag": null,
+    "revision": null,
+    "using": null,
+    "checksum": "36bc4f1cc413335368ee656c42afca65c5a3987e8768cc28cf11ba775e785a5f"
+  },
+  "libzip": {
+    "version": "1.11.4",
+    "url": "https://libzip.org/download/libzip-1.11.4.tar.xz",
+    "tag": null,
+    "revision": null,
+    "using": null,
+    "checksum": "8a247f57d1e3e6f6d11413b12a6f28a9d388de110adc0ec608d893180ed7097b"
+  },
+  "dav1d": {
+    "version": "1.5.4",
+    "url": "https://code.videolan.org/videolan/dav1d/-/archive/1.5.4/dav1d-1.5.4.tar.bz2",
+    "tag": null,
+    "revision": null,
+    "using": null,
+    "checksum": "2abfb0c89212e6e4733a54e0ae509ec00a5b845a6360946f918806e14aedb011"
+  },
+  "libavif": {
+    "version": "1.4.2",
+    "url": "https://github.com/AOMediaCodec/libavif/archive/refs/tags/v1.4.2.tar.gz",
+    "tag": null,
+    "revision": null,
+    "using": null,
+    "checksum": "2b645287340ba5a631d268b551dc2d72bd73ac33335962dd36dcdb6d8366921d"
+  },
+  "libdeflate": {
+    "version": "1.26",
+    "url": "https://github.com/ebiggers/libdeflate/archive/refs/tags/v1.26.tar.gz",
+    "tag": null,
+    "revision": null,
+    "using": null,
+    "checksum": "bba03fffc5538576213675ce6968fcff6ce2e67d82e4d5febea2d05f9f13cf85"
+  },
+  "pcre2": {
+    "version": "10.48",
+    "url": "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.48/pcre2-10.48.tar.bz2",
+    "tag": null,
+    "revision": null,
+    "using": null,
+    "checksum": "b6c68fdf6f3ac31388b50aa89ff0fc49c00c987c16e7b5146491d12003f2c8ed"
+  },
+  "openjph": {
+    "version": "0.32.0",
+    "url": "https://github.com/aous72/OpenJPH/archive/refs/tags/0.32.0.tar.gz",
+    "tag": null,
+    "revision": null,
+    "using": null,
+    "checksum": "5cb1ebe18e5ee1322d23ff2130b37562d447d1ad5586c3d16cf84be3ae30f719"
+  },
+  "aom": {
+    "version": "3.15.0",
+    "url": "https://storage.googleapis.com/aom-releases/libaom-3.15.0.tar.gz",
+    "checksum": "ea08c38ecc078bc85bb1b691020e52b06250f1a81fe7ca5b624629225081af96"
+  },
+  "webp": {
+    "version": "1.6.0",
+    "url": "https://github.com/webmproject/libwebp/archive/refs/tags/v1.6.0.tar.gz",
+    "checksum": "93a852c2b3efafee3723efd4636de855b46f9fe1efddd607e1f42f60fc8f2136",
+    "local": "output/cross-build/windows-amd64/downloads/webp.tar"
+  },
+  "libde265": {
+    "version": "1.1.3",
+    "url": "https://github.com/strukturag/libde265/releases/download/v1.1.3/libde265-1.1.3.tar.gz",
+    "checksum": "554228bd17788c99a7e63b37ab5634722190e6e2bf60c1dcb01cef328e133905",
+    "local": "output/dependency-sources/libde265-1.1.3.tar.gz"
+  }
+}

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Dewarper
+Comment=Flatten photographed music and document pages
+Exec=dewarper %F
+TryExec=dewarper
+Icon=org.dbmiller.dewarper
+Terminal=false
+StartupNotify=true
+StartupWMClass=org.dbmiller.dewarper
+Categories=Graphics;Photography;
+MimeType=application/x-dewarper-project;image/tiff;image/jpeg;image/png;image/jp2;

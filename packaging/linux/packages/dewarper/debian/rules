@@ -1,0 +1,27 @@
+#!/usr/bin/make -f
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all optimize=-lto
+export DEB_CFLAGS_MAINT_STRIP = -g
+export DEB_CXXFLAGS_MAINT_STRIP = -g
+
+dawn_onnxruntime = /usr/lib/dewarper-dawn-onnxruntime
+magick_coders = $(shell dpkg-query -W -f '$${db:Status-Status} $${Package}\n' 'libmagickcore-*-extra' | \
+	sed -n 's/^installed //p')
+
+%:
+	dh $@ --buildsystem=cmake
+
+override_dh_auto_configure:
+	python3 packaging/linux/compiled_notices.py notices --dawn-onnxruntime $(dawn_onnxruntime)
+	dh_auto_configure -- -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DDEWARPER_EMBED_MODELS=OFF \
+		-DCMAKE_PREFIX_PATH=$(dawn_onnxruntime) -DFETCHCONTENT_FULLY_DISCONNECTED=OFF \
+		-DDEWARPER_EIGEN_ARCHIVE=$(CURDIR)/archives/eigen.tar.gz \
+		-DDEWARPER_CERES_ARCHIVE=$(CURDIR)/archives/ceres.tar.gz \
+		-DDEWARPER_ACKNOWLEDGMENTS_HEADER=$(CURDIR)/notices/acknowledgments.hpp
+
+override_dh_dwz:
+
+override_dh_strip:
+	dh_strip --no-automatic-dbgsym
+
+override_dh_gencontrol:
+	dh_gencontrol -- -V"magick:Depends=$(magick_coders)"

@@ -1,0 +1,14 @@
+{
+  "name": "autodewarp-windows-dependencies",
+  "description": "Static C++ dependencies; ImageMagick is supplied separately as a static SDK",
+  "dependencies": [
+    {"name": "opencv4", "default-features": false, "features": ["calib3d", "jpeg", "png", "tiff", "openjpeg", "webp", "thread", "tbb"]},
+    "tbb",
+    {"name": "ceres", "default-features": false},
+    "eigen3",
+    "nlohmann-json",
+    "tiff",
+    "tesseract",
+    {"name": "wxwidgets", "default-features": false}
+  ]
+}

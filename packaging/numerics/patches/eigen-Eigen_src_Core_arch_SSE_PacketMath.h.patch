@@ -1,0 +1,78 @@
+--- a/Eigen/src/Core/arch/SSE/PacketMath.h
++++ b/Eigen/src/Core/arch/SSE/PacketMath.h
+@@ -735,6 +735,64 @@
+ template <>
+ EIGEN_STRONG_INLINE Packet2d pmadds<Packet2d>(const Packet2d& a, const Packet2d& b, const Packet2d& c) {
+   return _mm_fmadd_sd(a, b, c);
++}
++#else
++// Dewarper controlled baseline-SSE fused arithmetic (no newer ISA).
++template <>
++EIGEN_STRONG_INLINE Packet4f pmadd(const Packet4f& a, const Packet4f& b, const Packet4f& c) {
++  float x[4], y[4], z[4], result[4];
++  _mm_storeu_ps(x, a); _mm_storeu_ps(y, b); _mm_storeu_ps(z, c);
++  for (int i = 0; i < 4; ++i) result[i] = std::fma(x[i], y[i], z[i]);
++  return _mm_loadu_ps(result);
++}
++template <>
++EIGEN_STRONG_INLINE Packet4f pmsub(const Packet4f& a, const Packet4f& b, const Packet4f& c) {
++  float x[4], y[4], z[4], result[4];
++  _mm_storeu_ps(x, a); _mm_storeu_ps(y, b); _mm_storeu_ps(z, c);
++  for (int i = 0; i < 4; ++i) result[i] = -std::fma(-x[i], y[i], z[i]);
++  return _mm_loadu_ps(result);
++}
++template <>
++EIGEN_STRONG_INLINE Packet4f pnmadd(const Packet4f& a, const Packet4f& b, const Packet4f& c) {
++  float x[4], y[4], z[4], result[4];
++  _mm_storeu_ps(x, a); _mm_storeu_ps(y, b); _mm_storeu_ps(z, c);
++  for (int i = 0; i < 4; ++i) result[i] = std::fma(-x[i], y[i], z[i]);
++  return _mm_loadu_ps(result);
++}
++template <>
++EIGEN_STRONG_INLINE Packet4f pnmsub(const Packet4f& a, const Packet4f& b, const Packet4f& c) {
++  float x[4], y[4], z[4], result[4];
++  _mm_storeu_ps(x, a); _mm_storeu_ps(y, b); _mm_storeu_ps(z, c);
++  for (int i = 0; i < 4; ++i) result[i] = -std::fma(x[i], y[i], z[i]);
++  return _mm_loadu_ps(result);
++}
++template <>
++EIGEN_STRONG_INLINE Packet2d pmadd(const Packet2d& a, const Packet2d& b, const Packet2d& c) {
++  double x[2], y[2], z[2], result[2];
++  _mm_storeu_pd(x, a); _mm_storeu_pd(y, b); _mm_storeu_pd(z, c);
++  for (int i = 0; i < 2; ++i) result[i] = std::fma(x[i], y[i], z[i]);
++  return _mm_loadu_pd(result);
++}
++template <>
++EIGEN_STRONG_INLINE Packet2d pmsub(const Packet2d& a, const Packet2d& b, const Packet2d& c) {
++  double x[2], y[2], z[2], result[2];
++  _mm_storeu_pd(x, a); _mm_storeu_pd(y, b); _mm_storeu_pd(z, c);
++  for (int i = 0; i < 2; ++i) result[i] = -std::fma(-x[i], y[i], z[i]);
++  return _mm_loadu_pd(result);
++}
++template <>
++EIGEN_STRONG_INLINE Packet2d pnmadd(const Packet2d& a, const Packet2d& b, const Packet2d& c) {
++  double x[2], y[2], z[2], result[2];
++  _mm_storeu_pd(x, a); _mm_storeu_pd(y, b); _mm_storeu_pd(z, c);
++  for (int i = 0; i < 2; ++i) result[i] = std::fma(-x[i], y[i], z[i]);
++  return _mm_loadu_pd(result);
++}
++template <>
++EIGEN_STRONG_INLINE Packet2d pnmsub(const Packet2d& a, const Packet2d& b, const Packet2d& c) {
++  double x[2], y[2], z[2], result[2];
++  _mm_storeu_pd(x, a); _mm_storeu_pd(y, b); _mm_storeu_pd(z, c);
++  for (int i = 0; i < 2; ++i) result[i] = -std::fma(x[i], y[i], z[i]);
++  return _mm_loadu_pd(result);
+ }
+ #endif
+ 
+@@ -2036,8 +2094,8 @@
+   return pselect<Packet2d>(_mm_castsi128_pd(true_mask), thenPacket, elsePacket);
+ }
+ 
+-// Scalar path for pmadd with FMA to ensure consistency with vectorized path.
+-#if defined(EIGEN_VECTORIZE_FMA)
++// Scalar path agrees with the fused hardware or software packet path.
++#if 1
+ template <>
+ EIGEN_STRONG_INLINE float pmadd(const float& a, const float& b, const float& c) {
+   return std::fmaf(a, b, c);

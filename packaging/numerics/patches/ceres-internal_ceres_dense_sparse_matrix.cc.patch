@@ -1,0 +1,20 @@
+--- a/internal/ceres/dense_sparse_matrix.cc
++++ b/internal/ceres/dense_sparse_matrix.cc
+@@ -29,6 +29,8 @@
+ // Author: keir@google.com (Keir Mierle)
+ 
+ #include "ceres/dense_sparse_matrix.h"
++
++#include <cmath>
+ 
+ #include <algorithm>
+ #include <utility>
+@@ -81,7 +83,7 @@
+   const double* m = m_.data();
+   for (int i = 0; i < num_rows; ++i) {
+     for (int j = 0; j < num_cols; ++j, ++m) {
+-      x[j] += (*m) * (*m);
++      x[j] = std::fma(*m, *m, x[j]);
+     }
+   }
+ }

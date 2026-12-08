@@ -1,0 +1,2121 @@
+#include "dewarper/staff_detection.hpp"
+#include "connected_components.hpp"
+#include "staff_signal.hpp"
+#include "staff_small_svd.hpp"
+#include <opencv2/imgproc.hpp>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
+#include <map>
+#include <numeric>
+#include <optional>
+#include <set>
+#include <tuple>
+#include <vector>
+namespace dewarper {
+namespace {
+using Vec = std::vector<double>;
+using Lines = std::array<double, 5>;
+constexpr double NaN = std::numeric_limits<double>::quiet_NaN();
+
+struct Observation {
+    double x;
+    Lines y;
+    double score;
+    double slope;
+};
+using Track = std::vector<Observation>;
+using Tracks = std::vector<Track>;
+using Columns = std::vector<std::pair<int, Track>>;
+struct Prediction {
+    Vec center, slope;
+};
+struct Separator {
+    double x, slope, y;
+};
+
+double quantile(Vec values, double p) {
+    values.erase(
+        std::remove_if(values.begin(), values.end(), [](double x) { return !std::isfinite(x); }),
+        values.end());
+    if (values.empty())
+        return NaN;
+    std::sort(values.begin(), values.end());
+    double position = p * (values.size() - 1);
+    size_t lower = size_t(position), upper = std::min(lower + 1, values.size() - 1);
+    return values[lower] + (values[upper] - values[lower]) * (position - lower);
+}
+
+double median(Vec values) { return quantile(std::move(values), .5); }
+
+double mean(const Lines &lines) { return std::accumulate(lines.begin(), lines.end(), 0.) / 5; }
+double mean(const Vec &values) {
+    return std::accumulate(values.begin(), values.end(), 0.) / values.size();
+}
+std::pair<Vec, Vec> linePoints(const StaffTrace &staff, int line) {
+    Vec x, y;
+    for (size_t sample = 0; sample < staff.x.size(); ++sample)
+        if (std::isfinite(staff.y[sample][line])) {
+            x.push_back(staff.x[sample]);
+            y.push_back(staff.y[sample][line]);
+        }
+    return {std::move(x), std::move(y)};
+}
+
+double staffSpacing(const Lines &lines) {
+    return median(
+        {lines[1] - lines[0], lines[2] - lines[1], lines[3] - lines[2], lines[4] - lines[3]});
+}
+
+double range(const Vec &values) {
+    if (values.empty())
+        return 0;
+    auto extremes = std::minmax_element(values.begin(), values.end());
+    return *extremes.second - *extremes.first;
+}
+
+Vec trackXs(const Track &track) {
+    Vec result;
+    for (auto &observation : track)
+        result.push_back(observation.x);
+    return result;
+}
+
+Vec trackCenters(const Track &track) {
+    Vec result;
+    for (auto &observation : track)
+        result.push_back(mean(observation.y));
+    return result;
+}
+
+double trackHeight(const Track &track) { return median(trackCenters(track)); }
+
+void sortByHeight(Tracks &tracks) {
+    std::sort(tracks.begin(), tracks.end(),
+              [](auto &a, auto &b) { return trackHeight(a) < trackHeight(b); });
+}
+
+double interpolate(const Vec &xs, const Vec &ys, double query) {
+    if (query <= xs.front())
+        return ys.front();
+    if (query >= xs.back())
+        return ys.back();
+    size_t upper = std::upper_bound(xs.begin(), xs.end(), query) - xs.begin(), lower = upper - 1;
+    return ys[lower] + (ys[upper] - ys[lower]) * (query - xs[lower]) / (xs[upper] - xs[lower]);
+}
+
+double profileAt(const Vec &profile, double position) {
+    if (position <= 0)
+        return profile.front();
+    if (position >= profile.size() - 1)
+        return profile.back();
+    size_t lower = size_t(position);
+    return std::fma(profile[lower + 1] - profile[lower], position - lower, profile[lower]);
+}
+
+Vec arange(double begin, double end, double step) {
+    Vec values;
+    for (int i = 0; begin + i * step < end; ++i)
+        values.push_back(begin + i * step);
+    return values;
+}
+
+Vec orientedInkProfile(const cv::Mat &signal, double x, double slope, int halfWidth, int begin = 0,
+                       int end = -1) {
+    if (end < 0)
+        end = signal.rows;
+    Vec profile(signal.rows, 0.);
+    if (end <= begin)
+        return profile;
+    cv::Mat mapX(end - begin, 2 * halfWidth + 1, CV_32F), mapY(mapX.size(), CV_32F), strip;
+    float centerX = float(x), slopeF = float(slope);
+    for (int y = 0; y < mapX.rows; ++y)
+        for (int j = 0; j < mapX.cols; ++j) {
+            float dx = float(j - halfWidth);
+            mapX.at<float>(y, j) = centerX + dx;
+            mapY.at<float>(y, j) = std::fma(slopeF, dx, float(y + begin));
+        }
+    strip = staff_signal::remapLinear(signal, mapX, mapY, cv::BORDER_REFLECT);
+    for (int y = 0; y < strip.rows; ++y) {
+        float sum = 0;
+        for (int j = 0; j < strip.cols; ++j)
+            sum += strip.at<float>(y, j);
+        profile[y + begin] = float(sum / strip.cols);
+    }
+    return profile;
+}
+
+Vec localInkProfile(const cv::Mat &signal, double x, double slope, int halfWidth, double lowest,
+                    double highest, double radius, bool integrateLobe) {
+    if (!std::isfinite(lowest) || !std::isfinite(highest))
+        return orientedInkProfile(signal, x, slope, halfWidth);
+    const int reach = integrateLobe ? std::max(2, cvRound(radius * 1.5)) : 0;
+    const int begin = static_cast<int>(
+        std::clamp(std::floor(lowest - radius) - reach - 3., 0., double(signal.rows)));
+    const int end = static_cast<int>(
+        std::clamp(std::ceil(highest + radius) + reach + 4., 0., double(signal.rows)));
+    return orientedInkProfile(signal, x, slope, halfWidth, begin, end);
+}
+
+double measuredInkPeak(const Vec &profile, double expected, double radius) {
+    if (!std::isfinite(expected))
+        return NaN;
+    int first = std::max(1, int(std::ceil(expected - radius))),
+        end = std::min(int(profile.size()) - 1, int(std::floor(expected + radius)) + 1);
+    if (end <= first)
+        return NaN;
+    int peak = first;
+    for (int i = first + 1; i < end; ++i)
+        if (profile[i] > profile[peak])
+            peak = i;
+    if (profile[peak] < 5 || profile[peak] < profile[peak - 1] || profile[peak] < profile[peak + 1])
+        return NaN;
+    double curvature = profile[peak - 1] - 2 * profile[peak] + profile[peak + 1];
+    return peak +
+           std::clamp(.5 * (profile[peak - 1] - profile[peak + 1]) / std::min(-1e-6, curvature),
+                      -.5, .5);
+}
+
+double measuredInkCenter(const Vec &profile, double expected, double radius) {
+    const double peak = measuredInkPeak(profile, expected, radius);
+    if (!std::isfinite(peak))
+        return peak;
+    const int middle = cvRound(peak);
+    const double threshold = profile[middle] * .35;
+    const int reach = std::max(2, cvRound(radius * 1.5));
+    int first = middle, last = middle;
+    while (first > 0 && middle - first < reach && profile[first - 1] > threshold)
+        --first;
+    while (last + 1 < int(profile.size()) && last - middle < reach && profile[last + 1] > threshold)
+        ++last;
+    if (first == 0 || last + 1 == int(profile.size()) || middle - first == reach ||
+        last - middle == reach || last - first < 3 || last - first > radius * 1.8)
+        return peak;
+    double mass = 0, moment = 0;
+    for (int y = first; y <= last; ++y) {
+        const double weight = std::max(0., profile[y] - threshold);
+        mass += weight;
+        moment = std::fma(double(y), weight, moment);
+    }
+    const double center = moment / mass;
+    return std::abs(center - expected) <= radius ? center : peak;
+}
+
+int inkedLines(const cv::Mat &signal, double x, double slope, int halfWidth, const Lines &lines,
+               double spacing) {
+    auto profile = orientedInkProfile(signal, x, slope, halfWidth);
+    int inked = 0;
+    for (double y : lines)
+        inked += std::isfinite(measuredInkPeak(profile, y, std::max(1.5, spacing * .3)));
+    return inked;
+}
+
+Vec weightedLeastSquares(const cv::Mat &design, const Vec &values, const Vec &weights,
+                         bool scaleColumns = false) {
+    cv::Mat weighted = design.clone(), rhs(weighted.rows, 1, CV_64F), answer;
+    for (int i = 0; i < weighted.rows; ++i) {
+        rhs.at<double>(i) = values[i] * weights[i];
+        for (int j = 0; j < weighted.cols; ++j)
+            weighted.at<double>(i, j) *= weights[i];
+    }
+    Vec scale(weighted.cols, 1.);
+    if (scaleColumns)
+        for (int j = 0; j < weighted.cols; ++j) {
+            double sumSquares = 0;
+            for (int i = 0; i < weighted.rows; ++i)
+                sumSquares =
+                    std::fma(weighted.at<double>(i, j), weighted.at<double>(i, j), sumSquares);
+            scale[j] = sumSquares > 0 ? std::sqrt(sumSquares) : 1.;
+            for (int i = 0; i < weighted.rows; ++i)
+                weighted.at<double>(i, j) /= scale[j];
+        }
+    if (weighted.rows <= staff_math::smallSvdRows)
+        answer = staff_math::solveSmallLeastSquares(weighted, rhs);
+    else if (!cv::solve(weighted, rhs, answer, cv::DECOMP_SVD))
+        return Vec(weighted.cols, 0.);
+    Vec coefficients(weighted.cols);
+    for (int j = 0; j < weighted.cols; ++j)
+        coefficients[j] = answer.at<double>(j) / scale[j];
+    return coefficients;
+}
+
+cv::Mat vandermonde(const Vec &x, int degree) {
+    cv::Mat matrix(int(x.size()), degree + 1, CV_64F);
+    for (int i = 0; i < matrix.rows; ++i) {
+        double power = 1;
+        for (int j = 0; j < matrix.cols; ++j) {
+            matrix.at<double>(i, j) = power;
+            power *= x[i];
+        }
+    }
+    return matrix;
+}
+
+double evaluatePolynomial(const Vec &coefficients, double x) {
+    double y = 0;
+    for (auto c = coefficients.rbegin(); c != coefficients.rend(); ++c)
+        y = std::fma(y, x, *c);
+    return y;
+}
+
+Vec polynomialDerivative(const Vec &coefficients) {
+    Vec derivative;
+    for (size_t i = 1; i < coefficients.size(); ++i)
+        derivative.push_back(i * coefficients[i]);
+    if (derivative.empty())
+        derivative.push_back(0);
+    return derivative;
+}
+
+Vec robustPolynomial(const Vec &x, const Vec &y, int degree) {
+    int finiteCount = 0;
+    Vec values = y, weights(y.size());
+    for (size_t i = 0; i < y.size(); ++i) {
+        weights[i] = std::isfinite(y[i]) ? 1 : 0;
+        finiteCount += int(weights[i]);
+        if (!weights[i])
+            values[i] = 0;
+    }
+    if (!finiteCount)
+        return {0};
+    auto design = vandermonde(x, std::min(degree, finiteCount - 1));
+    Vec coefficients = weightedLeastSquares(design, values, weights, true);
+    for (int iteration = 0; iteration < 12; ++iteration) {
+        for (size_t i = 0; i < y.size(); ++i)
+            weights[i] =
+                std::isfinite(y[i])
+                    ? std::min(1., 1.2 / std::max(std::abs(values[i] -
+                                                           evaluatePolynomial(coefficients, x[i])),
+                                                  1e-6))
+                    : 0.;
+        coefficients = weightedLeastSquares(design, values, weights, true);
+    }
+    return coefficients;
+}
+
+struct FiveLineResponse {
+    Vec score, spacing, slope;
+};
+
+FiveLineResponse fiveLineResponse(const cv::Mat &signal, int x, int halfWidth,
+                                  const Vec &spacings) {
+    int height = signal.rows;
+    FiveLineResponse best{Vec(height, 0), Vec(height, 0), Vec(height, 0)};
+    for (int slopeIndex = 0; slopeIndex < 19; ++slopeIndex) {
+        double slope = -.45 + slopeIndex * .05;
+        Vec profile = orientedInkProfile(signal, x, slope, halfWidth);
+        cv::Mat smoothed(height, 1, CV_32F);
+        for (int y = 0; y < height; ++y)
+            smoothed.at<float>(y) = float(profile[y]);
+        smoothed = staff_signal::gaussianBlur(smoothed, {1, 3}, .4, 0.);
+        for (int y = 0; y < height; ++y)
+            profile[y] = smoothed.at<float>(y);
+        for (double spacing : spacings)
+            for (int y = 0; y < height; ++y) {
+                double minimum = 1e100, sum = 0;
+                for (int k = -2; k <= 2; ++k) {
+                    double value = profileAt(profile, y + k * spacing);
+                    minimum = std::min(minimum, value);
+                    sum += value;
+                }
+                double score = minimum + .05 * sum;
+                if (score > best.score[y]) {
+                    best.score[y] = float(score);
+                    best.spacing[y] = float(spacing);
+                    best.slope[y] = float(slope);
+                }
+            }
+    }
+    return best;
+}
+
+std::vector<int> separatedResponsePeaks(const FiveLineResponse &response) {
+    const Vec &score = response.score, &spacings = response.spacing;
+    int height = int(score.size());
+    std::vector<int> peaks, selected;
+    for (int y = 0; y < height; ++y)
+        if (score[y] >= score[(y + height - 1) % height] && score[y] > score[(y + 1) % height] &&
+            score[y] > 8)
+            peaks.push_back(y);
+    std::sort(peaks.begin(), peaks.end(),
+              [&](int a, int b) { return score[a] == score[b] ? a > b : score[a] > score[b]; });
+    for (int y : peaks) {
+        double spacing = spacings[y];
+        if (y < 2 * spacing + 3 || y > height - 2 * spacing - 3)
+            continue;
+        bool close = false;
+        for (int other : selected)
+            if (std::abs(y - other) < 3 * std::max(spacing, spacings[other])) {
+                close = true;
+                break;
+            }
+        if (!close)
+            selected.push_back(y);
+    }
+    std::sort(selected.begin(), selected.end());
+    return selected;
+}
+
+Track columnStaffCandidates(const cv::Mat &signal, int x, int halfWidth, const Vec &spacings) {
+    const FiveLineResponse response = fiveLineResponse(signal, x, halfWidth, spacings);
+    Track groups;
+    for (int y : separatedResponsePeaks(response)) {
+        double expectedSpacing = response.spacing[y], slope = response.slope[y];
+        Vec profile = orientedInkProfile(signal, x, slope, halfWidth);
+        Lines lines;
+        bool finite = true;
+        for (int k = 0; k < 5; ++k) {
+            lines[k] = measuredInkPeak(profile, y + (k - 2) * expectedSpacing,
+                                       std::max(1.5, expectedSpacing * .24));
+            finite &= std::isfinite(lines[k]);
+        }
+        if (finite) {
+            double spacing = staffSpacing(lines), worstGapError = 0;
+            for (int k = 1; k < 5; ++k)
+                worstGapError =
+                    std::max(worstGapError, std::abs(lines[k] - lines[k - 1] - spacing));
+            if (worstGapError <= std::max(1., spacing * .23))
+                groups.push_back({double(x), lines, response.score[y], slope});
+        }
+    }
+    return groups;
+}
+
+Columns scanColumns(const cv::Mat &signal, const std::vector<int> &xs, int halfWidth,
+                    const Vec &spacings) {
+    Columns columns(xs.size());
+    cv::parallel_for_(cv::Range(0, int(xs.size())), [&](const cv::Range &r) {
+        for (int i = r.start; i < r.end; ++i)
+            columns[i] = {xs[i], columnStaffCandidates(signal, xs[i], halfWidth, spacings)};
+    });
+    return columns;
+}
+
+Vec spacingBand(const Columns &columns, const Vec &spacings, const cv::Mat &signal, int halfWidth) {
+    Vec measured;
+    for (auto &column : columns)
+        for (auto &observation : column.second)
+            measured.push_back(staffSpacing(observation.y));
+    if (measured.size() < 8)
+        return spacings;
+    double fundamental = median(measured);
+    Vec periodicity(spacings.size(), 0);
+    int count = 0;
+    for (auto &column : columns)
+        for (auto &observation : column.second) {
+            double spacing = staffSpacing(observation.y);
+            Vec profile = orientedInkProfile(signal, column.first, observation.slope, halfWidth);
+            for (double &value : profile)
+                value = std::max(0., value);
+            int top = std::max(0, int(observation.y[0] - spacing)),
+                bottom = std::min(int(profile.size()) - int(spacings.back()) - 1,
+                                  int(observation.y[4] + spacing));
+            if (bottom - top < 10)
+                continue;
+            double power = 0;
+            for (int y = top; y < bottom; ++y)
+                power += profile[y] * profile[y];
+            power /= bottom - top;
+            if (power <= 1)
+                continue;
+            for (size_t j = 0; j < spacings.size(); ++j) {
+                double total = 0;
+                for (int y = top; y < bottom; ++y)
+                    total += profile[y] * profileAt(profile, y + spacings[j]);
+                periodicity[j] += total / (bottom - top) / power;
+            }
+            ++count;
+        }
+    if (count) {
+        for (double &value : periodicity)
+            value /= count;
+        int best = -1;
+        for (size_t i = 0; i < periodicity.size(); ++i)
+            if ((i == 0 || periodicity[i] > periodicity[i - 1]) &&
+                (i + 1 == periodicity.size() || periodicity[i] >= periodicity[i + 1]))
+                if (best < 0 || periodicity[i] > periodicity[best])
+                    best = int(i);
+        if (best >= 0 && periodicity[best] > .15) {
+            int directSupport = 0;
+            for (double spacing : measured)
+                directSupport +=
+                    std::abs(spacing - spacings[best]) < std::max(.75, spacings[best] * .08);
+            if (spacings[best] <= fundamental * 1.45 ||
+                directSupport >= std::max(5, int(measured.size() * .10)))
+                fundamental = spacings[best];
+        }
+    }
+    Vec selected;
+    for (double spacing : spacings)
+        if (spacing >= fundamental * .60 && spacing <= fundamental * 1.45)
+            selected.push_back(spacing);
+    return selected.size() >= 3 ? selected : spacings;
+}
+
+Tracks assembleTracks(const Columns &columns, int step, int imageShortSide) {
+    Tracks tracks;
+    for (auto &column : columns) {
+        double x = column.first;
+        auto &groups = column.second;
+        std::vector<std::tuple<double, size_t, size_t>> assignments;
+        for (size_t trackIndex = 0; trackIndex < tracks.size(); ++trackIndex) {
+            auto &track = tracks[trackIndex];
+            auto &last = track.back();
+            if (x - last.x > step * 4)
+                continue;
+            Vec slopes;
+            for (size_t i = track.size() > 3 ? track.size() - 3 : 0; i < track.size(); ++i)
+                slopes.push_back(track[i].slope);
+            double predicted = mean(last.y) + (x - last.x) * median(slopes),
+                   spacing = staffSpacing(last.y);
+            for (size_t groupIndex = 0; groupIndex < groups.size(); ++groupIndex) {
+                double error = std::abs(mean(groups[groupIndex].y) - predicted),
+                       spacingError = std::abs(staffSpacing(groups[groupIndex].y) - spacing);
+                if (error < spacing * 1.3 + (x - last.x) * .07 && spacingError < spacing * .25)
+                    assignments.emplace_back(error + spacingError, trackIndex, groupIndex);
+            }
+        }
+        std::sort(assignments.begin(), assignments.end());
+        std::set<size_t> usedTracks, usedGroups;
+        for (auto [cost, trackIndex, groupIndex] : assignments)
+            if (!usedTracks.count(trackIndex) && !usedGroups.count(groupIndex)) {
+                tracks[trackIndex].push_back(groups[groupIndex]);
+                usedTracks.insert(trackIndex);
+                usedGroups.insert(groupIndex);
+            }
+        for (size_t groupIndex = 0; groupIndex < groups.size(); ++groupIndex)
+            if (!usedGroups.count(groupIndex))
+                tracks.push_back({groups[groupIndex]});
+    }
+    tracks.erase(std::remove_if(tracks.begin(), tracks.end(),
+                                [&](auto &track) {
+                                    return track.size() < 9 ||
+                                           track.back().x - track.front().x <= imageShortSide * .15;
+                                }),
+                 tracks.end());
+    return tracks;
+}
+
+std::pair<Vec, Vec> samplesNearGap(const Vec &xs, const Vec &centers, bool beforeGap,
+                                   double midpoint) {
+    const size_t begin = beforeGap && xs.size() > 6 ? xs.size() - 6 : 0;
+    const size_t end = beforeGap ? xs.size() : std::min(size_t(6), xs.size());
+    Vec x, y;
+    for (size_t index = begin; index < end; ++index) {
+        x.push_back((xs[index] - midpoint) / 100);
+        y.push_back(centers[index]);
+    }
+    return {x, y};
+}
+
+std::optional<double> fragmentJoinError(const Track &first, const Track &second,
+                                        int imageShortSide) {
+    const Track *earlier = &first, *later = &second;
+    if (earlier->front().x > later->front().x)
+        std::swap(earlier, later);
+    double gap = later->front().x - earlier->back().x;
+    if (gap > imageShortSide * .18)
+        return std::nullopt;
+    Vec spacings;
+    for (auto &observation : *earlier)
+        spacings.push_back(staffSpacing(observation.y));
+    for (auto &observation : *later)
+        spacings.push_back(staffSpacing(observation.y));
+    double spacing = median(spacings);
+    if (gap <= 0) {
+        Vec earlierX = trackXs(*earlier), laterX = trackXs(*later),
+            earlierY = trackCenters(*earlier), laterY = trackCenters(*later), common = earlierX;
+        common.insert(common.end(), laterX.begin(), laterX.end());
+        std::sort(common.begin(), common.end());
+        common.erase(std::unique(common.begin(), common.end()), common.end());
+        Vec differences;
+        for (double x : common)
+            if (x >= std::max(earlierX.front(), laterX.front()) &&
+                x <= std::min(earlierX.back(), laterX.back()))
+                differences.push_back(
+                    std::abs(interpolate(earlierX, earlierY, x) - interpolate(laterX, laterY, x)));
+        if (differences.size() >= 2 && median(differences) < spacing * 2.5 &&
+            quantile(differences, .9) < spacing * 3)
+            return median(differences);
+        return std::nullopt;
+    }
+    double midpoint = (earlier->back().x + later->front().x) / 2;
+    Vec estimates, slopes;
+    for (int side = 0; side < 2; ++side) {
+        auto &fragment = side ? *later : *earlier;
+        const auto [x, y] =
+            samplesNearGap(trackXs(fragment), trackCenters(fragment), side == 0, midpoint);
+        Vec fit = weightedLeastSquares(vandermonde(x, 1), y, Vec(y.size(), 1), true);
+        estimates.push_back(fit[0]);
+        slopes.push_back(fit[1] / 100);
+    }
+    double error = std::abs(estimates[0] - estimates[1]);
+    if (error < spacing * 3 && std::abs(slopes[0] - slopes[1]) < .3)
+        return error;
+    return std::nullopt;
+}
+
+void absorbFragment(Track &target, const Track &source) {
+    std::map<double, Observation> combined;
+    for (auto &observation : target)
+        combined.emplace(observation.x, observation);
+    for (auto &observation : source) {
+        auto existing = combined.find(observation.x);
+        if (existing == combined.end() || observation.score > existing->second.score)
+            combined[observation.x] = observation;
+    }
+    target.clear();
+    for (auto &entry : combined)
+        target.push_back(entry.second);
+}
+
+Tracks mergeFragments(Tracks tracks, int imageShortSide) {
+    while (true) {
+        std::vector<std::tuple<double, size_t, size_t>> matches;
+        for (size_t i = 0; i < tracks.size(); ++i)
+            for (size_t j = i + 1; j < tracks.size(); ++j)
+                if (const auto error = fragmentJoinError(tracks[i], tracks[j], imageShortSide))
+                    matches.emplace_back(*error, i, j);
+        if (matches.empty())
+            return tracks;
+        auto [error, i, j] = *std::min_element(matches.begin(), matches.end());
+        absorbFragment(tracks[i], tracks[j]);
+        tracks.erase(tracks.begin() + j);
+    }
+}
+
+double medianStep(const Vec &sortedX) {
+    Vec steps;
+    for (size_t i = 1; i < sortedX.size(); ++i)
+        steps.push_back(sortedX[i] - sortedX[i - 1]);
+    return median(steps);
+}
+
+struct BlankTrackGaps {
+    std::vector<cv::Point2d> points;
+    std::vector<int> owners;
+    std::vector<bool> changesDirection;
+};
+
+BlankTrackGaps blankTrackGaps(const Tracks &tracks, const cv::Mat &signal, int halfWidth,
+                              double step) {
+    BlankTrackGaps gaps;
+    for (size_t owner = 0; owner < tracks.size(); ++owner) {
+        auto &track = tracks[owner];
+        for (size_t i = 1; i < track.size(); ++i) {
+            auto &before = track[i - 1];
+            auto &after = track[i];
+            if (after.x - before.x < step * 1.8)
+                continue;
+            double x = (before.x + after.x) / 2;
+            Lines lines;
+            for (int k = 0; k < 5; ++k)
+                lines[k] = (before.y[k] + after.y[k]) / 2;
+            if (inkedLines(signal, x, (before.slope + after.slope) / 2, halfWidth, lines,
+                           staffSpacing(lines)) <= 2) {
+                gaps.points.emplace_back(x, mean(lines));
+                gaps.owners.push_back(int(owner));
+                gaps.changesDirection.push_back(std::abs(before.slope - after.slope) > .18);
+            }
+        }
+    }
+    return gaps;
+}
+
+int continuousCrossings(const Tracks &tracks, const std::set<int> &support,
+                        const cv::Point2d &anchor, double slope, double step) {
+    int crossings = 0;
+    for (size_t owner = 0; owner < tracks.size(); ++owner) {
+        if (support.count(int(owner)))
+            continue;
+        const auto &track = tracks[owner];
+        for (size_t index = 1; index < track.size(); ++index) {
+            const auto &previous = track[index - 1];
+            const auto &current = track[index];
+            double previousSide = previous.x - anchor.x - slope * (mean(previous.y) - anchor.y);
+            double currentSide = current.x - anchor.x - slope * (mean(current.y) - anchor.y);
+            if (previousSide <= 0 && currentSide >= 0 && current.x - previous.x < step * 1.8) {
+                ++crossings;
+                break;
+            }
+        }
+    }
+    return crossings;
+}
+
+Separator fitSeparator(const std::vector<cv::Point2d> &points, const std::vector<bool> &selected) {
+    Vec x, y;
+    for (size_t i = 0; i < selected.size(); ++i)
+        if (selected[i]) {
+            x.push_back(points[i].x);
+            y.push_back(points[i].y);
+        }
+    double yCenter = mean(y);
+    for (double &value : y)
+        value -= yCenter;
+    Vec fit = weightedLeastSquares(vandermonde(y, 1), x, Vec(x.size(), 1), true);
+    return {fit[0], fit[1], yCenter};
+}
+
+std::vector<Separator> gutterSeparators(const Tracks &tracks, const cv::Mat &signal,
+                                        int halfWidth) {
+    std::set<double> locations;
+    Vec allCenters;
+    for (auto &track : tracks)
+        for (auto &observation : track) {
+            locations.insert(observation.x);
+            allCenters.push_back(mean(observation.y));
+        }
+    if (locations.size() < 2)
+        return {};
+    double step = medianStep(Vec(locations.begin(), locations.end())),
+           pageHeight = range(allCenters);
+    const BlankTrackGaps gaps = blankTrackGaps(tracks, signal, halfWidth, step);
+    const auto &points = gaps.points;
+    if (points.size() < 2)
+        return {};
+    int minimumSupport = std::max(3, int(std::ceil(tracks.size() * .2))), bestSupport = -1;
+    double bestError = 1e100;
+    std::vector<bool> best;
+    for (size_t first = 0; first < points.size(); ++first)
+        for (size_t second = first + 1; second < points.size(); ++second) {
+            double dy = points[second].y - points[first].y;
+            if (std::abs(dy) < pageHeight * .2 || dy == 0)
+                continue;
+            double slope = (points[second].x - points[first].x) / dy;
+            if (std::abs(slope) > .3)
+                continue;
+            Vec residuals, ys;
+            std::set<int> support, directionChanges;
+            std::vector<bool> mask(points.size());
+            for (size_t i = 0; i < points.size(); ++i) {
+                double residual = std::abs(points[i].x - points[first].x -
+                                           slope * (points[i].y - points[first].y));
+                if (residual < step) {
+                    mask[i] = true;
+                    residuals.push_back(residual);
+                    ys.push_back(points[i].y);
+                    support.insert(gaps.owners[i]);
+                    if (gaps.changesDirection[i])
+                        directionChanges.insert(gaps.owners[i]);
+                }
+            }
+            bool narrowFold = support.size() == 2 && directionChanges.size() == 2;
+            if ((int(support.size()) < minimumSupport && !narrowFold) ||
+                range(ys) < pageHeight * .3)
+                continue;
+            if (continuousCrossings(tracks, support, points[first], slope, step) >
+                std::max(1, int(support.size() / 2)))
+                continue;
+            double error = median(residuals);
+            if (int(support.size()) > bestSupport ||
+                (int(support.size()) == bestSupport && error < bestError)) {
+                bestSupport = int(support.size());
+                bestError = error;
+                best = std::move(mask);
+            }
+        }
+    if (best.empty())
+        return {};
+    return {fitSeparator(points, best)};
+}
+
+bool runsAcross(const Track &track, double x, double step) {
+    const auto after = std::partition_point(
+        track.begin(), track.end(), [&](const auto &observation) { return observation.x < x; });
+    if (after - track.begin() < 2 || track.end() - after < 2)
+        return false;
+    if (after->x - (after - 1)->x < step * 1.5)
+        return true;
+    const Track sides[2] = {Track(track.begin(), after), Track(after, track.end())};
+    double heights[2];
+    for (int side = 0; side < 2; ++side) {
+        const auto [xs, ys] =
+            samplesNearGap(trackXs(sides[side]), trackCenters(sides[side]), side == 0, x);
+        heights[side] = weightedLeastSquares(vandermonde(xs, 1), ys, Vec(ys.size(), 1), true)[0];
+    }
+    return std::abs(heights[0] - heights[1]) < .25 * staffSpacing(after->y);
+}
+
+Tracks dividedAt(const Tracks &tracks, const std::vector<Separator> &separators,
+                 const std::vector<PageFold> &folds) {
+    if (separators.empty() && folds.empty())
+        return tracks;
+    Tracks result;
+    for (auto &track : tracks) {
+        Tracks parts(separators.size() + folds.size() + 1);
+        for (auto &observation : track) {
+            const double height = mean(observation.y);
+            Vec bounds;
+            for (auto &separator : separators)
+                bounds.push_back(separator.x + separator.slope * (height - separator.y));
+            for (auto &fold : folds)
+                bounds.push_back(-fold.offset({0., height}));
+            std::sort(bounds.begin(), bounds.end());
+            size_t part =
+                std::lower_bound(bounds.begin(), bounds.end(), observation.x) - bounds.begin();
+            parts[part].push_back(observation);
+        }
+        for (auto &part : parts)
+            if (part.size() >= 8)
+                result.push_back(std::move(part));
+    }
+    return result;
+}
+
+Tracks splitMusicColumns(const Tracks &tracks, const cv::Mat &signal, int halfWidth,
+                         const std::vector<PageFold> &folds) {
+    if (tracks.size() < 3)
+        return dividedAt(tracks, {}, folds);
+    std::set<double> locations;
+    for (auto &track : tracks)
+        for (auto &observation : track)
+            locations.insert(observation.x);
+    if (locations.size() < 3)
+        return dividedAt(tracks, {}, folds);
+    const Vec sortedX(locations.begin(), locations.end());
+    double step = medianStep(sortedX), origin = sortedX.front();
+    Vec support(size_t(std::nearbyint((sortedX.back() - origin) / step)) + 1, 0);
+    for (auto &track : tracks) {
+        std::set<int> bins;
+        for (auto &observation : track)
+            bins.insert(int(std::nearbyint((observation.x - origin) / step)));
+        for (int bin : bins)
+            ++support[bin];
+    }
+    Vec occupied;
+    for (double n : support)
+        if (n > 0)
+            occupied.push_back(n);
+    double threshold = std::max(.5, quantile(occupied, .75) * .12);
+    std::vector<Separator> separators;
+    for (size_t runBegin = 0; runBegin < support.size();) {
+        if (support[runBegin] >= threshold) {
+            ++runBegin;
+            continue;
+        }
+        size_t runEnd = runBegin + 1;
+        while (runEnd < support.size() && support[runEnd] < threshold)
+            ++runEnd;
+        if (runEnd - runBegin >= 2 && runBegin > 0 && runEnd < support.size())
+            separators.push_back({origin + (runBegin + runEnd - 1) * step / 2, 0, 0});
+        runBegin = runEnd;
+    }
+    for (size_t begin = 1; begin < support.size();) {
+        if (support[begin] > 1 || support[begin - 1] < 3) {
+            ++begin;
+            continue;
+        }
+        size_t end = begin + 1;
+        while (end < support.size() && support[end] <= 1)
+            ++end;
+        const bool found =
+            end - begin >= 2 && std::all_of(support.begin() + begin, support.begin() + end,
+                                            [&](double n) { return n < threshold; });
+        if (!found && end < support.size() && support[end] >= 3)
+            separators.push_back({origin + (begin + end - 1) * step / 2, 0, 0});
+        begin = end;
+    }
+    std::vector<int> ends(support.size()), starts(support.size());
+    const auto binOf = [&](double x) {
+        return std::clamp(int(std::nearbyint((x - origin) / step)), 0, int(support.size()) - 1);
+    };
+    for (const auto &track : tracks) {
+        ++ends[binOf(track.back().x)];
+        ++starts[binOf(track.front().x)];
+    }
+    for (size_t bin = 1; bin + 2 < support.size(); ++bin) {
+        if (ends[bin - 1] + ends[bin] < 3 || starts[bin + 1] + starts[bin + 2] < 3)
+            continue;
+        const double from = origin + bin * step, to = from + step;
+        int crossing = 0;
+        for (const auto &track : tracks)
+            crossing += track.front().x < from && track.back().x > to &&
+                        runsAcross(track, (from + to) / 2, step);
+        if (crossing <= std::max(2, int(tracks.size()) / 4)) {
+            separators.push_back({(from + to) / 2, 0, 0});
+            bin += 2;
+        }
+    }
+    if (!signal.empty()) {
+        auto gutters = gutterSeparators(tracks, signal, halfWidth);
+        separators.insert(separators.end(), gutters.begin(), gutters.end());
+    }
+    return dividedAt(tracks, separators, folds);
+}
+
+std::vector<bool> dominantFamilyMembers(const Tracks &tracks) {
+    Vec spans;
+    for (auto &track : tracks)
+        spans.push_back(track.back().x - track.front().x);
+    double bestScore = -1;
+    std::vector<bool> chosen;
+    for (auto &seed : tracks) {
+        std::vector<bool> mask(tracks.size());
+        double score = 0, left = seed.front().x, right = seed.back().x;
+        for (size_t i = 0; i < tracks.size(); ++i) {
+            double overlap = std::max(0., std::min(right, tracks[i].back().x) -
+                                              std::max(left, tracks[i].front().x));
+            if (overlap > .48 * std::max(spans[i], right - left)) {
+                mask[i] = true;
+                score += spans[i];
+            }
+        }
+        if (score > bestScore) {
+            bestScore = score;
+            chosen = std::move(mask);
+        }
+    }
+    Vec lefts, rights;
+    for (size_t i = 0; i < tracks.size(); ++i)
+        if (chosen[i]) {
+            lefts.push_back(tracks[i].front().x);
+            rights.push_back(tracks[i].back().x);
+        }
+    double familyLeft = median(lefts), familyRight = median(rights);
+    for (size_t i = 0; i < tracks.size(); ++i)
+        if (std::max(0., std::min(familyRight, tracks[i].back().x) -
+                             std::max(familyLeft, tracks[i].front().x)) > .8 * spans[i])
+            chosen[i] = true;
+    return chosen;
+}
+
+std::vector<Tracks> musicFamilies(const Tracks &tracks, const cv::Mat &signal, int halfWidth,
+                                  bool onlyOne, const std::vector<PageFold> &folds) {
+    Tracks remaining = splitMusicColumns(tracks, signal, halfWidth, folds);
+    std::vector<Tracks> families;
+    while (!remaining.empty()) {
+        auto chosen = dominantFamilyMembers(remaining);
+        Tracks family, next;
+        for (size_t i = 0; i < remaining.size(); ++i)
+            (chosen[i] ? family : next).push_back(std::move(remaining[i]));
+        sortByHeight(family);
+        families.push_back(std::move(family));
+        if (onlyOne)
+            break;
+        remaining = std::move(next);
+    }
+    return families;
+}
+
+Tracks reliableFragments(const Tracks &tracks) {
+    if (tracks.size() < 5)
+        return tracks;
+    Vec spans, scores, steps;
+    for (auto &track : tracks) {
+        spans.push_back(track.back().x - track.front().x);
+        Vec trackScores;
+        for (auto &observation : track)
+            trackScores.push_back(observation.score);
+        scores.push_back(median(trackScores));
+        for (size_t i = 1; i < track.size(); ++i)
+            steps.push_back(track[i].x - track[i - 1].x);
+    }
+    double step = std::max(1., median(steps)), typicalSpan = median(spans),
+           typicalScore = median(scores);
+    Tracks out;
+    for (size_t i = 0; i < tracks.size(); ++i) {
+        double density = tracks[i].size() / (spans[i] / step + 1);
+        if (!(scores[i] < typicalScore * .4 && density < .65 && spans[i] < typicalSpan * .7))
+            out.push_back(tracks[i]);
+    }
+    return out;
+}
+
+std::vector<std::optional<Prediction>> jointPredictions(const Tracks &tracks) {
+    int trackCount = int(tracks.size());
+    std::vector<std::optional<Prediction>> result(trackCount);
+    if (trackCount < 5)
+        return result;
+    Vec sampleX, observed, heights, spacing;
+    std::vector<int> owners;
+    for (int i = 0; i < trackCount; ++i) {
+        heights.push_back(trackHeight(tracks[i]));
+        Vec spacings;
+        for (auto &observation : tracks[i]) {
+            sampleX.push_back(observation.x);
+            observed.push_back(mean(observation.y));
+            owners.push_back(i);
+            spacings.push_back(staffSpacing(observation.y));
+        }
+        spacing.push_back(median(spacings));
+    }
+    double xScale = std::max(range(sampleX) / 2, 1.), xCenter = mean(sampleX),
+           heightCenter = mean(heights), heightScale = std::max(range(heights) / 2, 1.);
+    Vec normalizedX = sampleX, normalizedHeight = heights;
+    for (double &x : normalizedX)
+        x = (x - xCenter) / xScale;
+    for (double &y : normalizedHeight)
+        y = (y - heightCenter) / heightScale;
+    cv::Mat design = cv::Mat::zeros(int(sampleX.size()), trackCount + 15, CV_64F),
+            slopeDesign = design.clone();
+    for (int i = 0; i < design.rows; ++i) {
+        design.at<double>(i, owners[i]) = 1;
+        int column = trackCount;
+        for (int j = 1; j <= 5; ++j)
+            for (int k = 0; k < 3; ++k, ++column) {
+                double heightTerm = std::pow(normalizedHeight[owners[i]], k);
+                design.at<double>(i, column) = std::pow(normalizedX[i], j) * heightTerm;
+                slopeDesign.at<double>(i, column) =
+                    j * std::pow(normalizedX[i], j - 1) * heightTerm / xScale;
+            }
+    }
+    Vec weights(sampleX.size(), 1), coefficients, residual(sampleX.size());
+    for (int iteration = 0; iteration < 20; ++iteration) {
+        coefficients = weightedLeastSquares(design, observed, weights);
+        for (int i = 0; i < design.rows; ++i) {
+            double fitted = 0;
+            for (int j = 0; j < design.cols; ++j)
+                fitted += design.at<double>(i, j) * coefficients[j];
+            residual[i] = observed[i] - fitted;
+            weights[i] = std::sqrt(std::min(1., 1.2 / std::max(std::abs(residual[i]), 1e-6)));
+        }
+    }
+    Vec agreement;
+    for (int track = 0; track < trackCount; ++track) {
+        Vec trackResiduals;
+        for (size_t i = 0; i < owners.size(); ++i)
+            if (owners[i] == track)
+                trackResiduals.push_back(std::abs(residual[i]));
+        agreement.push_back(median(trackResiduals) / spacing[track]);
+    }
+    if (median(agreement) > .2)
+        return result;
+    for (int track = 0; track < trackCount; ++track)
+        result[track] = Prediction{};
+    for (int i = 0; i < design.rows; ++i) {
+        double center = 0, slope = 0;
+        for (int j = 0; j < design.cols; ++j) {
+            center += design.at<double>(i, j) * coefficients[j];
+            slope += slopeDesign.at<double>(i, j) * coefficients[j];
+        }
+        result[owners[i]]->center.push_back(center);
+        result[owners[i]]->slope.push_back(slope);
+    }
+    return result;
+}
+
+Prediction smoothTrackGuide(const Vec &x, const Vec &centers) {
+    double xCenter = mean(x), xScale = std::max(1., range(x) / 2);
+    Vec normalizedX = x;
+    for (double &value : normalizedX)
+        value = (value - xCenter) / xScale;
+    Vec centerFit = robustPolynomial(normalizedX, centers, 5),
+        slopeFit = polynomialDerivative(centerFit);
+    Prediction guide;
+    for (double value : normalizedX) {
+        guide.center.push_back(evaluatePolynomial(centerFit, value));
+        guide.slope.push_back(evaluatePolynomial(slopeFit, value) / xScale);
+    }
+    return guide;
+}
+
+Lines medianLineOffsets(const Track &track, const Vec &centers) {
+    Lines offset;
+    for (int k = 0; k < 5; ++k) {
+        Vec lineOffsets;
+        for (size_t i = 0; i < track.size(); ++i)
+            lineOffsets.push_back(track[i].y[k] - centers[i]);
+        offset[k] = median(lineOffsets);
+    }
+    return offset;
+}
+
+std::optional<double> lineInkCoverage(const cv::Mat &signal, double x, double slope, double lineY,
+                                      int halfWidth, double threshold) {
+    int supported = 0, sampled = 0;
+    for (int offsetX = -halfWidth; offsetX <= halfWidth; ++offsetX) {
+        int sampleX = cvRound(x + offsetX);
+        int sampleY = cvRound(lineY + slope * offsetX);
+        if (sampleX < 0 || sampleX >= signal.cols || sampleY < 1 || sampleY >= signal.rows - 1)
+            continue;
+        float ink = 0;
+        for (int offsetY = -1; offsetY <= 1; ++offsetY)
+            ink = std::max(ink, signal.at<float>(sampleY + offsetY, sampleX));
+        supported += ink > threshold;
+        ++sampled;
+    }
+    if (!sampled)
+        return std::nullopt;
+    return double(supported) / sampled;
+}
+
+StaffTrace remeasureStaff(const cv::Mat &signal, const Track &track, int halfWidth,
+                          const std::optional<Prediction> &prediction) {
+    Vec x = trackXs(track), centers = trackCenters(track), gaps;
+    for (auto &observation : track)
+        for (int j = 1; j < 5; ++j)
+            gaps.push_back(observation.y[j] - observation.y[j - 1]);
+    double spacing = median(gaps);
+    Prediction guide = smoothTrackGuide(x, centers);
+    Vec &predicted = guide.center, &slopes = guide.slope;
+    if (prediction) {
+        Vec differences;
+        for (size_t i = 0; i < x.size(); ++i)
+            differences.push_back(predicted[i] - prediction->center[i]);
+        double typicalDifference = median(differences);
+        for (double &value : differences)
+            value = std::abs(value - typicalDifference);
+        if (quantile(differences, .9) > spacing * .4) {
+            predicted = prediction->center;
+            slopes = prediction->slope;
+        }
+    }
+    const Lines offset = medianLineOffsets(track, centers);
+    StaffTrace out;
+    Vec scores, inkCoverage;
+    const double radius = std::max(1.5, spacing * .35);
+    const bool finiteOffsets = std::all_of(offset.begin(), offset.end(),
+                                           [](double value) { return std::isfinite(value); });
+    const auto offsetBounds = finiteOffsets ? std::minmax_element(offset.begin(), offset.end())
+                                            : std::make_pair(offset.begin(), offset.begin());
+    for (size_t i = 0; i < x.size(); ++i) {
+        auto profile = finiteOffsets
+                           ? localInkProfile(signal, x[i], slopes[i], halfWidth,
+                                             predicted[i] + *offsetBounds.first,
+                                             predicted[i] + *offsetBounds.second, radius, true)
+                           : orientedInkProfile(signal, x[i], slopes[i], halfWidth);
+        Lines row;
+        int finiteLines = 0;
+        for (int k = 0; k < 5; ++k) {
+            row[k] = measuredInkCenter(profile, predicted[i] + offset[k], radius);
+            finiteLines += std::isfinite(row[k]);
+        }
+        if (finiteLines >= 3) {
+            out.x.push_back(x[i]);
+            out.y.push_back(row);
+            for (double lineY : row) {
+                if (!std::isfinite(lineY))
+                    continue;
+                double threshold = std::max(2., profileAt(profile, lineY) * .35);
+                if (const auto coverage =
+                        lineInkCoverage(signal, x[i], slopes[i], lineY, halfWidth, threshold))
+                    inkCoverage.push_back(*coverage);
+            }
+        }
+        scores.push_back(track[i].score);
+    }
+    if (inkCoverage.empty() || quantile(inkCoverage, .75) < .85)
+        return {};
+    const auto irregular = [&](const Lines &row) {
+        int previous = -1;
+        for (int k = 0; k < 5; ++k) {
+            if (!std::isfinite(row[k]))
+                continue;
+            if (previous >= 0 && std::abs((row[k] - row[previous]) / (k - previous) - spacing) >
+                                     std::max(2., spacing * .25))
+                return true;
+            previous = k;
+        }
+        return false;
+    };
+    size_t first = 0, last = out.x.size();
+    while (first < last && irregular(out.y[first]))
+        ++first;
+    while (last > first && irregular(out.y[last - 1]))
+        --last;
+    if ((last - first) * 2 >= out.x.size()) {
+        out.x = Vec(out.x.begin() + first, out.x.begin() + last);
+        out.y = std::vector<Lines>(out.y.begin() + first, out.y.begin() + last);
+    }
+    out.confidence = median(scores);
+    return out;
+}
+
+Vec staffCenters(const StaffTrace &staff) {
+    Vec centers;
+    double spacing = staff.spacing();
+    for (auto &row : staff.y) {
+        Vec estimates;
+        for (int k = 0; k < 5; ++k)
+            estimates.push_back(row[k] - (k - 2) * spacing);
+        centers.push_back(median(estimates));
+    }
+    return centers;
+}
+
+double gapIrregularity(const StaffTrace &staff, double spacing) {
+    Vec errors;
+    for (auto &row : staff.y) {
+        Vec gaps;
+        for (int k = 1; k < 5; ++k)
+            gaps.push_back(row[k] - row[k - 1]);
+        double medianGap = median(gaps);
+        for (double gap : gaps)
+            errors.push_back(std::abs(gap - medianGap));
+    }
+    return quantile(errors, .75) / spacing;
+}
+
+Vec surroundingInkRatios(const std::vector<StaffTrace> &staves, const std::vector<Vec> &centers,
+                         size_t index, const cv::Mat &signal, int halfWidth) {
+    const auto &staff = staves[index];
+    double spacing = staff.spacing();
+    double centerX = mean(staff.x);
+    Vec normalizedX = staff.x;
+    for (double &v : normalizedX)
+        v = (v - centerX) / 100;
+    Vec slopeCoefficients = polynomialDerivative(robustPolynomial(normalizedX, centers[index], 3)),
+        ratios;
+    for (size_t n = 0; n < staff.x.size(); ++n) {
+        double x = staff.x[n], center = centers[index][n];
+        std::vector<bool> outsideStaff(signal.rows);
+        int outsideCount = 0;
+        for (int y = 0; y < signal.rows; ++y) {
+            double distance = std::abs(y - center) / spacing;
+            outsideStaff[y] = distance > 2.8 && distance < 5.5;
+        }
+        for (size_t j = 0; j < staves.size(); ++j)
+            if (index != j && staves[j].x.front() <= x && x <= staves[j].x.back()) {
+                double otherCenter = interpolate(staves[j].x, centers[j], x),
+                       otherSpacing = staves[j].spacing();
+                for (int y = 0; y < signal.rows; ++y)
+                    if (std::abs(y - otherCenter) <= otherSpacing * 2.6)
+                        outsideStaff[y] = false;
+            }
+        for (bool outside : outsideStaff)
+            outsideCount += outside;
+        if (outsideCount < spacing * 2)
+            continue;
+        auto inkProfile = orientedInkProfile(
+            signal, x, evaluatePolynomial(slopeCoefficients, normalizedX[n]) / 100, halfWidth);
+        double outsideInk = 0, insideInk = 0;
+        int insideCount = 0;
+        for (int y = 0; y < signal.rows; ++y) {
+            double value = std::max(0., inkProfile[y]);
+            if (outsideStaff[y])
+                outsideInk += value;
+            if (std::abs(y - center) / spacing < 2.5) {
+                insideInk += value;
+                ++insideCount;
+            }
+        }
+        ratios.push_back(outsideInk / outsideCount / std::max(1., insideInk / insideCount));
+    }
+    return ratios;
+}
+
+std::vector<bool> validStaffEvidence(const std::vector<StaffTrace> &staves, const cv::Mat &signal,
+                                     int halfWidth) {
+    std::vector<bool> valid(staves.size(), true);
+    if (staves.size() < 5)
+        return valid;
+    Vec spans, confidences, steps;
+    std::vector<Vec> centers;
+    for (auto &staff : staves) {
+        spans.push_back(range(staff.x));
+        confidences.push_back(staff.confidence);
+        for (size_t i = 1; i < staff.x.size(); ++i)
+            steps.push_back(staff.x[i] - staff.x[i - 1]);
+        centers.push_back(staffCenters(staff));
+    }
+    double typicalSpan = median(spans), typicalConfidence = median(confidences),
+           step = std::max(1., median(steps));
+    for (size_t i = 0; i < staves.size(); ++i) {
+        if (spans[i] >= typicalSpan * .7 || confidences[i] >= typicalConfidence * .4)
+            continue;
+        auto &staff = staves[i];
+        double gapErrorRatio = gapIrregularity(staff, staff.spacing()),
+               sampleCoverage = staff.x.size() / (spans[i] / step + 1);
+        if (sampleCoverage < .65 || gapErrorRatio > .1) {
+            valid[i] = false;
+            continue;
+        }
+        const Vec ratios = surroundingInkRatios(staves, centers, i, signal, halfWidth);
+        if (!ratios.empty() && median(ratios) > .4)
+            valid[i] = false;
+    }
+    return valid;
+}
+
+bool linesLeaveCourse(const cv::Mat &signal, const std::vector<Lines> &course, int windowBegin,
+                      int first, int last, int spacing) {
+    const int columns = last - first, shifts = 2 * spacing - 1;
+    if (columns < 3)
+        return false;
+    cv::Mat mapX(columns, 9, CV_32F), mapY(columns, 9, CV_32F);
+    cv::Mat1b ruled = cv::Mat1b::zeros(shifts, columns);
+    for (int shift = -spacing + 1; shift < spacing; ++shift) {
+        if (std::abs(shift) <= 1)
+            continue;
+        for (int i = first; i < last; ++i)
+            for (int k = 0; k < 9; ++k) {
+                mapX.at<float>(i - first, k) = float(windowBegin + i);
+                mapY.at<float>(i - first, k) =
+                    float((course[i][k / 2] + course[i][(k + 1) / 2]) / 2 + shift);
+            }
+        const cv::Mat sample = staff_signal::remapLinear(signal, mapX, mapY);
+        for (int i = 0; i < columns; ++i) {
+            int lines = 0, spaces = 0;
+            for (int k = 0; k < 9; ++k)
+                (k % 2 ? spaces : lines) += sample.at<float>(i, k) > 6;
+            ruled(shift + spacing - 1, i) = lines >= 4 && spaces <= 1;
+        }
+    }
+    std::vector<int> run(shifts), next(shifts);
+    for (int i = 0; i < columns; ++i) {
+        for (int s = 0; s < shifts; ++s)
+            next[s] = ruled(s, i) +
+                      std::max({run[std::max(0, s - 1)], run[s], run[std::min(shifts - 1, s + 1)]});
+        run.swap(next);
+    }
+    return *std::max_element(run.begin(), run.end()) * 5 >= columns * 3;
+}
+
+std::optional<cv::Point2d> measureStaffEndpoint(const cv::Mat &signal, const StaffTrace &staff,
+                                                bool left, int step,
+                                                const std::vector<PageFold> &folds,
+                                                std::optional<cv::Point2d> *lost = nullptr) {
+    size_t begin = left ? 0 : (staff.x.size() > 8 ? staff.x.size() - 8 : 0),
+           end = left ? std::min(size_t(8), staff.x.size()) : staff.x.size();
+    if (end - begin < 4)
+        return std::nullopt;
+    Vec fitX(staff.x.begin() + begin, staff.x.begin() + end);
+    double anchor = left ? staff.x.front() : staff.x.back(), xCenter = mean(fitX);
+    for (double &x : fitX)
+        x = (x - xCenter) / 100;
+    std::array<Vec, 5> lineFits;
+    for (int k = 0; k < 5; ++k) {
+        Vec y;
+        int finite = 0;
+        for (size_t i = begin; i < end; ++i) {
+            y.push_back(staff.y[i][k]);
+            finite += std::isfinite(y.back());
+        }
+        if (finite < 3)
+            return std::nullopt;
+        lineFits[k] = robustPolynomial(fitX, y, 2);
+    }
+    int windowBegin = std::max(0, int(anchor - step * 3)),
+        windowEnd = std::min(signal.cols, int(anchor + step * 3 + 1));
+    const double height = evaluatePolynomial(lineFits[2], (anchor - xCenter) / 100);
+    for (const auto &fold : folds) {
+        const double column = -fold.offset({0., height});
+        if (column <= anchor)
+            windowBegin = std::max(windowBegin, int(std::ceil(column)));
+        else
+            windowEnd = std::min(windowEnd, int(std::floor(column)) + 1);
+    }
+    if (windowEnd <= windowBegin)
+        return std::nullopt;
+    int windowWidth = windowEnd - windowBegin;
+    cv::Mat mapX(windowWidth, 5, CV_32F), mapY(windowWidth, 5, CV_32F),
+        lineInk = cv::Mat::zeros(windowWidth, 5, CV_32F);
+    std::vector<Lines> expected(windowWidth);
+    for (int i = 0; i < windowWidth; ++i)
+        for (int k = 0; k < 5; ++k) {
+            mapX.at<float>(i, k) = float(windowBegin + i);
+            expected[i][k] = evaluatePolynomial(lineFits[k], (windowBegin + i - xCenter) / 100);
+        }
+    for (int shift = -1; shift <= 1; ++shift) {
+        for (int i = 0; i < windowWidth; ++i)
+            for (int k = 0; k < 5; ++k)
+                mapY.at<float>(i, k) = float(expected[i][k] + shift);
+        cv::Mat sample = staff_signal::remapLinear(signal, mapX, mapY);
+        cv::max(lineInk, sample, lineInk);
+    }
+    cv::Mat inked(1, windowWidth, CV_8U);
+    std::vector<int> inkedLineCount(windowWidth);
+    for (int i = 0; i < windowWidth; ++i) {
+        for (int k = 0; k < 5; ++k)
+            inkedLineCount[i] += lineInk.at<float>(i, k) > 6;
+        inked.at<unsigned char>(0, i) = inkedLineCount[i] >= 4;
+    }
+    const cv::Mat measured = inked.clone();
+    cv::morphologyEx(inked, inked, cv::MORPH_CLOSE, cv::Mat::ones(1, 5, CV_8U));
+    const int blankGap = std::max(2, 2 * int(staff.spacing() * .1));
+    for (int i = 0; i < windowWidth;) {
+        if (measured.at<unsigned char>(0, i)) {
+            ++i;
+            continue;
+        }
+        int j = i;
+        bool blank = true;
+        for (; j < windowWidth && !measured.at<unsigned char>(0, j); ++j)
+            blank = blank && inkedLineCount[j] <= 1;
+        if (blank && j - i >= blankGap)
+            inked.colRange(i, j).setTo(0);
+        i = j;
+    }
+    int bestRunBegin = -1, bestRunEnd = -1;
+    double bestDistance = 1e100;
+    for (int i = 0; i < windowWidth;) {
+        if (!inked.at<unsigned char>(0, i)) {
+            ++i;
+            continue;
+        }
+        int j = i + 1;
+        while (j < windowWidth && inked.at<unsigned char>(0, j))
+            ++j;
+        double distance =
+            std::max({double(windowBegin + i) - anchor, anchor - double(windowBegin + j - 1), 0.});
+        if (j - i >= 8 && distance <= step * .6 && distance < bestDistance) {
+            bestRunBegin = i;
+            bestRunEnd = j;
+            bestDistance = distance;
+        }
+        i = j;
+    }
+    if (bestRunBegin < 0)
+        return std::nullopt;
+    int index = left ? bestRunBegin : bestRunEnd - 1;
+    if (index == 0 || index == windowWidth - 1)
+        return std::nullopt;
+    const cv::Point2d endpoint(windowBegin + index, expected[index][2]);
+    const int spacing = int(staff.spacing()), beyond = std::max(6, spacing),
+              first = left ? std::max(0, index - beyond) : index + 1,
+              last = left ? index : std::min(windowWidth, index + 1 + beyond);
+    if (linesLeaveCourse(signal, expected, windowBegin, first, last, spacing)) {
+        if (lost)
+            *lost = endpoint;
+        return std::nullopt;
+    }
+    return endpoint;
+}
+
+void followLines(const cv::Mat &signal, StaffTrace &staff, bool left, int step,
+                 const std::vector<PageFold> &folds) {
+    const int direction = left ? -1 : 1, stride = std::max(3, step / 6);
+    const auto at = [&](size_t back) { return left ? back : staff.x.size() - 1 - back; };
+    if (staff.x.empty())
+        return;
+    double x = staff.x[at(0)];
+    Lines row, slope;
+    for (int k = 0; k < 5; ++k) {
+        std::vector<size_t> seen;
+        for (size_t back = 0; back < std::min<size_t>(6, staff.x.size()) && seen.size() < 2; ++back)
+            if (std::isfinite(staff.y[at(back)][k]))
+                seen.push_back(at(back));
+        if (seen.size() < 2)
+            return;
+        slope[k] =
+            (staff.y[seen[0]][k] - staff.y[seen[1]][k]) / (staff.x[seen[0]] - staff.x[seen[1]]);
+        row[k] = staff.y[seen[0]][k] + slope[k] * (x - staff.x[seen[0]]);
+    }
+    Vec xs;
+    std::vector<Lines> rows;
+    for (int taken = 0; taken < 4 * step; taken += stride) {
+        const double next = x + direction * stride;
+        if (next < 2 || next > signal.cols - 3)
+            break;
+        const bool folded = std::any_of(folds.begin(), folds.end(), [&](const PageFold &fold) {
+            const double column = -fold.offset({0., row[2]});
+            return (column - x) * (column - next) <= 0;
+        });
+        if (folded)
+            break;
+        Lines expected, measured;
+        for (int k = 0; k < 5; ++k)
+            expected[k] = row[k] + slope[k] * direction * stride;
+        const double gap = (expected[4] - expected[0]) / 4, radius = std::max(1.5, gap * .35);
+        if (!(gap > 2))
+            break;
+        const auto profile = localInkProfile(signal, next, mean(slope), std::max(1, stride / 2),
+                                             expected[0], expected[4], radius, true);
+        int found = 0;
+        bool even = true;
+        for (int k = 0, previous = -1; k < 5; ++k) {
+            measured[k] = measuredInkCenter(profile, expected[k], radius);
+            if (!std::isfinite(measured[k]))
+                continue;
+            if (previous >= 0)
+                even = even && std::abs((measured[k] - measured[previous]) / (k - previous) -
+                                        gap) <= std::max(1., gap * .25);
+            previous = k;
+            ++found;
+        }
+        if (found < 4 || !even)
+            break;
+        for (int k = 0; k < 5; ++k) {
+            const double reached = std::isfinite(measured[k]) ? measured[k] : expected[k];
+            slope[k] = (slope[k] + (reached - row[k]) / (direction * stride)) / 2;
+            row[k] = reached;
+        }
+        x = next;
+        xs.push_back(x);
+        rows.push_back(measured);
+    }
+    if (left) {
+        staff.x.insert(staff.x.begin(), xs.rbegin(), xs.rend());
+        staff.y.insert(staff.y.begin(), rows.rbegin(), rows.rend());
+    } else {
+        staff.x.insert(staff.x.end(), xs.begin(), xs.end());
+        staff.y.insert(staff.y.end(), rows.begin(), rows.end());
+    }
+}
+
+std::vector<bool> nonOverlappingStaffAliases(const Tracks &tracks) {
+    std::vector<bool> keep(tracks.size(), true);
+    for (size_t i = 0; i < tracks.size(); ++i) {
+        for (size_t j = 0; j < tracks.size(); ++j) {
+            if (i == j || tracks[j].size() <= tracks[i].size() * 1.4)
+                continue;
+            double left = std::max(tracks[i].front().x, tracks[j].front().x);
+            double right = std::min(tracks[i].back().x, tracks[j].back().x);
+            if (right - left < (tracks[i].back().x - tracks[i].front().x) * .6)
+                continue;
+            Vec otherX = trackXs(tracks[j]), otherY = trackCenters(tracks[j]);
+            int sharedRows = 0, measuredRows = 0;
+            for (const auto &row : tracks[i]) {
+                if (row.x < left || row.x > right)
+                    continue;
+                double spacing = staffSpacing(row.y);
+                double difference = std::abs(mean(row.y) - interpolate(otherX, otherY, row.x));
+                ++measuredRows;
+                sharedRows += difference < spacing * 3.5;
+            }
+            if (sharedRows > measuredRows * .8) {
+                keep[i] = false;
+                break;
+            }
+        }
+    }
+    return keep;
+}
+
+Tracks removeOverlappingStaffAliases(Tracks tracks) {
+    const auto keep = nonOverlappingStaffAliases(tracks);
+    Tracks result;
+    for (size_t i = 0; i < tracks.size(); ++i)
+        if (keep[i])
+            result.push_back(std::move(tracks[i]));
+    return result;
+}
+
+std::array<double, 5> staffRowContinuity(const StaffTrace &staff, const cv::Mat &signal) {
+    std::array<double, 5> coverage{};
+    const int radius = std::max(1, cvRound(staff.spacing() * .15));
+    const double threshold = std::max(4., staff.confidence * .15);
+    for (int line = 0; line < 5; ++line) {
+        const auto [x, y] = linePoints(staff, line);
+        if (x.size() < 2)
+            continue;
+        int supported = 0, sampled = 0;
+        for (int column = std::max(0, cvRound(x.front()));
+             column <= std::min(signal.cols - 1, cvRound(x.back())); column += 3) {
+            const int row = cvRound(interpolate(x, y, column));
+            float ink = 0;
+            for (int offset = -radius; offset <= radius; ++offset)
+                if (row + offset >= 0 && row + offset < signal.rows)
+                    ink = std::max(ink, signal.at<float>(row + offset, column));
+            supported += ink > threshold;
+            ++sampled;
+        }
+        if (sampled)
+            coverage[line] = double(supported) / sampled;
+    }
+    return coverage;
+}
+
+std::vector<bool> independentStaffRows(const std::vector<StaffTrace> &staves,
+                                       const cv::Mat &signal) {
+    std::vector<std::array<double, 5>> continuity;
+    std::vector<Vec> centers;
+    for (const auto &staff : staves) {
+        continuity.push_back(staffRowContinuity(staff, signal));
+        centers.push_back(staffCenters(staff));
+    }
+    std::vector<bool> keep(staves.size(), true);
+    for (size_t candidate = 0; candidate < staves.size(); ++candidate) {
+        const auto &staff = staves[candidate];
+        int brokenRows = 0;
+        for (double coverage : continuity[candidate])
+            brokenRows += coverage < .85;
+        if (brokenRows < 2)
+            continue;
+        for (size_t reference = 0; reference < staves.size(); ++reference) {
+            if (candidate == reference ||
+                *std::min_element(continuity[reference].begin(), continuity[reference].end()) < .86)
+                continue;
+            const auto &other = staves[reference];
+            const double spacing = std::min(staff.spacing(), other.spacing());
+            if (std::abs(staff.spacing() - other.spacing()) > spacing * .2)
+                continue;
+            const double left = std::max(staff.x.front(), other.x.front());
+            const double right = std::min(staff.x.back(), other.x.back());
+            if (right - left < std::min(range(staff.x), range(other.x)) * .6)
+                continue;
+            Vec separations;
+            for (double x : staff.x)
+                if (x >= left && x <= right)
+                    separations.push_back(std::abs(interpolate(staff.x, centers[candidate], x) -
+                                                   interpolate(other.x, centers[reference], x)) /
+                                          spacing);
+            const double separation = median(separations);
+            if (!std::isfinite(separation))
+                continue;
+            const double sharedLineOffset = std::round(separation);
+            if (sharedLineOffset < 1 || sharedLineOffset > 4 ||
+                std::abs(separation - sharedLineOffset) > .25)
+                continue;
+            int strongerRows = 0;
+            for (int line = 0; line < 5; ++line)
+                strongerRows += continuity[reference][line] > continuity[candidate][line] + .12;
+            if (strongerRows >= 2) {
+                keep[candidate] = false;
+                break;
+            }
+        }
+    }
+    return keep;
+}
+
+Vec overlapCenterDifferences(const StaffTrace &a, const StaffTrace &b, double left, double right) {
+    auto aCenters = staffCenters(a), bCenters = staffCenters(b);
+    Vec differences;
+    for (const Vec *samples : {&a.x, &b.x})
+        for (double x : *samples)
+            if (x >= left && x <= right)
+                differences.push_back(
+                    std::abs(interpolate(a.x, aCenters, x) - interpolate(b.x, bCenters, x)));
+    return differences;
+}
+
+double rowInk(const Vec &x, const Vec &y, int radius, const cv::Mat &signal) {
+    Vec strongest;
+    if (x.size() < 2)
+        return NaN;
+    for (int column = std::max(0, cvRound(x.front()));
+         column <= std::min(signal.cols - 1, cvRound(x.back())); column += 3) {
+        const int row = cvRound(interpolate(x, y, column));
+        float ink = -std::numeric_limits<float>::infinity();
+        for (int offset = -radius; offset <= radius; ++offset)
+            if (row + offset >= 0 && row + offset < signal.rows)
+                ink = std::max(ink, signal.at<float>(row + offset, column));
+        if (std::isfinite(ink))
+            strongest.push_back(ink);
+    }
+    return median(strongest);
+}
+
+bool ruledBeyond(const StaffTrace &staff, const cv::Mat &signal) {
+    const int radius = std::max(1, cvRound(staff.spacing() * .15));
+    Vec own;
+    for (int line = 0; line < 5; ++line) {
+        const auto [x, y] = linePoints(staff, line);
+        own.push_back(rowInk(x, y, radius, signal));
+    }
+    Vec x, above, below;
+    for (size_t sample = 0; sample < staff.x.size(); ++sample) {
+        const auto &row = staff.y[sample];
+        if (!std::isfinite(row[0]) || !std::isfinite(row[4]))
+            continue;
+        const double spacing = (row[4] - row[0]) / 4;
+        x.push_back(staff.x[sample]);
+        above.push_back(row[0] - spacing);
+        below.push_back(row[4] + spacing);
+    }
+    const double ruled = median(own) * .8;
+    return rowInk(x, above, radius, signal) >= ruled && rowInk(x, below, radius, signal) >= ruled;
+}
+
+std::vector<bool> separatedStaves(const std::vector<StaffTrace> &staves, std::vector<bool> keep) {
+    std::vector<size_t> order(staves.size());
+    std::iota(order.begin(), order.end(), size_t(0));
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+        return staves[a].confidence > staves[b].confidence;
+    });
+    for (size_t i = 0; i < order.size(); ++i) {
+        if (!keep[order[i]])
+            continue;
+        const auto &kept = staves[order[i]];
+        for (size_t j = i + 1; j < order.size(); ++j) {
+            const auto &other = staves[order[j]];
+            const double spacing = std::min(kept.spacing(), other.spacing());
+            const double left = std::max(kept.x.front(), other.x.front()),
+                         right = std::min(kept.x.back(), other.x.back());
+            if (!keep[order[j]] || std::abs(kept.spacing() - other.spacing()) > spacing * .2 ||
+                right - left < std::max(range(kept.x), range(other.x)) * .6)
+                continue;
+            const Vec differences = overlapCenterDifferences(kept, other, left, right);
+            if (differences.size() >= 4 && median(differences) < spacing * 4.5)
+                keep[order[j]] = false;
+        }
+    }
+    return keep;
+}
+
+bool continuesAcrossGap(const StaffTrace &a, const StaffTrace &b, double midpoint, double spacing,
+                        const cv::Mat &signal, int halfWidth) {
+    Vec estimates, slopes;
+    for (const auto *staff : std::array<const StaffTrace *, 2>{&a, &b}) {
+        const auto [x, y] =
+            samplesNearGap(staff->x, staffCenters(*staff), staff->x.back() <= midpoint, midpoint);
+        auto fit = robustPolynomial(x, y, 1);
+        estimates.push_back(fit[0]);
+        slopes.push_back(fit.size() > 1 ? fit[1] / 100 : 0);
+    }
+    if (!(std::abs(estimates[0] - estimates[1]) < spacing * .35 &&
+          std::abs(slopes[0] - slopes[1]) < .12))
+        return false;
+    const double center = (estimates[0] + estimates[1]) / 2;
+    Lines expected;
+    for (int line = -2; line <= 2; ++line)
+        expected[line + 2] = center + line * spacing;
+    const double slope = (slopes[0] + slopes[1]) / 2;
+    return inkedLines(signal, midpoint, slope, halfWidth, expected, spacing) >= 4;
+}
+
+void absorbStaff(StaffTrace &target, const StaffTrace &source) {
+    std::map<double, Lines> rows;
+    for (size_t index = 0; index < target.x.size(); ++index)
+        rows.emplace(target.x[index], target.y[index]);
+    for (size_t index = 0; index < source.x.size(); ++index) {
+        auto [entry, inserted] = rows.emplace(source.x[index], source.y[index]);
+        if (!inserted && source.confidence > target.confidence)
+            entry->second = source.y[index];
+    }
+    target.x.clear();
+    target.y.clear();
+    for (const auto &[x, lines] : rows) {
+        target.x.push_back(x);
+        target.y.push_back(lines);
+    }
+    target.confidence = std::max(target.confidence, source.confidence);
+}
+
+void mergeRemeasuredFragments(std::vector<StaffTrace> &staves, Tracks &tracks,
+                              const cv::Mat &signal, int halfWidth) {
+    for (bool merged = true; merged;) {
+        merged = false;
+        for (size_t first = 0; first < staves.size(); ++first) {
+            for (size_t second = first + 1; second < staves.size();) {
+                auto &a = staves[first];
+                const auto &b = staves[second];
+                double left = std::max(a.x.front(), b.x.front());
+                double right = std::min(a.x.back(), b.x.back());
+                double spacing = std::min(a.spacing(), b.spacing());
+                const bool similarSpacing = std::abs(a.spacing() - b.spacing()) < spacing * .15;
+                Vec differences;
+                if (right > left && similarSpacing)
+                    differences = overlapCenterDifferences(a, b, left, right);
+                const bool continuousGap =
+                    left >= right && left - right <= halfWidth * 4 && similarSpacing &&
+                    continuesAcrossGap(a, b, (left + right) / 2, spacing, signal, halfWidth);
+                if (!continuousGap &&
+                    (differences.size() < 4 || median(differences) > spacing * .35 ||
+                     quantile(differences, .75) > spacing * .6)) {
+                    ++second;
+                    continue;
+                }
+                absorbStaff(a, b);
+                tracks[first].insert(tracks[first].end(), tracks[second].begin(),
+                                     tracks[second].end());
+                std::sort(
+                    tracks[first].begin(), tracks[first].end(),
+                    [](const Observation &lhs, const Observation &rhs) { return lhs.x < rhs.x; });
+                staves.erase(staves.begin() + second);
+                tracks.erase(tracks.begin() + second);
+                merged = true;
+            }
+        }
+    }
+}
+
+Tracks trimFacingLeafExtensions(Tracks tracks, const cv::Mat &signal, int halfWidth, int step) {
+    if (tracks.size() < 5)
+        return tracks;
+    Vec leftEdges, rightEdges;
+    for (const auto &track : tracks) {
+        leftEdges.push_back(track.front().x);
+        rightEdges.push_back(track.back().x);
+    }
+    double leftBoundary = median(leftEdges), rightBoundary = median(rightEdges);
+    double familyWidth = rightBoundary - leftBoundary;
+    for (auto &track : tracks) {
+        size_t begin = 0, end = track.size();
+        for (size_t index = 1; index < track.size(); ++index) {
+            const auto &a = track[index - 1];
+            const auto &b = track[index];
+            if (b.x - a.x < step * 1.8 || std::abs(a.slope - b.slope) <= .18)
+                continue;
+            double midpoint = (a.x + b.x) / 2;
+            bool leftExtension = std::abs(midpoint - leftBoundary) <= step * 2 &&
+                                 leftBoundary - track.front().x > step * 2 &&
+                                 leftBoundary - track.front().x < familyWidth * .45;
+            bool rightExtension = std::abs(midpoint - rightBoundary) <= step * 2 &&
+                                  track.back().x - rightBoundary > step * 2 &&
+                                  track.back().x - rightBoundary < familyWidth * .45;
+            if (!leftExtension && !rightExtension)
+                continue;
+            Lines expected;
+            for (int line = 0; line < 5; ++line)
+                expected[line] = (a.y[line] + b.y[line]) / 2;
+            if (inkedLines(signal, midpoint, (a.slope + b.slope) / 2, halfWidth, expected,
+                           staffSpacing(expected)) > 2)
+                continue;
+            if (leftExtension)
+                begin = index;
+            if (rightExtension && end == track.size())
+                end = index;
+        }
+        if (end > begin && end - begin >= 8)
+            track = Track(track.begin() + begin, track.begin() + end);
+    }
+    return tracks;
+}
+
+std::vector<StaffTrace> measureFamily(Tracks tracks, const cv::Mat &signal, int halfWidth, int step,
+                                      const std::vector<PageFold> &folds) {
+    tracks = trimFacingLeafExtensions(std::move(tracks), signal, halfWidth, step);
+    tracks = removeOverlappingStaffAliases(
+        reliableFragments(mergeFragments(std::move(tracks), std::min(signal.rows, signal.cols))));
+    sortByHeight(tracks);
+    auto predictions = jointPredictions(tracks);
+    std::vector<StaffTrace> staves;
+    Tracks retained;
+    for (size_t i = 0; i < tracks.size(); ++i) {
+        auto staff = remeasureStaff(signal, tracks[i], halfWidth, predictions[i]);
+        if (staff.x.size() >= 8) {
+            staves.push_back(std::move(staff));
+            retained.push_back(std::move(tracks[i]));
+        }
+    }
+    mergeRemeasuredFragments(staves, retained, signal, halfWidth);
+    auto valid = validStaffEvidence(staves, signal, halfWidth);
+    Tracks measuredTracks;
+    for (const auto &staff : staves) {
+        Track track;
+        for (size_t index = 0; index < staff.x.size(); ++index)
+            track.push_back({staff.x[index], staff.y[index], staff.confidence, 0});
+        measuredTracks.push_back(std::move(track));
+    }
+    auto distinct = nonOverlappingStaffAliases(measuredTracks);
+    const auto independent = independentStaffRows(staves, signal);
+    std::vector<bool> kept(staves.size());
+    for (size_t i = 0; i < staves.size(); ++i)
+        kept[i] = valid[i] && distinct[i] && independent[i] && !ruledBeyond(staves[i], signal);
+    kept = separatedStaves(staves, std::move(kept));
+    std::vector<StaffTrace> out;
+    for (size_t i = 0; i < staves.size(); ++i)
+        if (kept[i]) {
+            auto &staff = staves[i];
+            auto &track = retained[i];
+            for (const bool left : {true, false}) {
+                const double untraced =
+                    left ? staff.x.front() - track.front().x : track.back().x - staff.x.back();
+                if (untraced > step)
+                    continue;
+                std::optional<cv::Point2d> lost;
+                auto &end = left ? staff.left : staff.right;
+                end = measureStaffEndpoint(signal, staff, left, step, folds, &lost);
+                if (lost) {
+                    const auto traced = staff.x.size();
+                    followLines(signal, staff, left, step, folds);
+                    (left ? staff.lost_left : staff.lost_right) =
+                        StaffTrace::Lost{*lost, staff.x.size() - traced};
+                    end = measureStaffEndpoint(signal, staff, left, step, folds);
+                }
+            }
+            out.push_back(std::move(staff));
+        }
+    return out;
+}
+
+bool substantialPair(const std::vector<std::vector<StaffTrace>> &pages) {
+    if (pages.size() != 2)
+        return false;
+    Vec widths, heights;
+    for (auto &staves : pages) {
+        Vec staffHeights, spans;
+        for (auto &staff : staves) {
+            Vec allLines;
+            for (auto &row : staff.y)
+                allLines.insert(allLines.end(), row.begin(), row.end());
+            staffHeights.push_back(median(allLines));
+            spans.push_back(range(staff.x));
+        }
+        double height = range(staffHeights), width = median(spans);
+        if (height <= 0 || width <= 0)
+            return false;
+        widths.push_back(width);
+        heights.push_back(height);
+        int minimum = std::max(3, int(std::ceil(staves.size() * .35)));
+        for (bool left : {true, false}) {
+            Vec ends;
+            for (auto &staff : staves) {
+                auto &point = left ? staff.left : staff.right;
+                if (point)
+                    ends.push_back(point->y);
+            }
+            if (int(ends.size()) < minimum || range(ends) < height * .45)
+                return false;
+        }
+    }
+    return std::min(widths[0], widths[1]) >= std::max(widths[0], widths[1]) * .5 &&
+           std::min(heights[0], heights[1]) >= std::max(heights[0], heights[1]) * .5;
+}
+} // namespace
+
+std::vector<std::vector<StaffTrace>> detectMusicPages(const cv::Mat &gray,
+                                                      std::optional<int> page_count,
+                                                      const std::vector<PageFold> &folds) {
+    if (page_count && *page_count != 1 && *page_count != 2)
+        throw std::invalid_argument("page_count must be 1, 2 or automatic");
+    if (gray.empty() || gray.channels() != 1)
+        throw std::invalid_argument("staff detection requires a grayscale image");
+    cv::Mat source;
+    gray.convertTo(source, CV_32F);
+    int imageHeight = source.rows, imageWidth = source.cols;
+    double resolutionScale = std::max(imageHeight, imageWidth) / 3000.;
+    int halfWidth = std::max(7, int(std::nearbyint(15 * resolutionScale))),
+        columnStep = std::max(12, int(std::nearbyint(25 * resolutionScale)));
+    cv::Mat signal = staff_signal::gaussianBlur(source, {0, 0}, std::max(3., 6 * resolutionScale),
+                                                std::max(1.5, 3 * resolutionScale));
+    signal -= source;
+    Vec spacings = arange(std::max(2.5, 4 * resolutionScale), std::max(10., 36.1 * resolutionScale),
+                          std::max(.25, .5 * resolutionScale));
+    std::vector<int> sampleColumns;
+    for (int x = halfWidth + 5; x < imageWidth - halfWidth - 5; x += columnStep)
+        sampleColumns.push_back(x);
+    std::vector<int> coarseSampleColumns;
+    for (size_t i = 0; i < sampleColumns.size(); i += 4)
+        coarseSampleColumns.push_back(sampleColumns[i]);
+    spacings = spacingBand(scanColumns(signal, coarseSampleColumns, halfWidth, spacings), spacings,
+                           signal, halfWidth);
+    const Columns columns = scanColumns(signal, sampleColumns, halfWidth, spacings);
+    const bool onePage = page_count == 1;
+    auto families =
+        musicFamilies(assembleTracks(columns, columnStep, std::min(imageHeight, imageWidth)),
+                      signal, halfWidth, onePage, folds);
+    std::vector<std::vector<StaffTrace>> pages;
+    int mostDetected = 0;
+    for (auto &family : families) {
+        auto staves = measureFamily(std::move(family), signal, halfWidth, columnStep, folds);
+        mostDetected = std::max(mostDetected, int(staves.size()));
+        if (staves.size() >= 3) {
+            pages.push_back(std::move(staves));
+            if (pages.size() == size_t(onePage ? 1 : 2))
+                break;
+        }
+    }
+    if (pages.empty())
+        throw NoMusicDetected(mostDetected);
+    if (page_count == 2 && pages.size() < 2)
+        throw SecondMusicPageNotDetected(mostDetected, std::move(pages.front()));
+    if (!page_count && !substantialPair(pages))
+        pages.resize(1);
+    std::sort(pages.begin(), pages.end(), [](auto &a, auto &b) {
+        Vec aCenters, bCenters;
+        for (auto &staff : a)
+            aCenters.push_back(median(staff.x));
+        for (auto &staff : b)
+            bCenters.push_back(median(staff.x));
+        return median(aCenters) < median(bCenters);
+    });
+    return pages;
+}
+
+std::vector<StaffTrace> detectStaves(const cv::Mat &gray, const std::vector<PageFold> &folds) {
+    return detectMusicPages(gray, 1, folds).front();
+}
+
+namespace {
+int crossedStaves(const std::vector<StaffTrace> &staves, const std::vector<Vec> &centers, double x,
+                  double spacing, int top, int bottom) {
+    int crossed = 0;
+    for (size_t i = 0; i < staves.size(); ++i) {
+        const auto &staff = staves[i];
+        if (x < staff.x.front() - spacing * 6 || x > staff.x.back() + spacing * 6)
+            continue;
+        double y = interpolate(staff.x, centers[i], x);
+        crossed += y >= top && y <= bottom;
+    }
+    return crossed;
+}
+
+struct Ridge {
+    Vec y, x;
+};
+
+Ridge componentRidge(const cv::Mat &labels, int id, const cv::Rect &box, int x0, int y0) {
+    Ridge ridge;
+    for (int y = box.y; y < box.y + box.height; ++y) {
+        Vec rowXs;
+        for (int x = box.x; x < box.x + box.width; ++x)
+            if (labels.at<int>(y, x) == id)
+                rowXs.push_back(x + x0);
+        if (!rowXs.empty()) {
+            ridge.y.push_back(y + y0);
+            ridge.x.push_back(rowXs.back() - 2.);
+        }
+    }
+    return ridge;
+}
+
+Vec runningMedian(const Vec &values, int half) {
+    Vec result = values;
+    for (size_t i = 0; i < result.size(); ++i) {
+        Vec nearby;
+        for (size_t j = i > size_t(half) ? i - half : 0; j < std::min(result.size(), i + half + 1);
+             ++j)
+            nearby.push_back(values[j]);
+        result[i] = median(nearby);
+    }
+    return result;
+}
+
+struct RuleSamples {
+    std::vector<cv::Point2d> points;
+    Vec strengths;
+    int attempts = 0;
+};
+
+RuleSamples sampleRuleInk(const cv::Mat &transposed, const Vec &ridgeY, const Vec &guide, int half,
+                          int sampleStep) {
+    RuleSamples samples;
+    for (int y = int(ridgeY.front()); y <= int(ridgeY.back()); y += sampleStep) {
+        double expected = interpolate(ridgeY, guide, y);
+        auto profile = localInkProfile(transposed, y, 0, half, expected, expected, 2.5, false);
+        double observed = measuredInkPeak(profile, expected, 2.5);
+        ++samples.attempts;
+        if (!std::isfinite(observed))
+            continue;
+        samples.points.emplace_back(observed, y);
+        samples.strengths.push_back(profileAt(profile, observed));
+    }
+    return samples;
+}
+
+void discardDiscontinuousSamples(RuleSamples &samples, double spacing) {
+    const auto &points = samples.points;
+    std::vector<cv::Point2d> continuous;
+    Vec continuousStrengths;
+    for (size_t i = 0; i < points.size(); ++i) {
+        size_t begin = i > 5 ? i - 5 : 0;
+        size_t end = std::min(points.size(), i + 6);
+        Vec slopes;
+        for (size_t a = begin; a < end; ++a) {
+            if (a == i)
+                continue;
+            for (size_t b = a + 1; b < end; ++b) {
+                if (b == i)
+                    continue;
+                slopes.push_back((points[b].x - points[a].x) / (points[b].y - points[a].y));
+            }
+        }
+        if (slopes.empty())
+            continue;
+        double slope = median(slopes);
+        Vec predictions;
+        for (size_t j = begin; j < end; ++j)
+            if (j != i)
+                predictions.push_back(points[j].x + slope * (points[i].y - points[j].y));
+        if (std::abs(points[i].x - median(predictions)) > std::max(1.5, spacing * .16))
+            continue;
+        continuous.push_back(points[i]);
+        continuousStrengths.push_back(samples.strengths[i]);
+    }
+    samples.points = std::move(continuous);
+    samples.strengths = std::move(continuousStrengths);
+}
+
+std::vector<VerticalRule> independentRules(std::vector<VerticalRule> rules, double spacing) {
+    const auto length = [](const VerticalRule &rule) {
+        return rule.points.back().y - rule.points.front().y;
+    };
+    const auto medianX = [](const VerticalRule &rule) {
+        Vec x;
+        for (auto point : rule.points)
+            x.push_back(point.x);
+        return median(x);
+    };
+    std::sort(rules.begin(), rules.end(), [&](const auto &a, const auto &b) {
+        return a.confidence * length(a) > b.confidence * length(b);
+    });
+    std::vector<VerticalRule> independent;
+    for (auto &rule : rules) {
+        double middle = medianX(rule);
+        bool duplicate = false;
+        for (auto &other : independent) {
+            double overlap = std::min(rule.points.back().y, other.points.back().y) -
+                             std::max(rule.points.front().y, other.points.front().y);
+            double otherMiddle = medianX(other);
+            if (std::abs(middle - otherMiddle) < spacing * 1.5 && overlap > 0) {
+                double shorter = std::min(length(rule), length(other));
+                if (middle > otherMiddle && overlap > shorter * .8)
+                    other = rule;
+                duplicate = true;
+                break;
+            }
+        }
+        if (!duplicate)
+            independent.push_back(std::move(rule));
+    }
+    return independent;
+}
+} // namespace
+
+std::vector<VerticalRule> detectVerticalRules(const cv::Mat &gray,
+                                              const std::vector<StaffTrace> &staves) {
+    if (staves.size() < 2 || gray.empty() || gray.channels() != 1)
+        return {};
+    Vec spacings;
+    std::vector<Vec> centers;
+    double left = gray.cols, right = 0, top = gray.rows, bottom = 0;
+    for (const auto &staff : staves) {
+        spacings.push_back(staff.spacing());
+        for (const auto &row : staff.y)
+            for (double y : row) {
+                if (!std::isfinite(y))
+                    continue;
+                top = std::min(top, y);
+                bottom = std::max(bottom, y);
+            }
+        centers.push_back(staffCenters(staff));
+        left = std::min(left, staff.left ? staff.left->x : staff.x.front());
+        right = std::max(right, staff.right ? staff.right->x : staff.x.back());
+    }
+    const double spacing = median(spacings);
+    if (!std::isfinite(spacing) || spacing <= 0)
+        return {};
+    const int x0 = std::max(0, int(std::floor(left - spacing * .35)));
+    const int x1 = std::min(gray.cols, int(std::ceil(right + spacing * .35)) + 1);
+    const int y0 = std::max(0, int(std::floor(top)));
+    const int y1 = std::min(gray.rows, int(std::ceil(bottom)) + 1);
+    if (x1 <= x0 || y1 <= y0)
+        return {};
+
+    cv::Mat source, signal, binary;
+    gray.convertTo(source, CV_32F);
+    signal = staff_signal::gaussianBlur(source, {0, 0}, std::max(1.5, spacing * .22),
+                                        std::max(3., spacing * .45));
+    signal -= source;
+    cv::compare(signal(cv::Rect(x0, y0, x1 - x0, y1 - y0)), 6, binary, cv::CMP_GT);
+    cv::dilate(binary, binary, cv::Mat::ones(1, 3, CV_8U));
+    cv::morphologyEx(binary, binary, cv::MORPH_OPEN,
+                     cv::Mat::ones(std::max(9, int(std::round(spacing * 1.8))), 1, CV_8U));
+    cv::morphologyEx(binary, binary, cv::MORPH_CLOSE,
+                     cv::Mat::ones(std::max(5, int(std::round(spacing * 2))), 1, CV_8U));
+    cv::Mat labels, stats, centroids;
+    int components = cv::connectedComponentsWithStats(binary, labels, stats, centroids, 8);
+    cv::Mat transposed;
+    cv::transpose(signal, transposed);
+    const int sampleStep = std::max(4, int(std::round(spacing * .5)));
+    const int half = std::max(3, int(std::round(spacing * .4)));
+    std::vector<VerticalRule> result;
+    for (int id = 1; id < components; ++id) {
+        const cv::Rect box = detail::componentBox(stats, id);
+        if (box.height < spacing * 8 || box.width > std::max(spacing * 3, box.height * .12))
+            continue;
+        double candidateX = x0 + centroids.at<double>(id, 0);
+        if (crossedStaves(staves, centers, candidateX, spacing, y0 + box.y,
+                          y0 + box.y + box.height - 1) < 2)
+            continue;
+        const Ridge ridge = componentRidge(labels, id, box, x0, y0);
+        const Vec guide = runningMedian(ridge.x, half);
+        RuleSamples samples = sampleRuleInk(transposed, ridge.y, guide, half, sampleStep);
+        discardDiscontinuousSamples(samples, spacing);
+        if (samples.points.size() < 12 || samples.points.size() < samples.attempts * .65)
+            continue;
+        if (samples.points.back().y - samples.points.front().y < spacing * 8)
+            continue;
+        VerticalRule rule;
+        rule.points = std::move(samples.points);
+        rule.confidence = median(samples.strengths) * rule.points.size() / samples.attempts;
+        result.push_back(std::move(rule));
+    }
+    return independentRules(std::move(result), spacing);
+}
+} // namespace dewarper

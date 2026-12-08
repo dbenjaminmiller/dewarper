@@ -1,0 +1,127 @@
+{
+  "schema": 1,
+  "files": [
+    {
+      "dependency": "eigen",
+      "path": "Eigen/src/Core/arch/SSE/PacketMath.h",
+      "platform": "all",
+      "before_sha256": "573f3d4a218cc909b07d77b0957b0eb42d77184c33e4ccd67e26623f8f1dd7bb",
+      "after_sha256": "e66993917af8e746e39a7b3613d8d098bc7f353f2bc97cc8592bb2783604e1e5",
+      "replacements": [
+        {
+          "before": "  return _mm_fmadd_sd(a, b, c);\n}\n#endif",
+          "after": "  return _mm_fmadd_sd(a, b, c);\n}\n#else\n// Dewarper controlled baseline-SSE fused arithmetic (no newer ISA).\ntemplate <>\nEIGEN_STRONG_INLINE Packet4f pmadd(const Packet4f& a, const Packet4f& b, const Packet4f& c) {\n  float x[4], y[4], z[4], result[4];\n  _mm_storeu_ps(x, a); _mm_storeu_ps(y, b); _mm_storeu_ps(z, c);\n  for (int i = 0; i < 4; ++i) result[i] = std::fma(x[i], y[i], z[i]);\n  return _mm_loadu_ps(result);\n}\ntemplate <>\nEIGEN_STRONG_INLINE Packet4f pmsub(const Packet4f& a, const Packet4f& b, const Packet4f& c) {\n  float x[4], y[4], z[4], result[4];\n  _mm_storeu_ps(x, a); _mm_storeu_ps(y, b); _mm_storeu_ps(z, c);\n  for (int i = 0; i < 4; ++i) result[i] = -std::fma(-x[i], y[i], z[i]);\n  return _mm_loadu_ps(result);\n}\ntemplate <>\nEIGEN_STRONG_INLINE Packet4f pnmadd(const Packet4f& a, const Packet4f& b, const Packet4f& c) {\n  float x[4], y[4], z[4], result[4];\n  _mm_storeu_ps(x, a); _mm_storeu_ps(y, b); _mm_storeu_ps(z, c);\n  for (int i = 0; i < 4; ++i) result[i] = std::fma(-x[i], y[i], z[i]);\n  return _mm_loadu_ps(result);\n}\ntemplate <>\nEIGEN_STRONG_INLINE Packet4f pnmsub(const Packet4f& a, const Packet4f& b, const Packet4f& c) {\n  float x[4], y[4], z[4], result[4];\n  _mm_storeu_ps(x, a); _mm_storeu_ps(y, b); _mm_storeu_ps(z, c);\n  for (int i = 0; i < 4; ++i) result[i] = -std::fma(x[i], y[i], z[i]);\n  return _mm_loadu_ps(result);\n}\ntemplate <>\nEIGEN_STRONG_INLINE Packet2d pmadd(const Packet2d& a, const Packet2d& b, const Packet2d& c) {\n  double x[2], y[2], z[2], result[2];\n  _mm_storeu_pd(x, a); _mm_storeu_pd(y, b); _mm_storeu_pd(z, c);\n  for (int i = 0; i < 2; ++i) result[i] = std::fma(x[i], y[i], z[i]);\n  return _mm_loadu_pd(result);\n}\ntemplate <>\nEIGEN_STRONG_INLINE Packet2d pmsub(const Packet2d& a, const Packet2d& b, const Packet2d& c) {\n  double x[2], y[2], z[2], result[2];\n  _mm_storeu_pd(x, a); _mm_storeu_pd(y, b); _mm_storeu_pd(z, c);\n  for (int i = 0; i < 2; ++i) result[i] = -std::fma(-x[i], y[i], z[i]);\n  return _mm_loadu_pd(result);\n}\ntemplate <>\nEIGEN_STRONG_INLINE Packet2d pnmadd(const Packet2d& a, const Packet2d& b, const Packet2d& c) {\n  double x[2], y[2], z[2], result[2];\n  _mm_storeu_pd(x, a); _mm_storeu_pd(y, b); _mm_storeu_pd(z, c);\n  for (int i = 0; i < 2; ++i) result[i] = std::fma(-x[i], y[i], z[i]);\n  return _mm_loadu_pd(result);\n}\ntemplate <>\nEIGEN_STRONG_INLINE Packet2d pnmsub(const Packet2d& a, const Packet2d& b, const Packet2d& c) {\n  double x[2], y[2], z[2], result[2];\n  _mm_storeu_pd(x, a); _mm_storeu_pd(y, b); _mm_storeu_pd(z, c);\n  for (int i = 0; i < 2; ++i) result[i] = -std::fma(x[i], y[i], z[i]);\n  return _mm_loadu_pd(result);\n}\n#endif"
+        },
+        {
+          "before": "// Scalar path for pmadd with FMA to ensure consistency with vectorized path.\n#if defined(EIGEN_VECTORIZE_FMA)",
+          "after": "// Scalar path agrees with the fused hardware or software packet path.\n#if 1"
+        }
+      ]
+    },
+    {
+      "dependency": "ceres",
+      "path": "CMakeLists.txt",
+      "platform": "all",
+      "before_sha256": "64f5ba7e3d377aacf8ea3cc720f1449fdbafe218cb27173cdc10a058aa877816",
+      "after_sha256": "69cb1fdf2bf755659245df08e61a96ce143a31f5f8c5b476d0a3669ac15c3550",
+      "replacements": [
+        {
+          "before": "find_package(Eigen3 3.3 REQUIRED)",
+          "after": "find_package(Eigen3 5.0.1 EXACT REQUIRED CONFIG)"
+        },
+        {
+          "before": "  update_cache_variable(CMAKE_CXX_FLAGS_RELEASE \"${CMAKE_CXX_FLAGS_RELEASE}\")",
+          "after": "  # Keep the MinGW -O2 workaround local to Ceres; do not overwrite parent flags."
+        }
+      ]
+    },
+    {
+      "dependency": "ceres",
+      "path": "internal/ceres/dense_sparse_matrix.cc",
+      "platform": "all",
+      "before_sha256": "ace233a84eccd55eec828e9a4e9ce1c183ef38bbbb6b998f679c74f44b69dba8",
+      "after_sha256": "f47795200e45200542d2e5c1a11adc4f7688d072e02dab132233d956bad27178",
+      "replacements": [
+        {
+          "before": "#include \"ceres/dense_sparse_matrix.h\"",
+          "after": "#include \"ceres/dense_sparse_matrix.h\"\n\n#include <cmath>"
+        },
+        {
+          "before": "      x[j] += (*m) * (*m);",
+          "after": "      x[j] = std::fma(*m, *m, x[j]);"
+        }
+      ]
+    },
+    {
+      "dependency": "ceres",
+      "path": "include/ceres/jet.h",
+      "platform": "windows",
+      "before_sha256": "5f843c24d462664145867b209f76f0916ee2104a2e246fefc8f28d6d9a9a7a2f",
+      "after_sha256": "fb64181ec2a6b9f6bc7b24fe2f460d1fe3e84ebd4028aa91d6d9e30ac756d827",
+      "replacements": [
+        {
+          "before": "return j0(x);",
+          "after": "return _j0(x);"
+        },
+        {
+          "before": "return j1(x);",
+          "after": "return _j1(x);"
+        },
+        {
+          "before": "return jn(n, x);",
+          "after": "return _jn(n, x);"
+        }
+      ]
+    },
+    {
+      "dependency": "ceres",
+      "path": "internal/ceres/small_blas.h",
+      "platform": "all",
+      "before_sha256": "fbad2b782c6d4b5c1b3ad25290a0efcf3530a8ad188e7682f97124e3fd545693",
+      "after_sha256": "ab7ee3629a2ea3b1ee79d64fe74f0657486ed53d98a3bed76c32a949426130f8",
+      "replacements": [
+        {
+          "before": "#include \"ceres/internal/eigen.h\"",
+          "after": "#include <cmath>\n\n#include \"ceres/internal/eigen.h\""
+        },
+        {
+          "before": "      tmp += *pa * (*pb++);",
+          "after": "      tmp = std::fma(*pa, *pb++, tmp);"
+        },
+        {
+          "before": "      tmp1 += *(pa    ) * bv;\n      tmp2 += *(pa + 1) * bv;",
+          "after": "      tmp1 = std::fma(*(pa    ), bv, tmp1);\n      tmp2 = std::fma(*(pa + 1), bv, tmp2);"
+        }
+      ]
+    },
+    {
+      "dependency": "ceres",
+      "path": "internal/ceres/small_blas_generic.h",
+      "platform": "all",
+      "before_sha256": "abe360ebad1b4d4c61dc77cb5c4994d65d784560728fc0f736d630bc0ea1f79d",
+      "after_sha256": "1f15145749b5653675c73fed07d7ca57f12c759875b21d0232b5b7f7f024e35f",
+      "replacements": [
+        {
+          "before": "#define CERES_INTERNAL_SMALL_BLAS_GENERIC_H_",
+          "after": "#define CERES_INTERNAL_SMALL_BLAS_GENERIC_H_\n\n#include <cmath>"
+        },
+        {
+          "before": "  cvec4[0] += pa[0] * bv;",
+          "after": "  cvec4[0] = std::fma(pa[0], bv, cvec4[0]);"
+        },
+        {
+          "before": "  cvec4[1] += pa[1] * bv;",
+          "after": "  cvec4[1] = std::fma(pa[1], bv, cvec4[1]);"
+        },
+        {
+          "before": "  cvec4[2] += pa[2] * bv;",
+          "after": "  cvec4[2] = std::fma(pa[2], bv, cvec4[2]);"
+        },
+        {
+          "before": "  cvec4[3] += pa[3] * bv;",
+          "after": "  cvec4[3] = std::fma(pa[3], bv, cvec4[3]);"
+        }
+      ]
+    }
+  ]
+}

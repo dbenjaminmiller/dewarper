@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleLocalizations</key><array>${DEWARPER_BUNDLE_LOCALIZATIONS}</array>
+  <key>CFBundleExecutable</key><string>${MACOSX_BUNDLE_EXECUTABLE_NAME}</string>
+  <key>CFBundleIdentifier</key><string>${MACOSX_BUNDLE_GUI_IDENTIFIER}</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleName</key><string>${MACOSX_BUNDLE_BUNDLE_NAME}</string>
+  <key>CFBundleDisplayName</key><string>Dewarper</string>
+  <key>CFBundleIconFile</key><string>${MACOSX_BUNDLE_ICON_FILE}</string>
+  <key>CFBundleIconName</key><string>Dewarper</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>${MACOSX_BUNDLE_SHORT_VERSION_STRING}</string>
+  <key>CFBundleVersion</key><string>${MACOSX_BUNDLE_BUNDLE_VERSION}</string>
+  ${DEWARPER_SPARKLE_PLIST}
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Dewarper reads the source images referenced by your projects and saves your corrected images.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Dewarper reads the source images referenced by your projects and saves your corrected images.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Dewarper reads the source images referenced by your projects and saves your corrected images.</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>Dewarper reads the source images referenced by your projects and saves your corrected images.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>Dewarper reads the source images referenced by your projects and saves your corrected images.</string>
+  <key>CFBundleHelpBookFolder</key><string>Dewarper.help</string>
+  <key>CFBundleHelpBookName</key><string>org.dbmiller.dewarper.help</string>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Dewarper project</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Owner</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>org.dbmiller.dewarper.project-binary</string>
+        <string>org.dbmiller.dewarper.project</string>
+      </array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Image</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>public.image</string></array>
+    </dict>
+  </array>
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>org.dbmiller.dewarper.project-binary</string>
+      <key>UTTypeDescription</key><string>Dewarper project</string>
+      <key>UTTypeIcons</key>
+      <dict>
+        <key>UTTypeIconBadgeName</key><string>Dewarper</string>
+        <key>UTTypeIconText</key><string>DEWARPER</string>
+      </dict>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.data</string><string>public.content</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>dewarper</string></array>
+        <key>public.mime-type</key><string>application/x-dewarper-project</string>
+      </dict>
+    </dict>
+  </array>
+</dict>
+</plist>

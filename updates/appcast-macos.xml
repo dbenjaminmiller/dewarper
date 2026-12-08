@@ -1,0 +1,15 @@
+<?xml version='1.0' encoding='utf-8'?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+  <channel>
+    <title>Dewarper</title>
+    <item>
+      <title>Dewarper 1.0.0</title>
+      <pubDate>Tue, 08 Dec 2026 07:11:19 GMT</pubDate>
+      <sparkle:version>202612080705</sparkle:version>
+      <sparkle:shortVersionString>1.0.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>11.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/dbenjaminmiller/dewarper/releases/tag/v1.0.0</sparkle:fullReleaseNotesLink>
+      <enclosure type="application/octet-stream" url="https://github.com/dbenjaminmiller/dewarper/releases/download/v1.0.0/dewarper-1.0.0-macos-universal.zip" sparkle:edSignature="OTJFY9UBsVvV0wk7fytZ3HTapXwSO5wXvpEctis+RX6wMhzoQZcBosiUVgUXPoE0Z3NBrrP5LX+FIgHriStKAA==" length="167431400" />
+    </item>
+  </channel>
+</rss>

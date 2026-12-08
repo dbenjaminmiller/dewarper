@@ -1,0 +1,6 @@
+cmake/ApplyNumericsPatches.cmake text eol=lf
+cmake/NumericsDependencies.cmake text eol=lf
+packaging/numerics/manifest.json text eol=lf
+packaging/numerics/patches.json text eol=lf
+packaging/numerics/patches/*.patch text eol=lf
+third_party/models/*.onnx binary

@@ -1,0 +1,2 @@
+FeedURL APPCAST {"https://example.com/updates/appcast-windows.xml"}
+PrereleaseFeedURL APPCAST {"https://example.com/updates/appcast-windows-beta.xml"}

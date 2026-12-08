@@ -1,0 +1,14 @@
+#!/usr/bin/make -f
+export DEWARPER_BUILD_VERBOSE = 1
+export CC = $(notdir $(firstword $(wildcard /usr/bin/gcc-12) gcc))
+export CXX = $(notdir $(firstword $(wildcard /usr/bin/g++-12) g++))
+unexport CFLAGS CXXFLAGS LDFLAGS
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	python3 packaging/build-dawn-onnxruntime.py --build-tools --cache downloads --work work \
+		--prefix dewarper-dawn-onnxruntime
+
+override_dh_strip:

@@ -1,0 +1,4536 @@
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: Dewarper 1.0.0\n"
+"Report-Msgid-Bugs-To: \n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
+
+#: include/dewarper/image_io.hpp
+msgid "Output image resolution goes beyond maximum allowable dimensions. Check export settings."
+msgstr ""
+
+#: include/dewarper/staff_detection.hpp
+#, c-format
+msgid "could not detect at least three long five-line music staves (detected %d)"
+msgid_plural "could not detect at least three long five-line music staves (detected %d)"
+msgstr[0] ""
+msgstr[1] ""
+
+#: include/dewarper/staff_detection.hpp
+msgid "could not detect two separate music pages with at least three staves each"
+msgstr ""
+
+#: packaging/linux/org.dbmiller.dewarper.desktop
+msgid "Flatten photographed music and document pages"
+msgstr ""
+
+#: packaging/linux/org.dbmiller.dewarper.xml packaging/macos/Info.plist.in
+#: po/platform_strings.py
+msgid "Dewarper project"
+msgstr ""
+
+#: packaging/macos/Info.plist.in
+msgid "Dewarper reads the source images referenced by your projects and saves your corrected images."
+msgstr ""
+
+#: packaging/macos/Info.plist.in src/gui/editor_warnings.cpp
+#: src/gui/task_window.hpp
+msgid "Image"
+msgstr ""
+
+#: packaging/windows/installer.nsi
+msgid "%1$s is running from %2$s. Quit it, then run Setup again."
+msgstr ""
+
+#: packaging/windows/installer.nsi
+msgid "%1$s is running from %2$s. Quit it, then uninstall Dewarper again."
+msgstr ""
+
+#: packaging/windows/installer.nsi
+msgid "Dewarper needs Windows 10 or later."
+msgstr ""
+
+#: packaging/windows/installer.nsi
+msgid "Dewarper needs a 64-bit PC."
+msgstr ""
+
+#: packaging/windows/installer.nsi
+msgid "This is Dewarper for ARM64 PCs: install the x64 one on this PC."
+msgstr ""
+
+#: po/platform_strings.py
+msgid "Correct photographed music and document pages"
+msgstr ""
+
+#: po/platform_strings.py
+msgid "Dewarper batch command-line tool"
+msgstr ""
+
+#: po/platform_strings.py
+msgid "Dewarper command-line tool"
+msgstr ""
+
+#: src/batch_main.cpp
+#, c-format
+msgid "%s (TIFF page %zu)"
+msgstr ""
+
+#: src/batch_main.cpp
+#, c-format
+msgid "%s did not load as an image file. Skipping."
+msgstr ""
+
+#: src/batch_main.cpp src/gui/editor_frame.hpp src/messages.cpp
+#, c-format
+msgid "%s: %s"
+msgstr ""
+
+#: src/batch_main.cpp
+msgid "--jobs must be at least 1"
+msgstr ""
+
+#: src/batch_main.cpp
+msgid ""
+"Correct and export images, and export Dewarper projects, as the Dewarper\n"
+"application does. Each image is corrected with the options below and exported\n"
+"as NAME.dewarped.tif (RGB TIFF, LZW) beside it, or into --output-dir; frames of\n"
+"a multi-page TIFF export as NAME.page-N.dewarped.tif. A Dewarper project\n"
+"(.dewarper) is exported with its own settings: the options do not apply to it,\n"
+"but --gpu and --no-gpu. Files that are not images are skipped with a warning.\n"
+"On Windows, input filenames may use * and ?; quote patterns containing spaces.\n"
+"Patterns match files, not directories, and an unmatched pattern is an error.\n"
+"Wildcards in directory names are not supported."
+msgstr ""
+
+#: src/batch_main.cpp
+#, c-format
+msgid "Correcting %s…"
+msgstr ""
+
+#: src/batch_main.cpp
+msgid "Export images into this folder (default: each input's folder)."
+msgstr ""
+
+#: src/batch_main.cpp
+msgid ""
+"Export pages whose processing warned, and the available\n"
+"processing (or the unprocessed image) when it fails."
+msgstr ""
+
+#: src/batch_main.cpp
+#, c-format
+msgid "Exporting %s…"
+msgstr ""
+
+#: src/batch_main.cpp
+msgid "File appears unreadable."
+msgstr ""
+
+#: src/batch_main.cpp
+msgid "Number of jobs to run simultaneously (default: 4)."
+msgstr ""
+
+#: src/batch_main.cpp
+#, c-format
+msgid "Opening project %s…"
+msgstr ""
+
+#: src/batch_main.cpp src/project_batch.cpp src/session.cpp
+msgid "Project file appears invalid."
+msgstr ""
+
+#: src/batch_main.cpp
+msgid "Replace existing exports (default: number new names -2, -3...)."
+msgstr ""
+
+#: src/batch_main.cpp src/main.cpp
+msgid "Show this help."
+msgstr ""
+
+#: src/batch_main.cpp src/main.cpp
+#, c-format
+msgid "Usage: %s"
+msgstr ""
+
+#: src/batch_main.cpp
+#, c-format
+msgid "WARNING: %s"
+msgstr ""
+
+#: src/batch_main.cpp
+#, c-format
+msgid "Wrote %s"
+msgstr ""
+
+#: src/batch_main.cpp src/main.cpp
+#, c-format
+msgid "error: %s"
+msgstr ""
+
+#: src/batch_main.cpp src/main.cpp
+#, c-format
+msgid "missing value for %s"
+msgstr ""
+
+#: src/batch_main.cpp
+msgid "supply one or more files; use --help for usage"
+msgstr ""
+
+#: src/batch_main.cpp src/main.cpp
+#, c-format
+msgid "unknown option: %s"
+msgstr ""
+
+#: src/cli_options.cpp
+msgid "--1 and --2 are mutually exclusive"
+msgstr ""
+
+#: src/cli_options.cpp
+msgid "--analysis-size must be at least 512"
+msgstr ""
+
+#: src/cli_options.cpp
+msgid "--content-handwriting needs --auto-crop-content"
+msgstr ""
+
+#: src/cli_options.cpp
+msgid "--crinkled and --non-crinkled are mutually exclusive"
+msgstr ""
+
+#: src/cli_options.cpp
+msgid "--crop-background must be transparent, paper, white, photographed or a color #RRGGBB"
+msgstr ""
+
+#: src/cli_options.cpp
+msgid "--flat-paper-color needs --crop-background paper"
+msgstr ""
+
+#: src/cli_options.cpp
+msgid "--height must be a finite number greater than zero"
+msgstr ""
+
+#: src/cli_options.cpp
+msgid "--music and --non-music are mutually exclusive"
+msgstr ""
+
+#: src/cli_options.cpp
+#, c-format
+msgid "--no-auto-correction and %s are mutually exclusive"
+msgstr ""
+
+#: src/cli_options.cpp
+msgid "--orientation must be auto, 0, 90, 180 or 270"
+msgstr ""
+
+#: src/cli_options.cpp
+msgid "--scale must be a finite number greater than zero"
+msgstr ""
+
+#: src/cli_options.cpp
+msgid "--width must be at least 8"
+msgstr ""
+
+#: src/cli_options.cpp
+msgid ""
+"Accepted and ignored: auto-crops always come from the\n"
+"photograph's layers, checked against its paper."
+msgstr ""
+
+#: src/cli_options.cpp
+msgid ""
+"Add X output pixels on every side of any auto-crop, or take -X\n"
+"off every side where X is negative. A crop left with no pixel\n"
+"becomes 1x1, as empty content crops do; input 1x1 TIFFs stay\n"
+"unchanged."
+msgstr ""
+
+#: src/cli_options.cpp
+msgid "Content crops keep handwriting and stamps as well as print."
+msgstr ""
+
+#: src/cli_options.cpp
+msgid ""
+"Correct nothing automatically: keep the photograph as it is,\n"
+"as one page (default: correct it automatically)."
+msgstr ""
+
+#: src/cli_options.cpp
+msgid ""
+"Crop around that whole page, widened by the uncertainty of its\n"
+"edges."
+msgstr ""
+
+#: src/cli_options.cpp
+msgid ""
+"Crop to all printed content on the targeted page: the smallest\n"
+"rectangle holding it, shown whole as photographed (a content box)."
+msgstr ""
+
+#: src/cli_options.cpp
+msgid ""
+"Crop to the largest rectangle inside the targeted physical page\n"
+"that keeps its marks: no background shows."
+msgstr ""
+
+#: src/cli_options.cpp
+msgid "Enable/disable local relief for crinkled pages (default: automatic)."
+msgstr ""
+
+#: src/cli_options.cpp
+msgid "Force music-based or document-based dewarping mode (default: automatic)."
+msgstr ""
+
+#: src/cli_options.cpp
+msgid ""
+"Force one or two pages (default: automatic).\n"
+"Two pages write OUTPUT_a and OUTPUT_b before its extension."
+msgstr ""
+
+#: src/cli_options.cpp
+msgid ""
+"Leave out a TIFF's thumbnails: a second page showing the first\n"
+"scaled down, or a page marked as a reduced-resolution image."
+msgstr ""
+
+#: src/cli_options.cpp
+msgid "Maximum analysis dimension in pixels (default: 5000)."
+msgstr ""
+
+#: src/cli_options.cpp
+msgid "Multiply scale of default output resolution."
+msgstr ""
+
+#: src/cli_options.cpp
+msgid "Save observations, overlays, previews and JSON reports."
+msgstr ""
+
+#: src/cli_options.cpp
+msgid "Set output image width to X pixels."
+msgstr ""
+
+#: src/cli_options.cpp
+msgid "Set the height:width ratio to be X times the default."
+msgstr ""
+
+#: src/cli_options.cpp
+msgid ""
+"Turn the input image first, after its metadata's orientation:\n"
+"auto (default, until its text is upright), or 0, 90, 180 or 270\n"
+"degrees clockwise."
+msgstr ""
+
+#: src/cli_options.cpp
+msgid "Use GPU acceleration (default: enabled)."
+msgstr ""
+
+#: src/cli_options.cpp
+msgid ""
+"What an auto-crop shows in the margin added to it: photographed\n"
+"(default, the photograph as it is), transparent (an alpha\n"
+"channel), paper (its color), white or #RRGGBB."
+msgstr ""
+
+#: src/cli_options.cpp
+msgid ""
+"With --crop-background paper, paint the paper's one color\n"
+"instead of paper continuing the page's own (its shading, grain)."
+msgstr ""
+
+#: src/cli_options.cpp
+msgid "Write annotated source geometry instead of dewarped pixels."
+msgstr ""
+
+#: src/cli_options.cpp
+msgid "auto-crop options are mutually exclusive"
+msgstr ""
+
+#: src/cli_options.cpp
+#, c-format
+msgid "cannot expand input pattern: %1$s: %2$s"
+msgstr ""
+
+#: src/cli_options.cpp
+#, c-format
+msgid "cannot finish expanding input pattern: %1$s: %2$s"
+msgstr ""
+
+#: src/cli_options.cpp
+#, c-format
+msgid "expected integer for %s"
+msgstr ""
+
+#: src/cli_options.cpp
+#, c-format
+msgid "invalid numeric value: %s"
+msgstr ""
+
+#: src/cli_options.cpp
+#, c-format
+msgid "no files match input pattern: %s"
+msgstr ""
+
+#: src/cli_options.cpp
+#, c-format
+msgid "wildcards are supported only in the input filename, not its directories: %s"
+msgstr ""
+
+#: src/cli_options.hpp
+msgid "Output image resolution goes beyond maximum allowable dimensions. File not written. Check parameters."
+msgstr ""
+
+#: src/cli_options.hpp
+msgid ""
+"Show the notices of the open-source libraries\n"
+"this program includes."
+msgstr ""
+
+#: src/crop_evidence.cpp
+#, c-format
+msgid "The crop models could not be loaded (%s); auto-crops use the image analysis alone."
+msgstr ""
+
+#: src/document_detection.cpp
+msgid "a document-page projection cannot cover the complete photograph"
+msgstr ""
+
+#: src/document_detection.cpp
+msgid "document evidence does not support a stable projection of the page"
+msgstr ""
+
+#: src/document_detection.cpp
+msgid "document evidence does not support a stable projection over the entire photograph"
+msgstr ""
+
+#: src/document_detection.cpp
+msgid "document evidence does not support a usable planar fit"
+msgstr ""
+
+#: src/document_pixels.cpp
+#, c-format
+msgid "%s apparently changed since it was corrected, and must be corrected again"
+msgstr ""
+
+#: src/document_pixels.cpp
+#, c-format
+msgid "%s has changed since it was corrected; remove it and add it again"
+msgstr ""
+
+#: src/document_pixels.cpp
+#, c-format
+msgid "%s no longer matches its correction (its size or number of pages has changed); remove it and add it again"
+msgstr ""
+
+#: src/document_pixels.cpp
+msgid "Image apparently changed. Automatically recorrected."
+msgstr ""
+
+#: src/document_pixels.cpp
+msgid "source image changed since it was decoded; reopen it for a new analysis"
+msgstr ""
+
+#: src/document_pixels.cpp src/gui/preview_context.hpp src/session.cpp
+msgid "source image changed while it was being read"
+msgstr ""
+
+#: src/gpu_analysis.cpp
+#, c-format
+msgid "the GPU cannot hold %zu bytes in one buffer"
+msgid_plural "the GPU cannot hold %zu bytes in one buffer"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gpu_analysis.cpp
+msgid "the GPU cannot take OpenCV's fixed-point Gaussian kernels"
+msgstr ""
+
+#: src/gpu_analysis.cpp
+msgid "the GPU could not compile the analysis's kernels"
+msgstr ""
+
+#: src/gpu_analysis.cpp
+#, c-format
+msgid "the GPU could not compile the analysis's kernels: %s"
+msgstr ""
+
+#: src/gpu_analysis.cpp src/gpu_render.cpp
+#, c-format
+msgid "the GPU could not hold %zu bytes"
+msgid_plural "the GPU could not hold %zu bytes"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gpu_analysis.cpp
+msgid "the GPU is unavailable"
+msgstr ""
+
+#: src/gpu_analysis.cpp src/gpu_mapping.hpp src/gpu_render.cpp
+msgid "the GPU was lost"
+msgstr ""
+
+#: src/gpu_analysis.cpp
+msgid "the GPU's Gaussian blur differs from OpenCV's"
+msgstr ""
+
+#: src/gpu_analysis.cpp
+msgid "the GPU's morphology differs from OpenCV's"
+msgstr ""
+
+#: src/gpu_analysis.cpp
+msgid "the image is too large for the GPU"
+msgstr ""
+
+#: src/gpu_analysis.cpp src/gpu_render.cpp
+msgid "the program is closing"
+msgstr ""
+
+#: src/gpu_analysis.cpp src/gpu_render.cpp
+msgid "this build has no GPU acceleration"
+msgstr ""
+
+#: src/gpu_mapping.hpp
+msgid "the GPU's mapped results are unavailable"
+msgstr ""
+
+#: src/gpu_mapping.hpp
+msgid "the GPU's results could not be read"
+msgstr ""
+
+#: src/gpu_render.cpp src/gui/welcome_window.cpp
+#, c-format
+msgid "%s, %s"
+msgstr ""
+
+#: src/gpu_render.cpp
+msgid "WebGPU could not start"
+msgstr ""
+
+#: src/gpu_render.cpp
+msgid "a GPU"
+msgstr ""
+
+#: src/gpu_render.cpp
+msgid "an unknown interface"
+msgstr ""
+
+#: src/gpu_render.cpp
+msgid "no GPU was found"
+msgstr ""
+
+#: src/gpu_render.cpp
+#, c-format
+msgid "only a software renderer was found: %s"
+msgstr ""
+
+#: src/gpu_render.cpp
+#, c-format
+msgid "the GPU could not be used (%s): %s"
+msgstr ""
+
+#: src/gpu_render.cpp
+#, c-format
+msgid "the GPU could not compile the renderer (%s): %s"
+msgstr ""
+
+#: src/gpu_render.cpp
+#, c-format
+msgid "the GPU does not resample as the CPU does (%s; up to %g levels apart)"
+msgid_plural "the GPU does not resample as the CPU does (%s; up to %g levels apart)"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gpu_render.cpp
+msgid "the GPU renders only 8-bit color photographs"
+msgstr ""
+
+#: src/gpu_render.cpp
+#, c-format
+msgid "the GPU reported: %s"
+msgstr ""
+
+#: src/gpu_render.cpp
+#, c-format
+msgid "the GPU was lost (%s)"
+msgstr ""
+
+#: src/gpu_render.cpp
+#, c-format
+msgid "the GPU's limits are unknown (%s)"
+msgstr ""
+
+#: src/gpu_render.cpp
+#, c-format
+msgid "the GPU's test render does not match the CPU's (%s; %g%% of samples differ, %g%% by more than a level)"
+msgstr ""
+
+#: src/gpu_render.cpp
+msgid "the canvas's rows are too long for the GPU"
+msgstr ""
+
+#: src/gpu_render.cpp
+msgid "the crop's page mask is not 8-bit"
+msgstr ""
+
+#: src/gpu_render.cpp
+msgid "the photograph's rows are too long for the GPU"
+msgstr ""
+
+#: src/gpu_resources.hpp
+msgid "the GPU could not allocate a buffer"
+msgstr ""
+
+#: src/gpu_resources.hpp
+msgid "the GPU could not create a resource"
+msgstr ""
+
+#: src/gui/about_window.cpp
+msgid "&Acknowledgments"
+msgstr ""
+
+#: src/gui/about_window.cpp src/gui/app_menus.cpp
+msgid "About Dewarper"
+msgstr ""
+
+#: src/gui/about_window.cpp
+msgid "Acknowledgments"
+msgstr ""
+
+#: src/gui/about_window.cpp
+msgid "The notices of the open-source libraries Dewarper includes"
+msgstr ""
+
+#: src/gui/about_window.cpp
+#, c-format
+msgid "Version %s"
+msgstr ""
+
+#: src/gui/accessible_items.cpp src/gui/accessible_items_gtk.cpp
+msgid "Select"
+msgstr ""
+
+#: src/gui/accessible_items_gtk.cpp
+msgid "Show context menu"
+msgstr ""
+
+#: src/gui/app_menus.cpp
+msgid "&About Dewarper"
+msgstr ""
+
+#: src/gui/app_menus.cpp src/gui/editor_menus.cpp src/gui/project_document.cpp
+msgid "&Close"
+msgstr ""
+
+#: src/gui/app_menus.cpp src/gui/editor_tasks.cpp
+msgid "&Copy"
+msgstr ""
+
+#: src/gui/app_menus.cpp src/gui/editor_menus.cpp
+msgid "&Edit"
+msgstr ""
+
+#: src/gui/app_menus.cpp src/gui/editor_menus.cpp
+msgid "&File"
+msgstr ""
+
+#: src/gui/app_menus.cpp src/gui/translations.cpp
+msgid "&Help"
+msgstr ""
+
+#: src/gui/app_menus.cpp src/gui/editor_menus.cpp
+msgid "&New"
+msgstr ""
+
+#: src/gui/app_menus.cpp src/gui/editor_menus.cpp src/gui/welcome_window.cpp
+msgid "&Open…"
+msgstr ""
+
+#: src/gui/app_menus.cpp
+msgid "&Options…"
+msgstr ""
+
+#: src/gui/app_menus.cpp
+msgid "&Paste"
+msgstr ""
+
+#: src/gui/app_menus.cpp
+msgid "&Quit"
+msgstr ""
+
+#: src/gui/app_menus.cpp
+msgid "&Redo"
+msgstr ""
+
+#: src/gui/app_menus.cpp
+#, c-format
+msgid "&Redo %s"
+msgstr ""
+
+#: src/gui/app_menus.cpp
+msgid "&Tools"
+msgstr ""
+
+#: src/gui/app_menus.cpp
+msgid "&Undo"
+msgstr ""
+
+#: src/gui/app_menus.cpp
+#, c-format
+msgid "&Undo %s"
+msgstr ""
+
+#: src/gui/app_menus.cpp src/gui/translations.cpp
+msgid "&Window"
+msgstr ""
+
+#: src/gui/app_menus.cpp
+msgid "Bring All to Front"
+msgstr ""
+
+#: src/gui/app_menus.cpp src/gui/editor_warnings.cpp
+msgid "Check for &Updates…"
+msgstr ""
+
+#: src/gui/app_menus.cpp src/gui/editor_warnings.cpp
+msgid "Check for Updates…"
+msgstr ""
+
+#: src/gui/app_menus.cpp
+msgid "Cu&t"
+msgstr ""
+
+#: src/gui/app_menus.cpp
+msgid "Dewarper &Help"
+msgstr ""
+
+#: src/gui/app_menus.cpp
+msgid "Dewarper Help"
+msgstr ""
+
+#: src/gui/app_menus.cpp
+msgid "E&xit"
+msgstr ""
+
+#: src/gui/app_menus.cpp
+msgid "Minimize"
+msgstr ""
+
+#: src/gui/app_menus.cpp
+msgid "Open Recent"
+msgstr ""
+
+#: src/gui/app_menus.cpp
+msgid "Prefere&nces…"
+msgstr ""
+
+#: src/gui/app_menus.cpp
+msgid "Preferences…"
+msgstr ""
+
+#: src/gui/app_menus.cpp
+msgid "Quit"
+msgstr ""
+
+#: src/gui/app_menus.cpp
+msgid "Recent &Files"
+msgstr ""
+
+#: src/gui/app_menus.cpp
+msgid "Select &All"
+msgstr ""
+
+#: src/gui/app_menus.cpp
+msgid "Settings…"
+msgstr ""
+
+#: src/gui/app_menus.cpp
+msgid "Show Welcome Window"
+msgstr ""
+
+#: src/gui/app_menus.cpp
+msgctxt "Window menu"
+msgid "Zoom"
+msgstr ""
+
+#: src/gui/app_text.cpp src/project_batch.cpp
+#, c-format
+msgctxt "sentences"
+msgid "%s %s"
+msgstr ""
+
+#: src/gui/app_text.cpp
+msgid "All files"
+msgstr ""
+
+#: src/gui/app_text.cpp src/gui/project_document.cpp
+msgid "Dewarper projects"
+msgstr ""
+
+#: src/gui/app_text.cpp
+msgid "Images"
+msgstr ""
+
+#: src/gui/app_text.cpp
+msgid "Images and Dewarper projects"
+msgstr ""
+
+#: src/gui/app_widgets.cpp src/gui/editor_settings.cpp
+msgid "Rotate left"
+msgstr ""
+
+#: src/gui/app_widgets.cpp src/gui/editor_settings.cpp
+msgid "Rotate right"
+msgstr ""
+
+#: src/gui/canvas_accessibility.cpp
+#, c-format
+msgid "%s (page coordinates)"
+msgstr ""
+
+#: src/gui/canvas_accessibility.cpp
+msgid "Bottom crop handle"
+msgstr ""
+
+#: src/gui/canvas_accessibility.cpp
+msgid "Bottom left crop handle"
+msgstr ""
+
+#: src/gui/canvas_accessibility.cpp
+msgid "Bottom left perspective corner"
+msgstr ""
+
+#: src/gui/canvas_accessibility.cpp
+msgid "Bottom right crop handle"
+msgstr ""
+
+#: src/gui/canvas_accessibility.cpp
+msgid "Bottom right perspective corner"
+msgstr ""
+
+#: src/gui/canvas_accessibility.cpp
+#, c-format
+msgid "Horizontal guide %d point"
+msgstr ""
+
+#: src/gui/canvas_accessibility.cpp
+msgid "Image preview"
+msgstr ""
+
+#: src/gui/canvas_accessibility.cpp
+msgid "Left crop handle"
+msgstr ""
+
+#: src/gui/canvas_accessibility.cpp
+#, c-format
+msgid "Page fold %zu point %zu"
+msgstr ""
+
+#: src/gui/canvas_accessibility.cpp
+msgid "Right crop handle"
+msgstr ""
+
+#: src/gui/canvas_accessibility.cpp
+msgid "Staff point"
+msgstr ""
+
+#: src/gui/canvas_accessibility.cpp
+msgid "Top crop handle"
+msgstr ""
+
+#: src/gui/canvas_accessibility.cpp
+msgid "Top left crop handle"
+msgstr ""
+
+#: src/gui/canvas_accessibility.cpp
+msgid "Top left perspective corner"
+msgstr ""
+
+#: src/gui/canvas_accessibility.cpp
+msgid "Top right crop handle"
+msgstr ""
+
+#: src/gui/canvas_accessibility.cpp
+msgid "Top right perspective corner"
+msgstr ""
+
+#: src/gui/canvas_accessibility.cpp
+#, c-format
+msgid "Vertical guide %d point"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+#, c-format
+msgid "%s:"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "&Crop"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "&Height ratio"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "&Margin (px)"
+msgstr ""
+
+#: src/gui/default_settings.hpp src/gui/editor_settings.cpp
+msgid "&Page configuration"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "&Reset"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "A dewarper_out folder inside each source image's folder"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "A value greater than 0"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "A whole-number value (minimum: 512)"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "A whole-number value (minimum: 8), or blank to preserve the resolution"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "A whole-number value (negative values take pixels off the crop)"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "Are you sure you want to reset all defaults?"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "As Photographed"
+msgstr ""
+
+#: src/gui/default_settings.hpp src/gui/editor_settings.cpp
+msgid "Auto (Content Box)"
+msgstr ""
+
+#: src/gui/default_settings.hpp src/gui/editor_settings.cpp
+msgid "Auto (Loose)"
+msgstr ""
+
+#: src/gui/default_settings.hpp src/gui/editor_settings.cpp
+msgid "Auto (Tight)"
+msgstr ""
+
+#: src/gui/default_settings.hpp src/gui/editor_settings.cpp
+msgid "Automatic"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "Back&ground"
+msgstr ""
+
+#: src/gui/default_settings.hpp src/gui/dewarper_app.cpp
+#: src/gui/editor_export.cpp src/gui/editor_frame.cpp
+#: src/gui/editor_project.cpp src/gui/macos_window.mm
+#: src/gui/project_document.cpp src/gui/task_window.hpp
+msgid "Cancel"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+#, c-format
+msgid "Choose %s"
+msgstr ""
+
+#: src/gui/default_settings.hpp src/gui/editor_settings.cpp
+msgid "Choose diagnostics folder"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "Choose…"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "Co&ntent type"
+msgstr ""
+
+#: src/gui/default_settings.hpp src/gui/editor_settings.cpp
+msgid "Crin&kle correction"
+msgstr ""
+
+#: src/gui/default_settings.hpp src/gui/editor_settings.cpp
+msgid "Crinkled"
+msgstr ""
+
+#: src/gui/default_settings.hpp src/gui/editor_settings.cpp
+msgid "Crop"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "Custom Color"
+msgstr ""
+
+#: src/gui/default_settings.hpp src/gui/editor_settings.cpp
+msgid "Custom crop background color"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "Diagnostic output"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "Diagnostics &folder"
+msgstr ""
+
+#: src/gui/default_settings.hpp src/gui/editor_settings.cpp
+msgid "Export"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "Export a &diagnostic image"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "Export image despite w&arnings"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "Export to"
+msgstr ""
+
+#: src/gui/default_settings.hpp src/gui/editor_settings.cpp
+msgid "Import"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "Ma&ximum analysis dimension (px)"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "Music"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "No Auto-Correction"
+msgstr ""
+
+#: src/gui/default_settings.hpp src/gui/editor_settings.cpp
+msgid "Non-Crinkled"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "Non-Music"
+msgstr ""
+
+#: src/gui/default_settings.hpp src/gui/editor_settings.cpp
+msgid "None"
+msgstr ""
+
+#: src/gui/default_settings.hpp src/gui/editor_settings.cpp
+msgid "One page"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "Optional supplementary diagnostics folder for new projects."
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "Or&ientation"
+msgstr ""
+
+#: src/gui/default_settings.hpp src/gui/editor_settings.cpp
+msgid "Output &scale"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "Output &width (px)"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "Ove&rwrite existing files"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "Paper Color"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "Preserve source resolution"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "Reset"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "Reset Defaults"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "S&ource folder(s)"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "Se&lected folder:"
+msgstr ""
+
+#: src/gui/default_settings.hpp src/gui/editor_settings.cpp
+msgid "The custom background color"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "These settings are used for new projects and imports. Existing projects are not affected."
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "Transparent"
+msgstr ""
+
+#: src/gui/default_settings.hpp src/gui/editor_settings.cpp
+msgid "Two facing pages (automatic)"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "White"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "You can't undo this action."
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "You can’t undo this action."
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "dewarper_out su&bfolder"
+msgstr ""
+
+#: src/gui/desktop_integration_linux.cpp
+msgid "Show"
+msgstr ""
+
+#: src/gui/dewarper_app.cpp
+#, c-format
+msgid "%s and %s"
+msgstr ""
+
+#: src/gui/dewarper_app.cpp
+#, c-format
+msgid "%s, %s and %s"
+msgstr ""
+
+#: src/gui/dewarper_app.cpp
+#, c-format
+msgid "%s, %s, %s and %zu more"
+msgid_plural "%s, %s, %s and %zu more"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/dewarper_app.cpp
+msgid "&Discard"
+msgstr ""
+
+#: src/gui/dewarper_app.cpp
+msgid "&Recover"
+msgstr ""
+
+#: src/gui/dewarper_app.cpp
+msgid "Clear Menu"
+msgstr ""
+
+#: src/gui/dewarper_app.cpp
+msgid "Dewarper closed unexpectedly the last time it was used."
+msgstr ""
+
+#: src/gui/dewarper_app.cpp
+#, c-format
+msgid "Dewarper closed unexpectedly, and the unsaved changes of %s were not saved. Changes you don't recover are discarded."
+msgstr ""
+
+#: src/gui/dewarper_app.cpp
+msgid "Discard Changes"
+msgstr ""
+
+#: src/gui/dewarper_app.cpp
+#, c-format
+msgid "Do you want to recover the unsaved changes of %s? Changes you don't recover are discarded."
+msgstr ""
+
+#: src/gui/dewarper_app.cpp
+#, c-format
+msgid "Do you want to restore the unsaved changes of %s?"
+msgstr ""
+
+#: src/gui/dewarper_app.cpp
+msgid "Don’t Restore"
+msgstr ""
+
+#: src/gui/dewarper_app.cpp
+msgid "If you don’t review your documents, all your changes will be lost."
+msgstr ""
+
+#: src/gui/dewarper_app.cpp src/gui/editor_project.cpp
+msgid "Open Photographs or Dewarper Projects"
+msgstr ""
+
+#: src/gui/dewarper_app.cpp
+msgid "Recover unsaved changes?"
+msgstr ""
+
+#: src/gui/dewarper_app.cpp
+msgid "Restore"
+msgstr ""
+
+#: src/gui/dewarper_app.cpp
+msgid "Review Changes…"
+msgstr ""
+
+#: src/gui/dewarper_app.cpp
+msgid "The last time you opened Dewarper, it unexpectedly quit while projects had unsaved changes."
+msgstr ""
+
+#: src/gui/dewarper_app.cpp
+#, c-format
+msgid "You have %d Dewarper documents with unsaved changes. Do you want to review these changes before quitting?"
+msgid_plural "You have %d Dewarper documents with unsaved changes. Do you want to review these changes before quitting?"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/dewarper_app.cpp
+#, c-format
+msgid "“%s”"
+msgstr ""
+
+#: src/gui/dewarper_app.cpp
+#, c-format
+msgid "“%s” could not be found, so it was removed from the recent projects."
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Add Horizontal Guide"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Add Page Fold"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Add Perspective Rectangle"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Add Point to Guide"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Add Point to Page Boundary"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Add Point to Page Fold"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Add Staff Point"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Add Vertical Guide"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Bend Side"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+#, c-format
+msgid "Could not start page-fold preparation: %s"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp src/gui/editor_project.cpp
+#, c-format
+msgid "Could not start processing: %s"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp src/gui/editor_frame.cpp
+msgid "Delete All Staff Points"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Delete Guide"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Delete Page Boundary"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Delete Page Boundary Point"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Delete Page Fold"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Delete Page Fold Point"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Delete Page Folds"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp src/gui/editor_frame.cpp
+msgid "Delete Perspective Rectangle"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Delete Point"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Delete Staff Point"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Delete Staff Points"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Move Corner"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Move Guide"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Move Guide Point"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Move Page Boundary"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Move Page Boundary Point"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Move Page Fold"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Move Page Fold Point"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Move Staff Point"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Move Staff Points"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Reset Corner"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Reset Guide"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Reset Page Fold"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp src/gui/editor_frame.cpp
+msgid "Reset Perspective Rectangle"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp src/gui/editor_frame.cpp
+#: src/gui/editor_images.cpp
+msgid "Reset Staff Points"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Split into Two Pages"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Straighten Guide"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Straighten Page Boundary"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Straighten Page Fold"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Tilt Page Boundary"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp
+msgid "Tilt Page Fold"
+msgstr ""
+
+#: src/gui/editor_corrections.cpp src/gui/editor_project.cpp
+#: src/gui/editor_tasks.cpp
+msgid "Unexpected processing error."
+msgstr ""
+
+#: src/gui/editor_crop.cpp
+#, c-format
+msgid "%d × %d px"
+msgstr ""
+
+#: src/gui/editor_crop.cpp
+msgid "A custom crop needs a width and a height of at least 1 pixel."
+msgstr ""
+
+#: src/gui/editor_crop.cpp
+msgctxt "undo action"
+msgid "Crop"
+msgstr ""
+
+#: src/gui/editor_crop.cpp
+msgid "Crop Background Change"
+msgstr ""
+
+#: src/gui/editor_crop.cpp src/gui/editor_menus.cpp
+msgid "Crop Change"
+msgstr ""
+
+#: src/gui/editor_crop.cpp
+msgid "Crop Margin Change"
+msgstr ""
+
+#: src/gui/editor_crop.cpp
+msgid "Dismiss Crop Warning"
+msgstr ""
+
+#: src/gui/editor_crop.cpp src/gui/editor_frame.cpp
+msgid "Reset Crop"
+msgstr ""
+
+#: src/gui/editor_export.cpp
+msgid "Already in the queue for export."
+msgstr ""
+
+#: src/gui/editor_export.cpp
+msgid "Choose Export Folder"
+msgstr ""
+
+#: src/gui/editor_export.cpp
+#, c-format
+msgid "Could not start export planning: %s"
+msgstr ""
+
+#: src/gui/editor_export.cpp src/gui/editor_settings.cpp
+msgid "E&xport Image"
+msgstr ""
+
+#: src/gui/editor_export.cpp
+msgid "E&xport Selected Images"
+msgstr ""
+
+#: src/gui/editor_export.cpp
+msgid "Export &Anyway"
+msgstr ""
+
+#: src/gui/editor_export.cpp
+msgid "Export Destination Change"
+msgstr ""
+
+#: src/gui/editor_export.cpp
+msgid "Export Finished"
+msgstr ""
+
+#: src/gui/editor_export.cpp src/gui/editor_settings.cpp
+msgid "Export Folder Change"
+msgstr ""
+
+#: src/gui/editor_export.cpp
+msgid "Export Stopped"
+msgstr ""
+
+#: src/gui/editor_export.cpp
+msgid "Export destination updated."
+msgstr ""
+
+#: src/gui/editor_export.cpp
+msgid "Export finished"
+msgstr ""
+
+#: src/gui/editor_export.cpp
+msgid "Export stopped"
+msgstr ""
+
+#: src/gui/editor_export.cpp
+#, c-format
+msgid "Exporting %zu image…"
+msgid_plural "Exporting %zu images…"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_export.cpp
+msgid "Not all images selected will be exported due to warnings."
+msgstr ""
+
+#: src/gui/editor_export.cpp
+msgid "Please cancel and review warnings or choose to export anyway."
+msgstr ""
+
+#: src/gui/editor_export.cpp
+msgid "Preparing the export…"
+msgstr ""
+
+#: src/gui/editor_export.cpp
+msgid "The export will start when the queue is resumed and its corrections finish."
+msgstr ""
+
+#: src/gui/editor_export.cpp
+msgid "The export will start when the queued corrections finish."
+msgstr ""
+
+#: src/gui/editor_export.cpp
+#, c-format
+msgid "export failed: %s"
+msgstr ""
+
+#: src/gui/editor_export.cpp
+msgid "its export stopped before all requested pages were exported."
+msgstr ""
+
+#: src/gui/editor_export.cpp
+msgid "not exported, since the export stopped when a file could not be written."
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+#, c-format
+msgid "%zu Selected Images"
+msgid_plural "%zu Selected Images"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_frame.cpp
+#, c-format
+msgid "%zu of %zu tasks done"
+msgid_plural "%zu of %zu tasks done"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_frame.cpp
+msgid "&Queue"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "&Warnings"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Actual Size"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Add Images…"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Adjust the page's crop"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "All Images"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Apply the crop and return to the preview"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Canceling at the next processing boundary…"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Canceling…"
+msgstr ""
+
+#: src/gui/editor_frame.cpp src/gui/editor_images.cpp
+msgid "Correct Again"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Correct and Preview"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Correct this image before the other queued work, and show it"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Corrections"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Delete all of this page's staff points and guides, with their correction; its perspective rectangle stays"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Delete this page's perspective rectangle, with its corrections"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Dismiss"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Done"
+msgstr ""
+
+#: src/gui/editor_frame.cpp src/gui/editor_menus.cpp src/gui/image_canvas.cpp
+msgid "Edit &Control Points"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Edit Cr&op"
+msgstr ""
+
+#: src/gui/editor_frame.cpp src/gui/editor_settings.cpp
+msgid "Edit Crop"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Edit the correction's control points"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Find the source files that are missing"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Keep the staff points from being chosen, moved, deleted or added, so that a drag on the perspective rectangle's side bends it"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Keep this page's crop as it is, and clear its warning"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Let the staff points be chosen, moved, deleted and added"
+msgstr ""
+
+#: src/gui/editor_frame.cpp src/gui/editor_images.cpp
+msgid "Locate…"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Lock Staff Points"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Open Folder"
+msgstr ""
+
+#: src/gui/editor_frame.cpp src/gui/editor_images.cpp
+msgid "Page A"
+msgstr ""
+
+#: src/gui/editor_frame.cpp src/gui/editor_images.cpp
+msgid "Page B"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Project Images"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Queue"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+#, c-format
+msgid "Queue paused: %zu of %zu tasks done"
+msgid_plural "Queue paused: %zu of %zu tasks done"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_frame.cpp
+#, c-format
+msgid "Queue — %s"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Return the box to where it began; a Custom crop to the page's automatic crop, where the box goes"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Return this music page's rectangle to the automatic one, removing its corrections"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Return this page's staff points to the automatic ones, removing its corrections"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Return to Preview"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Return to the corrected preview"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Show in File Explorer"
+msgstr ""
+
+#: src/gui/editor_frame.cpp src/gui/welcome_window.cpp
+msgid "Show in Finder"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Show the files written by the last export"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Show the queue of corrections, previews and exports"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Stop the current work (Esc or ⌘.)"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Stop the current work (Esc)"
+msgstr ""
+
+#: src/gui/editor_frame.cpp src/gui/editor_images.cpp src/gui/editor_tasks.cpp
+#, c-format
+msgid "TIFF page %zu"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "The automatic crop would cut into detected content."
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "The exported files are no longer in their folders."
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "The source file of this image is missing."
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "This image could not be corrected."
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+#, c-format
+msgid "This image could not be corrected: %s"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "This image has not been corrected."
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "This project has unsaved changes, and its export is still running."
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "This project has unsaved changes."
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "This project's export is still running."
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Unlock Staff Points"
+msgstr ""
+
+#: src/gui/editor_frame.cpp src/gui/editor_warnings.cpp
+msgid "Warning"
+msgstr ""
+
+#: src/gui/editor_frame.cpp src/gui/macos_window.mm
+msgid "Zoom"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Zoom (center tick: Zoom to Fit)"
+msgstr ""
+
+#: src/gui/editor_frame.cpp src/gui/macos_window.mm
+msgid "Zoom In"
+msgstr ""
+
+#: src/gui/editor_frame.cpp src/gui/macos_window.mm
+msgid "Zoom Out"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Zoom in"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Zoom level"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Zoom out"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+msgid "Zoom to Fit"
+msgstr ""
+
+#: src/gui/editor_frame.cpp
+#, c-format
+msgid "Zoom to Fit, %s"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+#, c-format
+msgid "%zu image already in the project was left out."
+msgid_plural "%zu images already in the project were left out."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_images.cpp
+#, c-format
+msgid "%zu image removed from the project."
+msgid_plural "%zu images removed from the project."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_images.cpp
+#, c-format
+msgid "%zu of %zu missing source files were found."
+msgid_plural "%zu of %zu missing source files were found."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_images.cpp
+#, c-format
+msgid "%zu page disabled for export."
+msgid_plural "%zu pages disabled for export."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_images.cpp
+#, c-format
+msgid "%zu page enabled for export."
+msgid_plural "%zu pages enabled for export."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_images.cpp
+#, c-format
+msgid "%zu page rotated."
+msgid_plural "%zu pages rotated."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_images.cpp
+msgid "&Disable"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "&Disable Selected"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "&Enable"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "&Enable Selected"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "&Locate…"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "&Remove"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "&Remove Both"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "&Remove Selected"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "Add Image"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "Add Images"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "Add Images to Project"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+#, c-format
+msgid "All %zu missing source files were found."
+msgid_plural "All %zu missing source files were found."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_images.cpp
+msgid "Can you provide their location? Until they are found, their images are left out of previews and exports."
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "Correct &Again"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+#, c-format
+msgid "Correcting %zu page again…"
+msgid_plural "Correcting %zu pages again…"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_images.cpp
+msgid "Correcting…"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "Could not be corrected"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "Disable Page"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "Disable Pages"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "Disabled"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "E&xport"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "E&xport Selected"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "Enable Page"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "Enable Pages"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "Locate the missing source files (one finds the others in its folder)"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+#, c-format
+msgid "Missing: %s and %zu more."
+msgid_plural "Missing: %s and %zu more."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_images.cpp
+#, c-format
+msgid "Missing: %s."
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "No missing source files were found."
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "Not corrected"
+msgstr ""
+
+#: src/gui/editor_images.cpp src/gui/editor_menus.cpp
+msgid "Remove from Project"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "Reset Staff &Points"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+#, c-format
+msgid "Resetting the staff points of %zu page…"
+msgid_plural "Resetting the staff points of %zu pages…"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_images.cpp
+msgid "Reveal in Finder"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "Rotate Le&ft"
+msgstr ""
+
+#: src/gui/editor_images.cpp src/gui/editor_settings.cpp
+msgid "Rotate Left"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "Rotate Ri&ght"
+msgstr ""
+
+#: src/gui/editor_images.cpp src/gui/editor_settings.cpp
+msgid "Rotate Right"
+msgstr ""
+
+#: src/gui/editor_images.cpp src/gui/welcome_window.cpp
+msgid "Show File &Location"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "Skip"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "Source Missing"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "Source files for this project appear to be missing."
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "The folder holds no images Dewarper can open."
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "The image is already in the project."
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "The image was not added: wait for the current work to finish or cancel it, then drop it again."
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "The images are already in the project."
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "The images were not added: wait for the current work to finish or cancel it, then drop them again."
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "The missing source file was found."
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "The source file is no longer in its folder."
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "The source files are no longer in their folders."
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "Waiting…"
+msgstr ""
+
+#: src/gui/editor_images.cpp
+msgid "not an image Dewarper can open, so it was not added."
+msgstr ""
+
+#: src/gui/editor_menus.cpp src/gui/image_canvas.cpp
+msgid "&Delete Point"
+msgstr ""
+
+#: src/gui/editor_menus.cpp src/gui/image_canvas.cpp
+msgid "&Delete Staff Point"
+msgstr ""
+
+#: src/gui/editor_menus.cpp src/gui/image_canvas.cpp
+msgid "&Delete Staff Points"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "&Disable Page"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "&Disable Pages"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "&Enable Page"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "&Enable Pages"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "&Export Image"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "&Export Selected Images"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "&Image"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "&Pause Queue"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "&Queue Corrections"
+msgstr ""
+
+#: src/gui/editor_menus.cpp src/gui/image_canvas.cpp
+msgid "&Reset Guide"
+msgstr ""
+
+#: src/gui/editor_menus.cpp src/gui/editor_project.cpp
+msgid "&Revert"
+msgstr ""
+
+#: src/gui/editor_menus.cpp src/gui/project_document.cpp
+msgid "&Save"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "&View"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Add &Images…"
+msgstr ""
+
+#: src/gui/editor_menus.cpp src/gui/image_canvas.cpp
+msgid "Add &Vertical Guide"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Add Hori&zontal Guide"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Add Page &Fold"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Add Perspective R&ectangle"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Add Point to &Guide"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Add Staff &Point"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Appl&y Changes"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "C&opy Settings To…"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Corr&ections"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Correct A&gain"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Correct and Pre&view"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Delete A&ll Staff Points"
+msgstr ""
+
+#: src/gui/editor_menus.cpp src/gui/image_canvas.cpp
+msgid "Delete G&uide"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Delete P&age Fold"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Delete Perspective Rec&tangle"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Edit &Crop"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Enter Full Screen"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Exit Full Screen"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Export A&ll Images"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Hide &Queue"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Hide Queue"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Loc&k Staff Points"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Open Export Fol&der"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Re&move from Project"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Re&set Page Fold"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Res&ume Queue"
+msgstr ""
+
+#: src/gui/editor_menus.cpp src/gui/image_canvas.cpp
+msgid "Rese&t Crop"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Reset C&orner"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Reset Perspective Recta&ngle"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Reset Staff Po&ints"
+msgstr ""
+
+#: src/gui/editor_menus.cpp src/gui/editor_settings.cpp
+msgid "Restore Tab &Defaults"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Revert to Saved"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Rotate &Left"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Rotate &Right"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Save &As…"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Show &Queue"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Show &Warnings"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Show Exported Files in File Ex&plorer"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Show Exported Files in Finder"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Show Queue"
+msgstr ""
+
+#: src/gui/editor_menus.cpp src/gui/image_canvas.cpp
+msgid "Split into T&wo Pages"
+msgstr ""
+
+#: src/gui/editor_menus.cpp
+msgid "Straig&hten Guide"
+msgstr ""
+
+#: src/gui/editor_previews.cpp
+#, c-format
+msgid "Could not start the source preview: %s"
+msgstr ""
+
+#: src/gui/editor_previews.cpp
+#, c-format
+msgid "could not start preview rendering: %s"
+msgstr ""
+
+#: src/gui/editor_project.cpp
+msgid "Automatic correction ready."
+msgstr ""
+
+#: src/gui/editor_project.cpp
+msgid "Canceled."
+msgstr ""
+
+#: src/gui/editor_project.cpp
+msgid "Canceled. Completed corrections are preserved."
+msgstr ""
+
+#: src/gui/editor_project.cpp
+#, c-format
+msgid "Changes made to the project in the last %ld hours will be permanently lost."
+msgid_plural "Changes made to the project in the last %ld hours will be permanently lost."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_project.cpp
+#, c-format
+msgid "Changes made to the project in the last %ld minute will be permanently lost."
+msgid_plural "Changes made to the project in the last %ld minutes will be permanently lost."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_project.cpp
+#, c-format
+msgid "Changes made to the project in the last %ld second will be permanently lost."
+msgid_plural "Changes made to the project in the last %ld seconds will be permanently lost."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_project.cpp
+#, c-format
+msgid "Changes made to the project in the last hour and %ld minute will be permanently lost."
+msgid_plural "Changes made to the project in the last hour and %ld minutes will be permanently lost."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_project.cpp
+msgid "Changes made to the project in the last hour will be permanently lost."
+msgstr ""
+
+#: src/gui/editor_project.cpp
+#, c-format
+msgid "Changes made to the project in the last minute and %ld second will be permanently lost."
+msgid_plural "Changes made to the project in the last minute and %ld seconds will be permanently lost."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_project.cpp
+msgid "Changes made to the project in the last minute will be permanently lost."
+msgstr ""
+
+#: src/gui/editor_project.cpp
+msgid "Choose a project filename different from every source photograph."
+msgstr ""
+
+#: src/gui/editor_project.cpp
+#, c-format
+msgid "Could not check remaining source images: %s"
+msgstr ""
+
+#: src/gui/editor_project.cpp
+#, c-format
+msgid "Do you want to revert %s to its last saved version?"
+msgstr ""
+
+#: src/gui/editor_project.cpp
+#, c-format
+msgid "Do you want to revert to the most recently saved version of the document “%s”?"
+msgstr ""
+
+#: src/gui/editor_project.cpp
+msgid "Edit history restored."
+msgstr ""
+
+#: src/gui/editor_project.cpp
+#, c-format
+msgid "It was saved by a newer version of Dewarper (%s). Update Dewarper to open it."
+msgstr ""
+
+#: src/gui/editor_project.cpp
+msgid "It was saved by a newer version of Dewarper. Update Dewarper to open it."
+msgstr ""
+
+#: src/gui/editor_project.cpp
+msgid "Opening the project was canceled."
+msgstr ""
+
+#: src/gui/editor_project.cpp
+msgid "Opening the selected page…"
+msgstr ""
+
+#: src/gui/editor_project.cpp
+#, c-format
+msgid "Project opened. %zu image still to be corrected."
+msgid_plural "Project opened. %zu images still to be corrected."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_project.cpp
+msgid "Project opened. Add images to begin."
+msgstr ""
+
+#: src/gui/editor_project.cpp
+msgid "Project saved."
+msgstr ""
+
+#: src/gui/editor_project.cpp
+msgid "Ready."
+msgstr ""
+
+#: src/gui/editor_project.cpp
+#, c-format
+msgid "Recovery could not be saved; Dewarper will retry: %s"
+msgstr ""
+
+#: src/gui/editor_project.cpp
+#, c-format
+msgid "Restored the unsaved changes of “%s”."
+msgstr ""
+
+#: src/gui/editor_project.cpp
+msgid "Revert"
+msgstr ""
+
+#: src/gui/editor_project.cpp
+#, c-format
+msgid "Revert unsaved changes to project “%s”?"
+msgstr ""
+
+#: src/gui/editor_project.cpp
+msgid "Reverted to the saved project."
+msgstr ""
+
+#: src/gui/editor_project.cpp
+msgid "Reverting was canceled."
+msgstr ""
+
+#: src/gui/editor_project.cpp
+msgid "Saving…"
+msgstr ""
+
+#: src/gui/editor_project.cpp
+msgid "The changes made since it was saved will be lost."
+msgstr ""
+
+#: src/gui/editor_project.cpp
+#, c-format
+msgid "The document “%s” could not be reverted."
+msgstr ""
+
+#: src/gui/editor_project.cpp
+msgid "The file is damaged, or is not a Dewarper project."
+msgstr ""
+
+#: src/gui/editor_project.cpp
+#, c-format
+msgid "The project “%s” could not be opened."
+msgstr ""
+
+#: src/gui/editor_project.cpp
+#, c-format
+msgid "The project “%s” could not be reverted."
+msgstr ""
+
+#: src/gui/editor_project.cpp
+#, c-format
+msgid "The unsaved changes of “%s” could not be restored."
+msgstr ""
+
+#: src/gui/editor_project.cpp src/gui/project_document.cpp
+#: src/gui/project_recovery.hpp
+msgid "Untitled"
+msgstr ""
+
+#: src/gui/editor_project.cpp
+msgid "Working…"
+msgstr ""
+
+#: src/gui/editor_project.cpp
+msgid "Your current changes will be lost."
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Analysis Dimension Change"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Bac&kground"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "C&lear Crop"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "C&ontent type"
+msgstr ""
+
+#: src/gui/editor_settings.cpp src/gui/editor_tasks.cpp
+msgid "Changing settings resets manual corrections."
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Choose export folder"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Content Type Change"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Cop&y Settings To…"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Crinkle Correction Change"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Cro&p"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Crop this page automatically again, as before its crop was Custom, keeping its custom crop for when Custom is chosen again"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Custom"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+#, c-format
+msgid "Custom crop %s"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Custom crop (px)"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid ""
+"Dia&gnostic image instead\n"
+"of correction"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Diagnostic Image Change"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Diagnostics Folder Change"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Existing files receive numbered names unless overwriting is enabled."
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Export All I&mages"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Export Option Change"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Export Size Change"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Export defaults restored."
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Export size updated."
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Extra output pixels around any crop; a negative margin takes pixels off it. A crop left with no pixel, as an empty content crop, is 1x1."
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Hei&ght ratio"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Height"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Height Ratio"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Height Ratio Change"
+msgstr ""
+
+#: src/gui/editor_settings.cpp src/project_batch.cpp
+msgid "Height ratio must be a number greater than 0."
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Import defaults restored."
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "In pixels of the corrected page at its own resolution (Output scale 1 and no Output width), turned as it is shown"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Ma&rgin (px)"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Margin must be a whole number of pixels."
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Maximum &analysis dimension (px)"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Maximum Analysis Dimension"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "No page was found to crop to; the image is not cropped."
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "No staves were found on this page; it has been classified as a non-music page."
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "O&rientation"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Orientation Change"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Out&put width (blank preserves resolution)"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Output Scale"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Output Scale Change"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Output Width"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Output Width Change"
+msgstr ""
+
+#: src/gui/editor_settings.cpp src/project_batch.cpp
+msgid "Output scale must be a number greater than 0."
+msgstr ""
+
+#: src/gui/editor_settings.cpp src/project_batch.cpp
+msgid "Output width must be a whole number of at least 8, or blank."
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Page Configuration Mode Change"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Page rotation updated."
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Parameters"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Re&set Crop"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Restore Default"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+#, c-format
+msgid "Restore Default %s"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Restore Tab Defaults"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Rotate this page 90 degrees clockwise"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Rotate this page 90 degrees counterclockwise"
+msgstr ""
+
+#: src/gui/editor_settings.cpp src/gui/editor_tasks.cpp
+msgid "Rotation"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Supplementary diagnostics fo&lder (optional)"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "The image will be corrected with the new import settings."
+msgstr ""
+
+#: src/gui/editor_settings.cpp src/project_batch.cpp
+msgid "The maximum analysis dimension must be at least 512."
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "The page configuration mode will change once the image is corrected again."
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "The page will be corrected again with the new import settings."
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "The previous value was restored."
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Two facing pages (manual)"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Width"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "X"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Y"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+#, c-format
+msgid "%zu need attention; see Warnings."
+msgid_plural "%zu need attention; see Warnings."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_tasks.cpp
+#, c-format
+msgid "%zu page could not be updated; see Warnings."
+msgid_plural "%zu pages could not be updated; see Warnings."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_tasks.cpp
+msgid "&Deselect All"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgctxt "page of two"
+msgid "A"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Add another image to the project before applying settings to it."
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+#, c-format
+msgid "Automatic correction finished for %zu image."
+msgid_plural "Automatic correction finished for %zu images."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_tasks.cpp
+msgctxt "page of two"
+msgid "B"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Choose the &pages to receive the selected settings:"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Content type"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Copy Settings"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Copy Settings to Other Pages"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Copy Settings to Selected Pages"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Copy settings of the current page to other pages. Choose the &settings to copy:"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Copy to &All"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Copy to S&elected"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Copy to S&elected…"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+#, c-format
+msgid "Copying settings to %zu page…"
+msgid_plural "Copying settings to %zu pages…"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_tasks.cpp
+#, c-format
+msgid "Corrected %zu page again."
+msgid_plural "Corrected %zu pages again."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_tasks.cpp
+#, c-format
+msgid "Could not start the task: %s"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Crinkle correction"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Crop background"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Crop margin"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Crop mode"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Height ratio"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Maximum analysis dimension"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Orientation"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Output scale"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Output width"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Page configuration mode (whole image)"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Page configuration mode changed. Each mode retains its own settings and edits."
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Page correction recomputed. Crop settings retained."
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Queue paused. Exports and corrections you ask for still run."
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Queue resumed."
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+#, c-format
+msgid "Reset the staff points of %zu page."
+msgid_plural "Reset the staff points of %zu pages."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Se&lect All"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Select &Every Other Following Page"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Select All &Following Pages"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "The page's correction was canceled; it keeps its settings."
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "The settings will be copied once the work under way ends."
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "The staff points were the automatic ones already."
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+#, c-format
+msgid "could not apply settings: %s"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+#, c-format
+msgid "could not be corrected again: %s"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+#, c-format
+msgid "its staff points could not be reset: %s"
+msgstr ""
+
+#: src/gui/editor_tasks.cpp
+msgid "not yet corrected"
+msgstr ""
+
+#: src/gui/editor_warnings.cpp
+#, c-format
+msgid "%zu warning"
+msgid_plural "%zu warnings"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_warnings.cpp
+#, c-format
+msgid "&Warnings (%zu)"
+msgid_plural "&Warnings (%zu)"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/editor_warnings.cpp
+msgid "An error occurred and the export stopped."
+msgstr ""
+
+#: src/gui/editor_warnings.cpp
+msgid "An error occurred and the project was not saved."
+msgstr ""
+
+#: src/gui/editor_warnings.cpp
+msgid "C&lear Warnings"
+msgstr ""
+
+#: src/gui/editor_warnings.cpp
+msgid "Clear Warnings"
+msgstr ""
+
+#: src/gui/editor_warnings.cpp
+msgid "Close"
+msgstr ""
+
+#: src/gui/editor_warnings.cpp
+msgid "Copy"
+msgstr ""
+
+#: src/gui/editor_warnings.cpp
+msgid "Reveal"
+msgstr ""
+
+#: src/gui/editor_warnings.cpp
+msgid "The disk is full."
+msgstr ""
+
+#: src/gui/editor_warnings.cpp
+msgid "Warnings"
+msgstr ""
+
+#: src/gui/editor_warnings.cpp
+msgid "You lack permission to write to the destination; choose another output destination."
+msgstr ""
+
+#: src/gui/editor_warnings.cpp
+msgid "You lack permission to write to this location; choose another location."
+msgstr ""
+
+#: src/gui/image_canvas.cpp
+msgid "&Delete Perspective Rectangle"
+msgstr ""
+
+#: src/gui/image_canvas.cpp
+msgid "&Reset Corner"
+msgstr ""
+
+#: src/gui/image_canvas.cpp
+msgid "&Straighten Guide"
+msgstr ""
+
+#: src/gui/image_canvas.cpp
+msgid "&Straighten Page Boundary"
+msgstr ""
+
+#: src/gui/image_canvas.cpp
+msgid "&Straighten Page Fold"
+msgstr ""
+
+#: src/gui/image_canvas.cpp
+msgid "A&dd Point to Guide"
+msgstr ""
+
+#: src/gui/image_canvas.cpp
+msgid "A&dd Point to Page Boundary"
+msgstr ""
+
+#: src/gui/image_canvas.cpp
+msgid "A&dd Point to Page Fold"
+msgstr ""
+
+#: src/gui/image_canvas.cpp
+msgid "Add &Horizontal Guide"
+msgstr ""
+
+#: src/gui/image_canvas.cpp
+msgid "Add Pa&ge Fold"
+msgstr ""
+
+#: src/gui/image_canvas.cpp
+msgid "Add Perspective &Rectangle"
+msgstr ""
+
+#: src/gui/image_canvas.cpp
+msgid "Add Staff Poi&nt"
+msgstr ""
+
+#: src/gui/image_canvas.cpp
+msgid "Apply Changes"
+msgstr ""
+
+#: src/gui/image_canvas.cpp
+msgid "D&elete Page Boundary"
+msgstr ""
+
+#: src/gui/image_canvas.cpp
+msgid "D&elete Page Fold"
+msgstr ""
+
+#: src/gui/image_canvas.cpp
+msgid "Drag images here to add to project"
+msgstr ""
+
+#: src/gui/image_canvas.cpp
+msgid "Edit Cro&p"
+msgstr ""
+
+#: src/gui/image_canvas.cpp
+msgid "Reset Page Fo&ld"
+msgstr ""
+
+#: src/gui/image_canvas.cpp
+msgid "Show the picture with the changes made while editing"
+msgstr ""
+
+#: src/gui/image_sidebar.hpp
+#, c-format
+msgid "%s, %d of %d"
+msgstr ""
+
+#: src/gui/image_sidebar.hpp
+#, c-format
+msgid "%s, %s, %d of %d"
+msgstr ""
+
+#: src/gui/image_sidebar.hpp
+msgid "No image selected"
+msgstr ""
+
+#: src/gui/image_sidebar.hpp
+msgid "Project images"
+msgstr ""
+
+#: src/gui/macos_window.mm
+msgid "Cannot access project folder"
+msgstr ""
+
+#: src/gui/macos_window.mm
+msgid "Cannot access source image"
+msgstr ""
+
+#: src/gui/macos_window.mm
+msgid "Cannot read project folder"
+msgstr ""
+
+#: src/gui/macos_window.mm
+msgid "Cannot read source image"
+msgstr ""
+
+#: src/gui/macos_window.mm
+msgid "Checking access to project files…"
+msgstr ""
+
+#: src/gui/macos_window.mm
+msgid "Checking access to source images…"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "&Continue from last open image in saved project"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "&Frequency:"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "&GPU:"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "&Keep zoom and position across pages"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "&Number of images to process simultaneously:"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "&Synthesize paper expansion for crop margin"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Apply control point changes &immediately"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Automatically &download and install updates"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Cached image &format"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Cached image format"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Check &Now"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Check for updates &automatically"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Clear cache on close after s&uccessful export of all images"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Daily"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Defaults"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Enable &diagnostics"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "GPU"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "GPU Acceleration"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "General"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Hourly"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "How often to check for updates"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Ignore TIFF &thumbnails"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Include &pre-release versions"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+#, c-format
+msgid "JPEG (%d%%)"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+#, c-format
+msgid "Last checked: %s %s"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Last checked: never"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Monthly"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgctxt "GPU"
+msgid "None"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Number of images to process simultaneously"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Options"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Preferences"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Reset Defaul&ts"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Settings"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Show &welcome window at launch"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Store image preview c&ache alongside project"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Updates"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Updates aren’t set up in this build of Dewarper."
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Updates need macOS 12 or later."
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Use GPU acceleration for &exports"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Use GPU acceleration for &previews"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Use GPU acceleration for co&rrections"
+msgstr ""
+
+#: src/gui/preferences_window.cpp
+msgid "Weekly"
+msgstr ""
+
+#: src/gui/project_document.cpp
+#, c-format
+msgid "%s already exists."
+msgstr ""
+
+#: src/gui/project_document.cpp
+msgid "&Replace"
+msgstr ""
+
+#: src/gui/project_document.cpp
+#, c-format
+msgid "A file named “%s” already exists. Do you want to replace it?"
+msgstr ""
+
+#: src/gui/project_document.cpp
+#, c-format
+msgid "A file or folder with the same name already exists in the folder “%s”. Replacing it will overwrite its current contents."
+msgstr ""
+
+#: src/gui/project_document.cpp
+msgid "An export is running. Are you sure you want to close this project?"
+msgstr ""
+
+#: src/gui/project_document.cpp
+msgid "Confirm Save As"
+msgstr ""
+
+#: src/gui/project_document.cpp
+msgid "Do you want to replace it?"
+msgstr ""
+
+#: src/gui/project_document.cpp
+#, c-format
+msgid "Do you want to save changes to %s?"
+msgstr ""
+
+#: src/gui/project_document.cpp
+#, c-format
+msgid "Do you want to save the changes made to the document “%s”?"
+msgstr ""
+
+#: src/gui/project_document.cpp
+msgid "Do&n't Save"
+msgstr ""
+
+#: src/gui/project_document.cpp
+msgid "Don’t Save"
+msgstr ""
+
+#: src/gui/project_document.cpp
+msgid "Images that have not been exported yet will not be exported."
+msgstr ""
+
+#: src/gui/project_document.cpp
+msgid "Replace"
+msgstr ""
+
+#: src/gui/project_document.cpp
+msgid "Save"
+msgstr ""
+
+#: src/gui/project_document.cpp
+msgid "Save As"
+msgstr ""
+
+#: src/gui/project_document.cpp
+msgid "Save Dewarper Project"
+msgstr ""
+
+#: src/gui/project_document.cpp
+#, c-format
+msgid "The file already exists in “%s”. Replacing it will overwrite its contents."
+msgstr ""
+
+#: src/gui/project_document.cpp
+msgid "Your changes will be lost if you don’t save them."
+msgstr ""
+
+#: src/gui/project_document.cpp
+#, c-format
+msgid "“%s” already exists. Do you want to replace it?"
+msgstr ""
+
+#: src/gui/settings_copy.hpp
+#, c-format
+msgid "%zu image awaiting processing"
+msgid_plural "%zu images awaiting processing"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/settings_copy.hpp
+#, c-format
+msgid "%zu page"
+msgid_plural "%zu pages"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/settings_copy.hpp
+#, c-format
+msgid "Copied settings to %s and %s."
+msgstr ""
+
+#: src/gui/settings_copy.hpp
+#, c-format
+msgid "Copied settings to %zu page."
+msgid_plural "Copied settings to %zu pages."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/settings_copy.hpp
+#, c-format
+msgid "Saved settings for %zu image awaiting processing."
+msgid_plural "Saved settings for %zu images awaiting processing."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/task_window.hpp
+#, c-format
+msgid "%zu task remaining"
+msgid_plural "%zu tasks remaining"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/gui/task_window.hpp
+msgid "&Cancel"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "&Icons Only"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "&Retry"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "&Text Only"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "Applying Settings"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "Cancel the selected tasks"
+msgstr ""
+
+#: src/gui/task_window.hpp src/project_batch.cpp
+msgid "Canceled"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "Correct"
+msgstr ""
+
+#: src/gui/task_window.hpp
+#, c-format
+msgid "Could not be corrected: %s"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgctxt "task"
+msgid "Export"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "Failed"
+msgstr ""
+
+#: src/gui/task_window.hpp
+#, c-format
+msgid "Failed: %s"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "Icons &and Text"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "Load Image"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "No tasks"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "Pause"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "Paused"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "Queue Corrections"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "Queue every image's missing correction and preview"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "Queue the selected canceled or failed tasks again"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "Read File"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "Render Preview"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "Resume"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "Retry"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "Running"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "Running…"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "Start the queued tasks again"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "Status"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "Stop running tasks and start no others"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "Stopping"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "Stopping…"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "Task"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "Tasks"
+msgstr ""
+
+#: src/gui/task_window.hpp
+msgid "Waiting"
+msgstr ""
+
+#: src/gui/welcome_window.cpp
+msgid "&New Project"
+msgstr ""
+
+#: src/gui/welcome_window.cpp
+msgid "No Recent Projects"
+msgstr ""
+
+#: src/gui/welcome_window.cpp
+msgid "Open"
+msgstr ""
+
+#: src/gui/welcome_window.cpp
+msgid "Recent Projects"
+msgstr ""
+
+#: src/gui/welcome_window.cpp
+msgid "Remove from Recent Projects"
+msgstr ""
+
+#: src/gui/welcome_window.cpp
+#, c-format
+msgid "“%s” could not be found."
+msgstr ""
+
+#: src/gui/zoom_menu.hpp
+msgid "&Actual Size"
+msgstr ""
+
+#: src/gui/zoom_menu.hpp
+msgid "Zoom &In"
+msgstr ""
+
+#: src/gui/zoom_menu.hpp
+msgid "Zoom &Out"
+msgstr ""
+
+#: src/gui/zoom_menu.hpp
+msgid "Zoom to &Fit"
+msgstr ""
+
+#: src/image_io.cpp
+#, c-format
+msgctxt "system description"
+msgid "%s%s%s"
+msgstr ""
+
+#: src/image_io.cpp
+#, c-format
+msgctxt "system reason"
+msgid "%s: %s"
+msgstr ""
+
+#: src/image_io.cpp src/project_batch.cpp
+msgid "Input and output must be different files"
+msgstr ""
+
+#: src/image_io.cpp
+msgid "TIFF input contains no image directories"
+msgstr ""
+
+#: src/image_io.cpp
+msgid "cannot configure bundled ImageMagick resource path"
+msgstr ""
+
+#: src/image_io.cpp
+msgid "cannot convert decoded image colors to RGB"
+msgstr ""
+
+#: src/image_io.cpp
+msgid "cannot create input image metadata stream"
+msgstr ""
+
+#: src/image_io.cpp
+msgid "cannot create output staging"
+msgstr ""
+
+#: src/image_io.cpp
+#, c-format
+msgid "cannot decode input image: %s"
+msgstr ""
+
+#: src/image_io.cpp
+#, c-format
+msgid "cannot determine input image dimensions safely: %s"
+msgstr ""
+
+#: src/image_io.cpp
+#, c-format
+msgid "cannot determine input size: %s"
+msgstr ""
+
+#: src/image_io.cpp
+msgid "cannot determine the application executable for image-library initialization"
+msgstr ""
+
+#: src/image_io.cpp
+msgid "cannot encode diagnostic image"
+msgstr ""
+
+#: src/image_io.cpp
+msgid "cannot export decoded image pixels"
+msgstr ""
+
+#: src/image_io.cpp
+#, c-format
+msgid "cannot open input: %s"
+msgstr ""
+
+#: src/image_io.cpp
+msgid "cannot publish output"
+msgstr ""
+
+#: src/image_io.cpp
+#, c-format
+msgid "cannot read TIFF input: %s"
+msgstr ""
+
+#: src/image_io.cpp
+msgid "cannot reserve output directory"
+msgstr ""
+
+#: src/image_io.cpp
+msgid "cannot rewind input image metadata stream"
+msgstr ""
+
+#: src/image_io.cpp
+msgid "cannot set ImageMagick's security policy"
+msgstr ""
+
+#: src/image_io.cpp
+msgid "cannot start TIFF compression"
+msgstr ""
+
+#: src/image_io.cpp
+#, c-format
+msgid "cannot write %s"
+msgstr ""
+
+#: src/image_io.cpp
+msgid "cannot write input image metadata stream"
+msgstr ""
+
+#: src/image_io.cpp
+#, c-format
+msgid "cannot write output: %s"
+msgstr ""
+
+#: src/image_io.cpp
+msgid "empty input image"
+msgstr ""
+
+#: src/image_io.cpp
+msgid "failed compressing TIFF pixels"
+msgstr ""
+
+#: src/image_io.cpp
+msgid "failed writing TIFF pixels"
+msgstr ""
+
+#: src/image_io.cpp
+#, c-format
+msgid "failed writing TIFF: %s"
+msgstr ""
+
+#: src/image_io.cpp
+msgid "image contains no finite pixel values"
+msgstr ""
+
+#: src/image_io.cpp
+#, c-format
+msgid "input image changed or could not be read: %s"
+msgstr ""
+
+#: src/image_io.cpp
+msgid "input image container is too large"
+msgstr ""
+
+#: src/image_io.cpp
+msgid "input image is too large"
+msgstr ""
+
+#: src/image_io.cpp
+#, c-format
+msgid "input image is wider or taller than %zu pixels"
+msgstr ""
+
+#: src/image_io.cpp
+#, c-format
+msgid "not an image format Dewarper reads: %s"
+msgstr ""
+
+#: src/image_io.cpp
+#, c-format
+msgid "output already exists: %s"
+msgstr ""
+
+#: src/image_io.cpp
+msgid "source image changed while it was decoded"
+msgstr ""
+
+#: src/image_io.cpp
+msgid "source image changed while its frames were inspected"
+msgstr ""
+
+#: src/image_io.cpp
+msgid "unsupported number of decoded image channels"
+msgstr ""
+
+#: src/initialization_job.hpp
+msgid "GPU initialization could not start"
+msgstr ""
+
+#: src/initialization_job.hpp
+msgid "GPU initialization failed"
+msgstr ""
+
+#: src/layer_separation.cpp src/main.cpp src/pipeline.cpp
+msgid "input and output must be different files"
+msgstr ""
+
+#: src/layer_separation.cpp
+msgid "the photograph is too small to separate into layers"
+msgstr ""
+
+#: src/main.cpp
+msgid "--handwriting-caution must be between 0 and 1"
+msgstr ""
+
+#: src/main.cpp
+msgid "--handwriting-caution needs --separate-layers"
+msgstr ""
+
+#: src/main.cpp
+msgid ""
+"Estimate a shared 3D page surface; preserve the complete photograph by default.\n"
+"Output is RGB TIFF with LZW compression; existing 1x1 TIFF inputs stay unchanged.\n"
+"OUTPUT is always a TIFF: any other extension becomes .tif. If OUTPUT is omitted,\n"
+"write NAME.dewarped.tif beside the input (photo.jpg -> photo.dewarped.tif);\n"
+"if OUTPUT is a folder, write NAME.dewarped.tif in it.\n"
+"On Windows, INPUT may use * and ? in its filename and must match one file;\n"
+"use autodewarp-batch for multiple files. Output paths are never expanded."
+msgstr ""
+
+#: src/main.cpp
+msgid ""
+"Experimental: write the photograph's layers instead of dewarping:\n"
+"print, handwriting, the page, foreign objects, background\n"
+"(default OUTPUT: NAME.layers.tif; with --diagnostics, each layer)."
+msgstr ""
+
+#: src/main.cpp
+msgid ""
+"With --separate-layers: how sure to be before taking a mark\n"
+"for handwriting rather than print, 0 to 1 (default: 0.5)."
+msgstr ""
+
+#: src/main.cpp
+#, c-format
+msgid "Wrote %s (%d × %d, TIFF LZW layer map)"
+msgstr ""
+
+#: src/main.cpp
+#, c-format
+msgid "Wrote %s (%d × %d, TIFF LZW)"
+msgstr ""
+
+#: src/main.cpp
+#, c-format
+msgid "Wrote %s (%d × %d, TIFF LZW; %s)"
+msgstr ""
+
+#: src/main.cpp
+#, c-format
+msgid "input pattern matches multiple files; use autodewarp-batch to process them: %s"
+msgstr ""
+
+#: src/main.cpp
+msgid "supply an input and optional output filename; use --help for usage"
+msgstr ""
+
+#: src/manual_edits.cpp
+msgid "Staff points placed too close together."
+msgstr ""
+
+#: src/manual_edits.cpp
+msgid "a horizontal guide's points must lie side by side"
+msgstr ""
+
+#: src/manual_edits.cpp
+#, c-format
+msgid "a page supports at most %zu explicitly edited controls"
+msgid_plural "a page supports at most %zu explicitly edited controls"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/manual_edits.cpp
+msgid "a page supports at most 250000 observed editing handles"
+msgstr ""
+
+#: src/manual_edits.cpp
+msgid "a vertical guide's points must lie one above another"
+msgstr ""
+
+#: src/manual_edits.cpp
+msgid "control identifiers must be unique"
+msgstr ""
+
+#: src/manual_edits.cpp
+msgid "custom crop must be a finite rectangle with positive dimensions"
+msgstr ""
+
+#: src/manual_edits.cpp
+msgid "editing controls do not define a stable shared mapping"
+msgstr ""
+
+#: src/manual_edits.cpp
+msgid "manual correction cannot project a corner of the perspective rectangle"
+msgstr ""
+
+#: src/manual_edits.cpp
+msgid "manual correction cannot project every observed point"
+msgstr ""
+
+#: src/manual_edits.cpp
+msgid "manual correction folds the page"
+msgstr ""
+
+#: src/manual_edits.cpp
+msgid "manual correction would fold near an editing control"
+msgstr ""
+
+#: src/manual_edits.cpp
+msgid "manual correction would fold the original photograph"
+msgstr ""
+
+#: src/manual_edits.cpp
+msgid "music corner identifiers must be unique and in range"
+msgstr ""
+
+#: src/manual_edits.cpp
+msgid "the corrected music corners do not define a perspective"
+msgstr ""
+
+#: src/manual_edits.cpp
+msgid "the guide cannot reach beyond the photograph"
+msgstr ""
+
+#: src/manual_edits.cpp
+msgid "the music corner lies beyond the page's perspective"
+msgstr ""
+
+#: src/manual_edits.cpp
+msgid "the music rectangle has no area"
+msgstr ""
+
+#: src/manual_edits.cpp
+msgid "the perspective correction would fold the page"
+msgstr ""
+
+#: src/manual_edits.cpp
+msgid "the side cannot be bent beyond the photograph"
+msgstr ""
+
+#: src/manual_edits.cpp
+#, c-format
+msgid "too many edited points on the page (at most %zu, counting at most %zu of each straight guide): remove some guides or points first"
+msgstr ""
+
+#: src/messages.cpp
+msgid "There is not enough memory. Process fewer images at once, or lower the maximum analysis dimension."
+msgstr ""
+
+#: src/page_boundary.cpp
+msgid "invalid saved page boundary"
+msgstr ""
+
+#: src/page_fold_edits.cpp
+msgid "a page can have at most eight folds"
+msgstr ""
+
+#: src/page_fold_edits.cpp
+msgid "a page fold can have at most 4096 points"
+msgstr ""
+
+#: src/page_fold_edits.cpp
+msgid "a page fold control point must lie between its ends"
+msgstr ""
+
+#: src/page_fold_edits.cpp
+msgid "a page fold must run down the photograph"
+msgstr ""
+
+#: src/page_fold_edits.cpp
+msgid "a page fold must run down the photograph, within 45 degrees"
+msgstr ""
+
+#: src/page_fold_edits.cpp
+msgid "a page fold must run some way down the photograph"
+msgstr ""
+
+#: src/page_fold_edits.cpp
+msgid "a page fold needs from 2 to 4096 points"
+msgstr ""
+
+#: src/page_fold_edits.cpp
+msgid "a page fold tilts about a point above or below the one moved"
+msgstr ""
+
+#: src/page_fold_edits.cpp
+msgid "a page fold's points must be finite and run down the photograph"
+msgstr ""
+
+#: src/page_fold_edits.cpp
+msgid "a page lies on one side of its fold or the other"
+msgstr ""
+
+#: src/page_fold_edits.cpp
+msgid "page fold handles must be ordered interior points"
+msgstr ""
+
+#: src/page_fold_edits.cpp
+msgid "the point is not on the photograph"
+msgstr ""
+
+#: src/page_geometry.cpp
+msgid "at least three visible staves are needed to estimate perspective and page curvature"
+msgstr ""
+
+#: src/page_geometry.cpp
+msgid "could not find a visible, non-folding page surface"
+msgstr ""
+
+#: src/page_geometry.cpp
+msgid "could not fit a page surface visible over the complete photograph"
+msgstr ""
+
+#: src/page_geometry.cpp
+msgid "could not obtain a usable page surface fit"
+msgstr ""
+
+#: src/page_geometry.cpp
+msgid "could not obtain a usable planar page fit"
+msgstr ""
+
+#: src/page_geometry.cpp
+msgid "not enough staff lines and staff endpoints to fit one page surface"
+msgstr ""
+
+#: src/pipeline.cpp
+msgid "Detecting printed staves…"
+msgstr ""
+
+#: src/pipeline.cpp
+msgid "Estimating document geometry for one side of the spread…"
+msgstr ""
+
+#: src/pipeline.cpp
+msgid "Estimating document geometry from text, rectangles and edges…"
+msgstr ""
+
+#: src/pipeline.cpp
+msgid "Facing pages were not detected in the source image."
+msgstr ""
+
+#: src/pipeline.cpp
+#, c-format
+msgid "Fitting one 3D page surface from %zu staves…"
+msgid_plural "Fitting one 3D page surface from %zu staves…"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/pipeline.cpp
+msgid "Image appears corrupted."
+msgstr ""
+
+#: src/pipeline.cpp
+msgid "No page area could be identified for auto-crop."
+msgstr ""
+
+#: src/pipeline.cpp
+msgid "Rendering left page over the complete photograph…"
+msgstr ""
+
+#: src/pipeline.cpp
+msgid "Rendering left page with physical-paper cropping…"
+msgstr ""
+
+#: src/pipeline.cpp
+msgid "Rendering right page over the complete photograph…"
+msgstr ""
+
+#: src/pipeline.cpp
+msgid "Rendering right page with physical-paper cropping…"
+msgstr ""
+
+#: src/pipeline.cpp
+msgid "Rendering single page over the complete photograph…"
+msgstr ""
+
+#: src/pipeline.cpp
+msgid "Rendering single page with physical-paper cropping…"
+msgstr ""
+
+#: src/pipeline.cpp
+msgid "custom crop dimensions exceed integer limits"
+msgstr ""
+
+#: src/project_batch.cpp
+#, c-format
+msgid "%zu folder"
+msgid_plural "%zu folders"
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/project_batch.cpp
+#, c-format
+msgid "%zu incomplete or skipped; see Warnings."
+msgid_plural "%zu incomplete or skipped; see Warnings."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/project_batch.cpp
+msgid "All processing failed; exported the unprocessed original as a TIFF."
+msgstr ""
+
+#: src/project_batch.cpp
+#, c-format
+msgid "Another file now occupies the export destination: %s"
+msgstr ""
+
+#: src/project_batch.cpp
+msgid "Choose an export folder first."
+msgstr ""
+
+#: src/project_batch.cpp
+#, c-format
+msgid "Exported %zu image to %s."
+msgid_plural "Exported %zu images to %s."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/project_batch.cpp
+#, c-format
+msgid "Exported %zu image."
+msgid_plural "Exported %zu images."
+msgstr[0] ""
+msgstr[1] ""
+
+#: src/project_batch.cpp
+msgid "Exported available processing after an import failure."
+msgstr ""
+
+#: src/project_batch.cpp
+#, c-format
+msgid "Exported page %zu with the available processing steps."
+msgstr ""
+
+#: src/project_batch.cpp
+msgid "Exported the unprocessed original as a TIFF for a page whose processing failed."
+msgstr ""
+
+#: src/project_batch.cpp
+msgid "Exported unprocessed original"
+msgstr ""
+
+#: src/project_batch.cpp
+msgid "Exported with reduced processing"
+msgstr ""
+
+#: src/project_batch.cpp
+msgid "Input and original-copy output must be different files"
+msgstr ""
+
+#: src/project_batch.cpp
+msgid "Invalid pending automatic crop mode."
+msgstr ""
+
+#: src/project_batch.cpp
+msgid "Invalid pending crop background."
+msgstr ""
+
+#: src/project_batch.cpp
+msgid "Invalid pending crop mode."
+msgstr ""
+
+#: src/project_batch.cpp
+msgid "Invalid pending export geometry."
+msgstr ""
+
+#: src/project_batch.cpp
+msgid "No reliable page region for unwarped recovery"
+msgstr ""
+
+#: src/project_batch.cpp
+msgid "Not exported"
+msgstr ""
+
+#: src/project_batch.cpp
+#, c-format
+msgid "Page %zu: %s"
+msgstr ""
+
+#: src/project_batch.cpp
+msgid "Skipped export: not corrected yet. Correct it first, or enable exporting despite warnings to override."
+msgstr ""
+
+#: src/project_batch.cpp
+msgid "Skipped export: processing warnings remain. Enable exporting despite warnings to override."
+msgstr ""
+
+#: src/project_batch.cpp
+#, c-format
+msgid "Supplementary diagnostics failed: %s"
+msgstr ""
+
+#: src/project_batch.cpp
+#, c-format
+msgid "TIFF page %zu could not be decoded, so it was not exported."
+msgstr ""
+
+#: src/project_batch.cpp
+msgid "The original could not be decoded; exported an unchanged copy in its own format."
+msgstr ""
+
+#: src/project_batch.cpp
+msgid "its network volume could not be reached"
+msgstr ""
+
+#: src/project_batch.cpp
+#, c-format
+msgid "its source file could not be examined (%s), so it was not exported."
+msgstr ""
+
+#: src/project_batch.cpp
+msgid "its source file is missing, so it was not exported."
+msgstr ""
+
+#: src/project_batch.cpp
+msgid "permission was denied"
+msgstr ""
+
+#: src/project_batch.cpp
+msgid "the disk reported an error"
+msgstr ""
+
+#: src/project_batch.cpp
+msgid "the file can no longer be found, so it is treated as missing until it is located."
+msgstr ""
+
+#: src/project_batch.cpp
+#, c-format
+msgid "the file could not be examined (%s), so it is treated as missing until it is located."
+msgstr ""
+
+#: src/project_batch.cpp
+#, c-format
+msgid "the file could not be examined (%s), so it was not used."
+msgstr ""
+
+#: src/project_batch.cpp
+msgid "the file could not be read, so it was not used."
+msgstr ""
+
+#: src/project_batch.cpp
+msgid "the file of that name holds another photograph than the one its correction was made from, so it was not used."
+msgstr ""
+
+#: src/rendering.cpp
+msgid "A background-free page crop would cut into detected content. Review the crop."
+msgstr ""
+
+#: src/rendering.cpp
+#, c-format
+msgid "GPU acceleration is unavailable (%s); rendering on the CPU."
+msgstr ""
+
+#: src/rendering.cpp
+msgid "OpenCV renderer requires source dimensions below 32767 pixels"
+msgstr ""
+
+#: src/rendering.cpp
+msgid "Output sampling cannot preserve all detected content in this background-free crop. Review the crop."
+msgstr ""
+
+#: src/rendering.cpp
+#, c-format
+msgid "The GPU could not render (%s); rendering on the CPU."
+msgstr ""
+
+#: src/rendering.cpp
+msgid "content crop dimensions exceed integer limits"
+msgstr ""
+
+#: src/rendering.cpp
+msgid "fitted surface cannot cover the complete photograph without folding"
+msgstr ""
+
+#: src/rendering.cpp
+msgid "fitted surface would fold the photograph over itself"
+msgstr ""
+
+#: src/rendering.cpp
+msgid "invalid output pixel scale"
+msgstr ""
+
+#: src/rendering.cpp
+msgid "nonfinite music sampling scale"
+msgstr ""
+
+#: src/session.cpp
+#, c-format
+msgid "An image: its saved correction could not be used (%s)."
+msgstr ""
+
+#: src/session.cpp
+msgid "Default bounds restored due to invalid bounds."
+msgstr ""
+
+#: src/session.cpp
+#, c-format
+msgid "Opening project image %zu of %zu…"
+msgstr ""
+
+#: src/session.cpp
+#, c-format
+msgid "The source file “%s” can no longer be found."
+msgstr ""
+
+#: src/session.cpp
+#, c-format
+msgid "The source file “%s” could not be examined (%s)."
+msgstr ""
+
+#: src/session.cpp
+msgid "a keystone correction needs four corners"
+msgstr ""
+
+#: src/session.cpp
+msgid "a page boundary must divide two pages"
+msgstr ""
+
+#: src/session.cpp
+msgid "a saved page has no editing handles"
+msgstr ""
+
+#: src/session.cpp
+msgid "a session must contain one or two pages"
+msgstr ""
+
+#: src/session.cpp
+msgid "cached page modes must reference the same source image frame"
+msgstr ""
+
+#: src/session.cpp
+msgid "cached page modes must share the same source orientation"
+msgstr ""
+
+#: src/session.cpp
+#, c-format
+msgid "cannot compress the project: %s"
+msgstr ""
+
+#: src/session.cpp
+msgid "cannot finish project file"
+msgstr ""
+
+#: src/session.cpp
+msgid "cannot open project file"
+msgstr ""
+
+#: src/session.cpp
+msgid "cannot read project file"
+msgstr ""
+
+#: src/session.cpp
+msgid "cannot read session source image"
+msgstr ""
+
+#: src/session.cpp
+msgid "cannot serialize project file"
+msgstr ""
+
+#: src/session.cpp
+msgid "cannot write project file"
+msgstr ""
+
+#: src/session.cpp
+msgid "inconsistent session mesh"
+msgstr ""
+
+#: src/session.cpp
+msgid "inconsistent session staff observations"
+msgstr ""
+
+#: src/session.cpp
+msgid "invalid saved custom crop choice"
+msgstr ""
+
+#: src/session.cpp
+msgid "invalid saved page analysis settings"
+msgstr ""
+
+#: src/session.cpp
+msgid "invalid saved page rendering settings"
+msgstr ""
+
+#: src/session.cpp
+msgid "invalid saved source image size"
+msgstr ""
+
+#: src/session.cpp
+msgid "invalid saved source quarter turns"
+msgstr ""
+
+#: src/session.cpp
+msgid "invalid session geometry scale"
+msgstr ""
+
+#: src/session.cpp
+msgid "invalid session mesh"
+msgstr ""
+
+#: src/session.cpp
+msgid "invalid session mesh size"
+msgstr ""
+
+#: src/session.cpp
+msgid "invalid session observation array"
+msgstr ""
+
+#: src/session.cpp
+msgid "invalid session page folds"
+msgstr ""
+
+#: src/session.cpp
+msgid "invalid session point"
+msgstr ""
+
+#: src/session.cpp
+msgid "invalid session staff observation"
+msgstr ""
+
+#: src/session.cpp
+#, c-format
+msgid "its saved correction could not be used (%s); it will be corrected again."
+msgstr ""
+
+#: src/session.cpp
+msgid "nonfinite session geometry"
+msgstr ""
+
+#: src/session.cpp
+msgid "nonfinite session mesh"
+msgstr ""
+
+#: src/session.cpp
+msgid "nonfinite session point"
+msgstr ""
+
+#: src/session.cpp
+msgid "not a Dewarper project file"
+msgstr ""
+
+#: src/session.cpp
+msgid "not a Dewarper session file"
+msgstr ""
+
+#: src/session.cpp
+msgid "project file exceeds the supported size"
+msgstr ""
+
+#: src/session.cpp
+msgid "project file must not overwrite a source image"
+msgstr ""
+
+#: src/session.cpp
+msgid "saved analysis settings do not match page count"
+msgstr ""
+
+#: src/session.cpp
+msgid "saved enable settings do not match page count"
+msgstr ""
+
+#: src/session.cpp
+msgid "saved mode does not match its page count"
+msgstr ""
+
+#: src/session.cpp
+msgid "saved page enable setting must be boolean"
+msgstr ""
+
+#: src/session.cpp
+msgid "saved page selection is out of range"
+msgstr ""
+
+#: src/session.cpp
+msgid "saved rendering settings do not match page count"
+msgstr ""
+
+#: src/session.cpp
+msgid "session analysis coordinates do not match the source image"
+msgstr ""
+
+#: src/session.cpp
+msgid "session file must not overwrite the source image"
+msgstr ""
+
+#: src/session.cpp
+msgid "session mesh rows differ in length"
+msgstr ""
+
+#: src/session.cpp
+msgid "source image changed while saving or opening the project"
+msgstr ""
+
+#: src/session.cpp
+msgid "the project file changed while it was opened; open it again"
+msgstr ""
+
+#: src/session.cpp
+msgid "the project file is damaged (it ends too soon)"
+msgstr ""
+
+#: src/session.cpp
+msgid "the project file is too large when decompressed"
+msgstr ""
+
+#: src/session.cpp
+msgid "the session source image dimensions have changed"
+msgstr ""
+
+#: src/session.cpp
+msgid "the session source image frame count has changed"
+msgstr ""
+
+#: src/session.cpp
+msgid "the session source image has changed; reopen the image for a new analysis"
+msgstr ""
+
+#: src/session.cpp
+#, c-format
+msgid "this project was saved by a later release of Dewarper (%s), which this release cannot open"
+msgstr ""
+
+#: src/session.cpp
+msgid "this project was saved by a later release of Dewarper, which this release cannot open"
+msgstr ""
+
+#: src/session.cpp
+#, c-format
+msgid "this session was saved by a later release of Dewarper (%s), which this release cannot open"
+msgstr ""
+
+#: src/session.cpp
+msgid "this session was saved by a later release of Dewarper, which this release cannot open"
+msgstr ""
+
+#: src/session.cpp
+msgid "unsupported Dewarper project format or version"
+msgstr ""
+
+#: src/session.cpp
+msgid "unsupported Dewarper session format or version"
+msgstr ""

@@ -1,0 +1,23 @@
+--- a/include/ceres/jet.h
++++ b/include/ceres/jet.h
+@@ -875,17 +875,17 @@
+ // Ceres itself is built).
+ inline double BesselJ0(double x) {
+   CERES_DISABLE_DEPRECATED_WARNING
+-  return j0(x);
++  return _j0(x);
+   CERES_RESTORE_DEPRECATED_WARNING
+ }
+ inline double BesselJ1(double x) {
+   CERES_DISABLE_DEPRECATED_WARNING
+-  return j1(x);
++  return _j1(x);
+   CERES_RESTORE_DEPRECATED_WARNING
+ }
+ inline double BesselJn(int n, double x) {
+   CERES_DISABLE_DEPRECATED_WARNING
+-  return jn(n, x);
++  return _jn(n, x);
+   CERES_RESTORE_DEPRECATED_WARNING
+ }
+ 

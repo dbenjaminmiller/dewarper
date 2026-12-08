@@ -1,0 +1,16 @@
+--- a/src/utils/underlying_type.h
++++ b/src/utils/underlying_type.h
+@@ -67,10 +67,11 @@
+ using UnderlyingType = typename detail::UnderlyingTypeImpl<T>::type;
+
+ template <typename T>
+-concept HasUnderlyingType = std::integral<UnderlyingType<T>>;
++concept HasUnderlyingType = std::is_integral_v<UnderlyingType<T>>;
+
+ template <typename T>
+-concept HasUnsignedUnderlyingType = std::unsigned_integral<UnderlyingType<T>>;
++concept HasUnsignedUnderlyingType =
++    std::is_integral_v<UnderlyingType<T>> && std::is_unsigned_v<UnderlyingType<T>>;
+
+ }  // namespace dawn
+

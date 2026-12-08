@@ -1,0 +1,84 @@
+Dewarper: Dawn v20260916.214021 for LLVM-MinGW (Windows amd64 and arm64).
+Built inside ONNX Runtime's build (packaging/build-dawn-onnxruntime.py), with
+the Direct3D 12 and Vulkan backends and no DirectX Shader Compiler:
+ - Tint's env_windows.cc: <cstdlib>, which MinGW's headers do not bring in;
+ - DXProgrammableCapture.h (PIX), which mingw-w64 lacks, guarded;
+ - D3DError.h: HRESULT before <winerror.h>;
+ - shader models 6.8 and 6.9 by number (mingw-w64's d3d12.h ends at 6.7);
+ - IID_PPV_ARGS instead of __uuidof on a ComPtr.
+Apply with patch -p1 in Dawn's top folder.
+
+--- a/src/tint/utils/system/env_windows.cc	2026-09-17 00:40:21
++++ b/src/tint/utils/system/env_windows.cc	2026-10-12 00:00:53
+@@ -29,6 +29,8 @@
+ 
+ #include <stdlib.h>
+ 
++#include <cstdlib>
++
+ #include <string_view>
+ 
+ #include "src/tint/utils/system/env.h"
+--- a/src/dawn/native/d3d/d3d_platform.h	2026-09-17 00:40:21
++++ b/src/dawn/native/d3d/d3d_platform.h	2026-10-12 00:03:20
+@@ -41,7 +41,10 @@
+ 
+ // DXProgrammableCapture.h takes a dependency on other platform header
+ // files, so it must be defined after them.
++#if __has_include(<DXProgrammableCapture.h>)  // not in MinGW's headers
+ #include <DXProgrammableCapture.h>
++#define DAWN_HAS_DX_PROGRAMMABLE_CAPTURE 1
++#endif
+ #include <dxgidebug.h>
+ 
+ #include <functional>
+--- a/src/dawn/native/d3d12/BackendD3D12.cpp	2026-09-17 00:40:21
++++ b/src/dawn/native/d3d12/BackendD3D12.cpp	2026-10-12 00:03:20
+@@ -65,6 +65,7 @@
+         }
+     }
+ 
++#if defined(DAWN_HAS_DX_PROGRAMMABLE_CAPTURE)
+     if (instance->IsBeginCaptureOnStartupEnabled()) {
+         ComPtr<IDXGraphicsAnalysis> graphicsAnalysis;
+         if (GetFunctions()->dxgiGetDebugInterface1 != nullptr &&
+@@ -72,6 +73,7 @@
+             graphicsAnalysis->BeginCapture();
+         }
+     }
++#endif
+ 
+     return {};
+ }
+--- a/src/dawn/native/d3d/D3DError.h	2026-09-17 00:40:21
++++ b/src/dawn/native/d3d/D3DError.h	2026-10-12 00:03:20
+@@ -28,6 +28,7 @@
+ #ifndef SRC_DAWN_NATIVE_D3D_D3DERROR_H_
+ #define SRC_DAWN_NATIVE_D3D_D3DERROR_H_
+ 
++#include "src/utils/windows_with_undefs.h"  // HRESULT, for MinGW
+ #include <winerror.h>
+ 
+ #include "src/dawn/native/Error.h"
+--- a/src/dawn/native/d3d12/D3D12Info.cpp	2026-09-17 00:40:21
++++ b/src/dawn/native/d3d12/D3D12Info.cpp	2026-10-12 00:04:36
+@@ -224,7 +224,7 @@
+ #ifdef DAWN_USE_AGILITY_SDK
+         {D3D_SHADER_MODEL_6_10},
+ #endif
+-        {D3D_SHADER_MODEL_6_9},  {D3D_SHADER_MODEL_6_8}, {D3D_SHADER_MODEL_6_7},
++        {static_cast<D3D_SHADER_MODEL>(0x69)}, {static_cast<D3D_SHADER_MODEL>(0x68)},  // MinGW headers end at 6_7 {D3D_SHADER_MODEL_6_7},
+         {D3D_SHADER_MODEL_6_6},  {D3D_SHADER_MODEL_6_5}, {D3D_SHADER_MODEL_6_4},
+         {D3D_SHADER_MODEL_6_3},  {D3D_SHADER_MODEL_6_2}, {D3D_SHADER_MODEL_6_1},
+         {D3D_SHADER_MODEL_6_0},  {D3D_SHADER_MODEL_5_1}};
+--- a/src/dawn/native/d3d12/SharedBufferMemoryD3D12.cpp	2026-09-17 00:40:21
++++ b/src/dawn/native/d3d12/SharedBufferMemoryD3D12.cpp	2026-10-12 00:05:30
+@@ -291,7 +291,7 @@
+     ComPtr<ID3D12Resource> d3d12Resource = descriptor->resource;
+ 
+     ComPtr<ID3D12Device> resourceDevice;
+-    d3d12Resource->GetDevice(__uuidof(resourceDevice), &resourceDevice);
++    d3d12Resource->GetDevice(IID_PPV_ARGS(&resourceDevice));  // MinGW: no __uuidof(ComPtr)
+     DAWN_INVALID_IF(resourceDevice.Get() != device->GetD3D12Device(),
+                     "The D3D12 device of the resource and the D3D12 device of %s must be same.",
+                     device);

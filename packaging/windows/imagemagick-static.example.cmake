@@ -1,0 +1,7 @@
+set(ImageMagick_MagickWand_INCLUDE_DIR "C:/deps/ImageMagick/include" CACHE PATH "")
+set(ImageMagick_MagickCore_INCLUDE_DIR "C:/deps/ImageMagick/include" CACHE PATH "")
+set(ImageMagick_MagickWand_ARCH_INCLUDE_DIR "C:/deps/ImageMagick/include" CACHE PATH "")
+set(ImageMagick_MagickCore_ARCH_INCLUDE_DIR "C:/deps/ImageMagick/include" CACHE PATH "")
+set(ImageMagick_MagickWand_LIBRARY "C:/deps/ImageMagick/lib/MagickWand.lib" CACHE FILEPATH "")
+set(ImageMagick_MagickCore_LIBRARY "C:/deps/ImageMagick/lib/MagickCore.lib" CACHE FILEPATH "")
+set(CMAKE_CXX_FLAGS "/DMAGICKCORE_STATIC /DMAGICKCORE_QUANTUM_DEPTH=16 /DMAGICKCORE_HDRI_ENABLE=1" CACHE STRING "")

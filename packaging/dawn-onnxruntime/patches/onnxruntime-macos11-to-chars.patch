@@ -1,0 +1,33 @@
+Dewarper: ONNX Runtime 1.31.0's WebGPU provider for macOS 11.0, the oldest
+macOS Dewarper supports: libc++'s floating-point std::to_chars needs macOS
+13.3, so older targets format with snprintf's shortest round-trip digits
+(max_digits10) instead. The text only names values in generated WGSL shader
+source and cache keys. Apply with patch -p1 in the source's top folder.
+
+--- a/onnxruntime/core/providers/webgpu/string_utils.h	2026-10-08 17:06:05
++++ b/onnxruntime/core/providers/webgpu/string_utils.h	2026-10-12 00:08:46
+@@ -6,6 +6,8 @@
+ #include "core/common/make_string.h"
+ 
+ #include <array>
++#include <cstdio>
++#include <limits>
+ #include <charconv>
+ 
+ #ifdef _MSC_VER
+@@ -88,8 +90,15 @@
+     requires std::is_floating_point_v<T>
+   FastOStringStream& operator<<(T value) {
+     std::array<char, 64> buffer;
++#if defined(__APPLE__) && defined(__MAC_OS_X_VERSION_MIN_REQUIRED) && __MAC_OS_X_VERSION_MIN_REQUIRED < 130300
++    // Floating-point std::to_chars needs macOS 13.3: round-trip digits instead.
++    const int length = std::snprintf(buffer.data(), buffer.size(), "%.*g",
++                                     std::numeric_limits<T>::max_digits10, static_cast<double>(value));
++    str_.append(buffer.data(), static_cast<size_t>(length));
++#else
+     auto [ptr, ec] = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value);
+     str_.append(buffer.data(), ptr - buffer.data());
++#endif
+     return *this;
+   }
+ 

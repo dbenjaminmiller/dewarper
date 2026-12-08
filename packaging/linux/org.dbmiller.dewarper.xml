@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-dewarper-project">
+    <comment>Dewarper project</comment>
+    <sub-class-of type="application/octet-stream"/>
+    <generic-icon name="application-x-generic"/>
+    <glob pattern="*.dewarper" weight="80"/>
+  </mime-type>
+</mime-info>

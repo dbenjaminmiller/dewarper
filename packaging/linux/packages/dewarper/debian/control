@@ -1,0 +1,44 @@
+Source: dewarper
+Section: graphics
+Priority: optional
+Maintainer: Daniel Benjamin Miller <dbmiller@dbmiller.org>
+Build-Depends: debhelper-compat (= 13),
+               cmake,
+               dewarper-dawn-onnxruntime (>= 1.31.0),
+               gettext,
+               libglib2.0-dev,
+               libgoogle-glog-dev,
+               libgtk-3-dev,
+               libleptonica-dev,
+               libmagickwand-dev,
+               libopencv-dev,
+               libtbb-dev,
+               libtesseract-dev,
+               libtiff-dev,
+               libwxgtk3.2-dev,
+               libzstd-dev,
+               nlohmann-json3-dev,
+               pkg-config,
+               python3
+Standards-Version: 4.6.0
+Homepage: https://github.com/dbenjaminmiller/dewarper
+Vcs-Browser: https://github.com/dbenjaminmiller/dewarper
+Vcs-Git: https://github.com/dbenjaminmiller/dewarper.git
+Rules-Requires-Root: no
+
+Package: dewarper
+Architecture: amd64 arm64
+Depends: ${shlibs:Depends}, ${misc:Depends}, ${magick:Depends}, yelp, dewarper-models (= ${source:Version}), libvulkan1
+Recommends: libheif-plugin-aomdec, libheif-plugin-libde265
+Breaks: autodewarp
+Replaces: autodewarp
+Description: Automatic page dewarping software
+ Dewarper is a program for flattening and correcting photographs of sheet music
+ and other documents.
+
+Package: dewarper-models
+Architecture: all
+Depends: ${misc:Depends}
+Description: Automatic page dewarping software (models)
+ Dewarper is a program for flattening and correcting photographs of sheet music
+ and other documents.

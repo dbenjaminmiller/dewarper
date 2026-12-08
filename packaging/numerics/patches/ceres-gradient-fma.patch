@@ -1,0 +1,57 @@
+--- a/internal/ceres/small_blas.h
++++ b/internal/ceres/small_blas.h
+@@ -34,6 +34,8 @@
+ 
+ #ifndef CERES_INTERNAL_SMALL_BLAS_H_
+ #define CERES_INTERNAL_SMALL_BLAS_H_
++
++#include <cmath>
+ 
+ #include "ceres/internal/eigen.h"
+ #include "ceres/internal/export.h"
+@@ -508,7 +510,7 @@
+     const double* pb = &b[0];
+     double tmp = 0.0;
+     for (int col = 0; col < NUM_ROW_A; ++col) {
+-      tmp += *pa * (*pb++);
++      tmp = std::fma(*pa, *pb++, tmp);
+       pa += NUM_COL_A;
+     }
+     CERES_GEMM_STORE_SINGLE(c, row, tmp);
+@@ -528,8 +530,8 @@
+     for (int col = 0; col < NUM_ROW_A; ++col) {
+       // clang-format off
+       double bv = *pb++;
+-      tmp1 += *(pa    ) * bv;
+-      tmp2 += *(pa + 1) * bv;
++      tmp1 = std::fma(*(pa    ), bv, tmp1);
++      tmp2 = std::fma(*(pa + 1), bv, tmp2);
+       pa += NUM_COL_A;
+       // clang-format on
+     }
+--- a/internal/ceres/small_blas_generic.h
++++ b/internal/ceres/small_blas_generic.h
+@@ -34,6 +34,8 @@
+ 
+ #ifndef CERES_INTERNAL_SMALL_BLAS_GENERIC_H_
+ #define CERES_INTERNAL_SMALL_BLAS_GENERIC_H_
++
++#include <cmath>
+ 
+ namespace ceres::internal {
+ 
+@@ -284,10 +286,10 @@
+ 
+ #define CERES_GEMM_OPT_MTV_MAT4X1_MUL \
+   bv = *pb;                           \
+-  cvec4[0] += pa[0] * bv;             \
+-  cvec4[1] += pa[1] * bv;             \
+-  cvec4[2] += pa[2] * bv;             \
+-  cvec4[3] += pa[3] * bv;             \
++  cvec4[0] = std::fma(pa[0], bv, cvec4[0]);             \
++  cvec4[1] = std::fma(pa[1], bv, cvec4[1]);             \
++  cvec4[2] = std::fma(pa[2], bv, cvec4[2]);             \
++  cvec4[3] = std::fma(pa[3], bv, cvec4[3]);             \
+   pa += col_stride_a;                 \
+   pb++;
+ 

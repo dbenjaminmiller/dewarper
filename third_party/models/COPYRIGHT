@@ -1,0 +1,24 @@
+The models Dewarper carries (third_party/models/models.json), each under the
+Apache License 2.0, whose text follows.
+
+docaligner-lcnet100: DocAligner 1.1.1 by DocsaidLab, the heatmap-regression
+model LCNet-100 + BiFPN (lcnet100_h_e_bifpn_256_fp32.onnx),
+https://github.com/DocsaidLab/DocAligner. Its maintainer states that the
+pretrained weights may be used under the terms of the code's Apache License
+2.0 (https://github.com/DocsaidLab/DocAligner/issues/13).
+
+ppocrv5-mobile-det: PP-OCRv5_mobile_det by PaddlePaddle (PaddleOCR,
+https://github.com/PaddlePaddle/PaddleOCR), the ONNX export at
+https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx, revision
+e6f4fa85f00e168c862bc462aebca69eef9b3d3d.
+Copyright (c) 2016 PaddlePaddle Authors. All Rights Reserved.
+
+efficienttam-ti-encoder, efficienttam-ti-decoder: EfficientTAM-Ti (Efficient
+Track Anything) by Meta AI (https://github.com/yformer/EfficientTAM), built on
+Segment Anything 2 by Meta FAIR (https://github.com/facebookresearch/sam2):
+the checkpoint efficienttam_ti.pt
+(https://huggingface.co/yunyangx/efficient-track-anything, revision
+9bdd8ab585b19ef95f9c9ed847ac9478301890b4), exported to ONNX with the model's
+classes of efficient-track-anything 1.0 and Dewarper's
+packaging/models/efficienttam/export_efficienttam_ti.py.
+Copyright (c) Meta Platforms, Inc. and affiliates.

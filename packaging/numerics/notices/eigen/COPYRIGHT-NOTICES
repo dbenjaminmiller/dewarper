@@ -1,0 +1,139 @@
+Copyright (C) 2001 Intel Corporation
+Copyright (C) 2006-2008 Benoit Jacob <jacob.benoit.1@gmail.com>
+Copyright (C) 2006-2008, 2010 Benoit Jacob <jacob.benoit.1@gmail.com>
+Copyright (C) 2006-2009 Benoit Jacob <jacob.benoit.1@gmail.com>
+Copyright (C) 2006-2010 Benoit Jacob <jacob.benoit.1@gmail.com>
+Copyright (C) 2007 Julien Pommier
+Copyright (C) 2007 Michael Olbrich <michael.olbrich@gmx.net>
+Copyright (C) 2007-2009 Benoit Jacob <jacob.benoit.1@gmail.com>
+Copyright (C) 2007-2010 Benoit Jacob <jacob.benoit.1@gmail.com>
+Copyright (C) 2008 Benoit Jacob <jacob.benoit.1@gmail.com>
+Copyright (C) 2008 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2008-2009 Benoit Jacob <jacob.benoit.1@gmail.com>
+Copyright (C) 2008-2009 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2008-2010 Benoit Jacob <jacob.benoit.1@gmail.com>
+Copyright (C) 2008-2010 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2008-2011 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2008-2012 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2008-2014 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2008-2015 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2008-2016 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2008-2016 Konstantinos Margaritis <markos@freevec.org>
+Copyright (C) 2008-2017 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2008-2018 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2008-2019 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2009 Benoit Jacob <jacob.benoit.1@gmail.com>
+Copyright (C) 2009 Claire Maurice
+Copyright (C) 2009 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2009 Hauke Heibel <hauke.heibel@gmail.com>
+Copyright (C) 2009 Hauke Heibel <hauke.heibel@googlemail.com>
+Copyright (C) 2009 Keir Mierle <mierle@gmail.com>
+Copyright (C) 2009 Kenneth Riddile <kfriddile@yahoo.com>
+Copyright (C) 2009 Mathieu Gautier <mathieu.gautier@cea.fr>
+Copyright (C) 2009 Ricard Marxer <email@ricardmarxer.com>
+Copyright (C) 2009 Rohit Garg <rpg.314@gmail.com>
+Copyright (C) 2009-2010 Benoit Jacob <jacob.benoit.1@gmail.com>
+Copyright (C) 2009-2010 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2009-2014 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2009-2015 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2009-2019 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2010 Benoit Jacob <jacob.benoit.1@gmail.com>
+Copyright (C) 2010 Daniel Lowengrub <lowdanie@gmail.com>
+Copyright (C) 2010 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2010 Hauke Heibel <hauke.heibel@gmail.com>
+Copyright (C) 2010 Jitse Niesen <jitse@maths.leeds.ac.uk>
+Copyright (C) 2010 Konstantinos Margaritis <markos@freevec.org>
+Copyright (C) 2010 Thomas Capricelli <orzel@freehackers.org>
+Copyright (C) 2010 Vincent Lejeune
+Copyright (C) 2010,2012 Jitse Niesen <jitse@maths.leeds.ac.uk>
+Copyright (C) 2010-2011 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2010-2013 Hauke Heibel <hauke.heibel@gmail.com>
+Copyright (C) 2010-2016 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2010-2016 Konstantinos Margaritis <markos@freevec.org>
+Copyright (C) 2011 Benoit Jacob <jacob.benoit.1@gmail.com>
+Copyright (C) 2011 Jitse Niesen <jitse@maths.leeds.ac.uk>
+Copyright (C) 2011 Timothy E. Holy <tim.holy@gmail.com >
+Copyright (C) 2011-2012 Jitse Niesen <jitse@maths.leeds.ac.uk>
+Copyright (C) 2011-2014 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2011-2018 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2012  Désiré Nuentsa-Wakam <desire.nuentsa_wakam@inria.fr>
+Copyright (C) 2012 Alexey Korepanov <kaikaikai@yandex.ru>
+Copyright (C) 2012 Desire Nuentsa <desire.nuentsa_wakam@inria.fr>
+Copyright (C) 2012 Desire Nuentsa Wakam <desire.nuentsa_wakam@inria.fr>
+Copyright (C) 2012 Désiré Nuentsa-Wakam <desire.nuentsa_wakam@inria.fr>
+Copyright (C) 2012 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2012-2013 Desire Nuentsa <desire.nuentsa_wakam@inria.fr>
+Copyright (C) 2012-2014 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2012-2016 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2013 Gauthier Brun <brun.gauthier@gmail.com>
+Copyright (C) 2013 Jean Ceccato <jean.ceccato@ensimag.fr>
+Copyright (C) 2013 Jitse Niesen <jitse@maths.leeds.ac.uk>
+Copyright (C) 2013 Nicolas Carre <nicolas.carre@ensimag.fr>
+Copyright (C) 2013 Pavel Holoborodko <pavel@holoborodko.com>
+Copyright (C) 2013 Pierre Zoppitelli <pierre.zoppitelli@ensimag.fr>
+Copyright (C) 2013-2014 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2013-2016 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2014 Benoit Steiner (benoit.steiner.goog@gmail.com)
+Copyright (C) 2014 Benoit Steiner <benoit.steiner.goog@gmail.com>
+Copyright (C) 2014 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2014 Pedro Gonnet (pedro.gonnet@gmail.com)
+Copyright (C) 2014 yoco <peter.xiau@gmail.com>
+Copyright (C) 2014-2017 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2014-2019 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2015 Benoit Steiner <benoit.steiner.goog@gmail.com>
+Copyright (C) 2015 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2016 Benoit Steiner (benoit.steiner.goog@gmail.com)
+Copyright (C) 2016 Benoit Steiner <benoit.steiner.goog@gmail.com>
+Copyright (C) 2016 Dmitry Vyukov <dvyukov@google.com>
+Copyright (C) 2016 Eugene Brevdo <ebrevdo@gmail.com>
+Copyright (C) 2016 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2016 Konstantinos Margaritis <markos@freevec.org>
+Copyright (C) 2016 Pedro Gonnet (pedro.gonnet@gmail.com)
+Copyright (C) 2016 Rasmus Munk Larsen (rmlarsen@google.com)
+Copyright (C) 2016 Rasmus Munk Larsen <rmlarsen@google.com>
+Copyright (C) 2016 Tobias Wood <tobias@spinicist.org.uk>
+Copyright (C) 2017 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2017 Kyle Macfarlan <kyle.macfarlan@gmail.com>
+Copyright (C) 2018 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2018 Rasmus Munk Larsen <rmlarsen@google.com>
+Copyright (C) 2018 Wave Computing, Inc.
+Copyright (C) 2019 Gael Guennebaud <gael.guennebaud@inria.fr>
+Copyright (C) 2019 Rasmus Munk Larsen <rmlarsen@google.com>
+Copyright (C) 2020 Antonio Sanchez <cantonios@google.com>
+Copyright (C) 2020 Everton Constantino (everton.constantino@ibm.com)
+Copyright (C) 2020, Arm Limited and Contributors
+Copyright (C) 2021 C. Antonio Sanchez <cantonios@google.com>
+Copyright (C) 2021 Chip Kerchner (chip.kerchner@ibm.com)
+Copyright (C) 2021 Erik Schultheis <erik.schultheis@aalto.fi>
+Copyright (C) 2021 The Eigen Team
+Copyright (C) 2022 Intel Corporation
+Copyright (C) 2022 Melven Roehrig-Zoellner <Melven.Roehrig-Zoellner@DLR.de>
+Copyright (C) 2022, The Eigen authors.
+Copyright (C) 2023 Charlie Schlosser <cs.schlosser@gmail.com>
+Copyright (C) 2023 Chip Kerchner (chip.kerchner@ibm.com)
+Copyright (C) 2023 Juraj Oršulić, University of Zagreb <juraj.orsulic@fer.hr>
+Copyright (C) 2023 Zang Ruochen <zangruochen@loongson.cn>
+Copyright (C) 2024 Charles Schlosser <cs.schlosser@gmail.com>
+Copyright (C) 2024 Charlie Schlosser <cs.schlosser@gmail.com>
+Copyright (C) 2024 XiWei Gu (guxiwei-hf@loongson.cn)
+Copyright (C) 2024 XiWei Gu <guxiwei-hf@loongson.cn>
+Copyright (C) 2025 Charlie Schlosser <cs.schlosser@gmail.com>
+Copyright (C) 2025 The Eigen Authors.
+Copyright (C) 2025 Weiwei Kong <weiweikong@google.com>
+Copyright (c) 1994 by Xerox Corporation.  All rights reserved.
+Copyright (c) 1998-2003 by the University of Florida.
+Copyright (c) 2001 Intel Corporation.
+Copyright (c) 2006, Timothy A. Davis.
+Copyright (c) 2010, Intel Corp.
+Copyright (c) 2011, Intel Corporation. All rights reserved.
+Copyright (c) 2011-2014, Willow Garage, Inc.
+Copyright (c) 2014-2015, Open Source Robotics Foundation
+Copyright (c) 2021, NVIDIA CORPORATION. All rights reserved.
+Copyright (c) Fabian Giesen, 2016
+Copyright 2017 The TensorFlow Authors. All Rights Reserved.
+LDL Copyright (c) 2005 by Timothy A. Davis.  All Rights Reserved.
+Modifications Copyright (C) 2022 Intel Corporation
+The conversion routines are Copyright (c) Fabian Giesen, 2016.
+copyright (c) 2023 zang ruochen <zangruochen@loongson.cn>
+copyright (c) 2024 XiWei Gu <guxiwei-hf@loongson.cn>
+in the SPARSKIT package, Copyright (C) 2005, the Regents of the University of Minnesota

@@ -1,0 +1,654 @@
+[
+  {
+    "component": "aom",
+    "source": "output/dependency-sources/macos-codecs/aom-3.15.0/LICENSE",
+    "copy": "packaging/licenses/aom/LICENSE",
+    "sha256": "4764a286d8b2faeaf42f4418e7d7a28d58fc8fd4d00a3d0a7f44b0a4099de7f2"
+  },
+  {
+    "component": "aom",
+    "source": "output/dependency-sources/macos-codecs/aom-3.15.0/PATENTS",
+    "copy": "packaging/licenses/aom/PATENTS",
+    "sha256": "661fb8e504744e95587b556b94a58343448300606a41bea8c7a9b97125696e61"
+  },
+  {
+    "component": "aom",
+    "copyright_sources": [
+      "output/dependency-sources/macos-codecs/aom-3.15.0/LICENSE"
+    ]
+  },
+  {
+    "component": "carotene",
+    "source": "packaging/licenses/carotene/LICENSE.txt",
+    "copy": "packaging/licenses/carotene/LICENSE.txt",
+    "sha256": "2eff2ac364d32ef543070f96bf7987246648e59c5018646225002481d7cd52a9"
+  },
+  {
+    "component": "carotene",
+    "copyright_sources": [
+      "packaging/licenses/carotene/LICENSE.txt"
+    ]
+  },
+  {
+    "component": "core-math",
+    "source": "third_party/core-math/LICENSE",
+    "copy": "third_party/core-math/LICENSE",
+    "sha256": "81830875362f4d477637de58eecd6d458db108cc90c40904fca3694807b86de3"
+  },
+  {
+    "component": "core-math",
+    "copyright_sources": [
+      "third_party/core-math/exp.c",
+      "third_party/core-math/tanh.c"
+    ]
+  },
+  {
+    "component": "dav1d",
+    "source": "output/dependency-sources/macos-codecs/dav1d-1.5.4/COPYING",
+    "copy": "packaging/licenses/dav1d/COPYING",
+    "sha256": "dd92c3c2247c5651606fc23a5e2d6a1ebc5ace9a3e49cbde0e12f05ad1cb1ee5"
+  },
+  {
+    "component": "dav1d",
+    "copyright_sources": [
+      "output/dependency-sources/macos-codecs/dav1d-1.5.4/COPYING",
+      "output/dependency-sources/macos-codecs/dav1d-1.5.4/include/common/dump.h",
+      "output/dependency-sources/macos-codecs/dav1d-1.5.4/include/common/frame.h",
+      "output/dependency-sources/macos-codecs/dav1d-1.5.4/include/compat/msvc/stdatomic.h",
+      "output/dependency-sources/macos-codecs/dav1d-1.5.4/include/dav1d/dav1d.h",
+      "output/dependency-sources/macos-codecs/dav1d-1.5.4/include/dav1d/picture.h",
+      "output/dependency-sources/macos-codecs/dav1d-1.5.4/include/dav1d/version.h"
+    ]
+  },
+  {
+    "component": "dawn-onnxruntime",
+    "source": "output/dependencies/macos-dist-arm64/share/dawn-onnxruntime/NOTICES.txt",
+    "copy": "packaging/licenses/dawn-onnxruntime/NOTICES.txt",
+    "sha256": "6623c5409942f15232996ef10b5ed01cc63f7f58bdeafccd15ad9087730bc81a"
+  },
+  {
+    "component": "dawn-onnxruntime",
+    "copyright_sources": [
+      "output/dependencies/macos-dist-arm64/share/dawn-onnxruntime/NOTICES.txt"
+    ]
+  },
+  {
+    "component": "dlpack",
+    "source": "output/dependency-sources/unpacked/opencv-5.0.0/3rdparty/dlpack/LICENSE",
+    "copy": "packaging/licenses/dlpack/LICENSE",
+    "sha256": "3e8f6bc39276a586d60c8c5aaece2ff989262181cf2b3d2a128db58f97a9300c"
+  },
+  {
+    "component": "dlpack",
+    "copyright_sources": [
+      "output/dependency-sources/unpacked/opencv-5.0.0/3rdparty/dlpack/LICENSE",
+      "output/dependency-sources/unpacked/opencv-5.0.0/3rdparty/dlpack/include/dlpack/dlpack.h"
+    ]
+  },
+  {
+    "component": "freetype",
+    "source": "packaging/licenses/freetype/FTL.TXT",
+    "copy": "packaging/licenses/freetype/FTL.TXT",
+    "sha256": "aa2e84b2317a0af6e6019f4c2b07ccafe6580923e3a8b86f2cb86acfb9325c95"
+  },
+  {
+    "component": "freetype",
+    "source": "packaging/licenses/freetype/LICENSE.TXT",
+    "copy": "packaging/licenses/freetype/LICENSE.TXT",
+    "sha256": "bd36c8b474855fa294c2ec5c184544478ef3720aad37d65a6296a4f264fd2d3b"
+  },
+  {
+    "component": "freetype",
+    "copyright_sources": [
+      "output/dependency-sources/macos-codecs/freetype-2.14.3/include/dlg/output.h",
+      "output/dependency-sources/macos-codecs/freetype-2.14.3/include/freetype/ftadvanc.h",
+      "output/dependency-sources/macos-codecs/freetype-2.14.3/include/freetype/ftbzip2.h",
+      "output/dependency-sources/macos-codecs/freetype-2.14.3/include/freetype/ftcolor.h",
+      "output/dependency-sources/macos-codecs/freetype-2.14.3/include/freetype/ftgasp.h",
+      "output/dependency-sources/macos-codecs/freetype-2.14.3/include/freetype/ftgzip.h",
+      "output/dependency-sources/macos-codecs/freetype-2.14.3/include/freetype/ftlcdfil.h",
+      "output/dependency-sources/macos-codecs/freetype-2.14.3/include/freetype/ftlogging.h",
+      "output/dependency-sources/macos-codecs/freetype-2.14.3/include/freetype/ftotval.h",
+      "output/dependency-sources/macos-codecs/freetype-2.14.3/include/freetype/ftparams.h",
+      "output/dependency-sources/macos-codecs/freetype-2.14.3/include/freetype/ftsynth.h",
+      "output/dependency-sources/macos-codecs/freetype-2.14.3/include/freetype/fttrigon.h",
+      "output/dependency-sources/macos-codecs/freetype-2.14.3/include/freetype/ftwinfnt.h",
+      "output/dependency-sources/macos-codecs/freetype-2.14.3/include/freetype/internal/fthash.h",
+      "output/dependency-sources/macos-codecs/freetype-2.14.3/include/freetype/internal/services/svmetric.h",
+      "output/dependency-sources/macos-codecs/freetype-2.14.3/include/freetype/internal/services/svprop.h",
+      "output/dependency-sources/macos-codecs/freetype-2.14.3/include/freetype/otsvg.h",
+      "output/dependency-sources/macos-codecs/freetype-2.14.3/include/ft2build.h",
+      "packaging/licenses/freetype/FTL.TXT"
+    ]
+  },
+  {
+    "component": "gflags",
+    "source": "output/dependency-sources/unpacked/gflags-2.3.1/COPYING.txt",
+    "copy": "packaging/licenses/gflags/COPYING.txt",
+    "sha256": "90d1f3701813c3cd65eee2dc736746fe46b465918f3f7d6d31463a2018b33fa5"
+  },
+  {
+    "component": "gflags",
+    "copyright_sources": [
+      "output/dependency-sources/unpacked/gflags-2.3.1/COPYING.txt"
+    ]
+  },
+  {
+    "component": "glog",
+    "source": "output/dependency-sources/unpacked/glog-0.7.1/COPYING",
+    "copy": "packaging/licenses/glog/COPYING",
+    "sha256": "136d48dea7a681413691f3db3098f6cf5ffaa3119d96d97bb83b8cff3ce38c4a"
+  },
+  {
+    "component": "glog",
+    "copyright_sources": [
+      "output/dependency-sources/unpacked/glog-0.7.1/COPYING"
+    ]
+  },
+  {
+    "component": "imagemagick",
+    "source": "output/dependency-sources/unpacked/ImageMagick-7.1.2-31/LICENSE",
+    "copy": "packaging/licenses/imagemagick/LICENSE",
+    "sha256": "131447ad0099069beaa32acf1700716eea294a5bdf936d8211d7026b1849e5d4"
+  },
+  {
+    "component": "imagemagick",
+    "source": "output/dependency-sources/unpacked/ImageMagick-7.1.2-31/NOTICE",
+    "copy": "packaging/licenses/imagemagick/NOTICE",
+    "sha256": "a58570cb757bd9223bed229f74cd85c3117c622d23553766427b4e816e65e1e1"
+  },
+  {
+    "component": "imagemagick",
+    "copyright_sources": [
+      "output/dependency-sources/unpacked/ImageMagick-7.1.2-31/LICENSE",
+      "output/dependency-sources/unpacked/ImageMagick-7.1.2-31/NOTICE"
+    ]
+  },
+  {
+    "component": "imath",
+    "source": "output/dependency-sources/unpacked/imath-3.2.3/LICENSE.md",
+    "copy": "packaging/licenses/imath/LICENSE.md",
+    "sha256": "c20236d3b39fd20eba8e3d1fb3b892a5483df2e7d8d61bf43f165d3fac22f601"
+  },
+  {
+    "component": "jpeg-turbo",
+    "source": "output/dependency-sources/macos-codecs/jpeg-turbo-3.2.0/LICENSE.md",
+    "copy": "packaging/licenses/jpeg-turbo/LICENSE.md",
+    "sha256": "ba6bceebcba0fdd35488477c2cca8c4632ce82c74dbfbc87d886ce6fc4433579"
+  },
+  {
+    "component": "jpeg-turbo",
+    "source": "output/dependency-sources/macos-codecs/jpeg-turbo-3.2.0/README.ijg",
+    "copy": "packaging/licenses/jpeg-turbo/README.ijg",
+    "sha256": "75815e3bf6484201a3c3d17a1bbf10f2e8e3237f84df10a2357ea896db2a81d6"
+  },
+  {
+    "component": "jpeg-turbo",
+    "copyright_sources": [
+      "output/dependency-sources/macos-codecs/jpeg-turbo-3.2.0/LICENSE.md",
+      "output/dependency-sources/macos-codecs/jpeg-turbo-3.2.0/README.ijg"
+    ]
+  },
+  {
+    "component": "leptonica",
+    "source": "output/dependency-sources/unpacked/leptonica-1.85.0/leptonica-license.txt",
+    "copy": "packaging/licenses/leptonica/leptonica-license.txt",
+    "sha256": "87829abb5bbb00b55a107365da89e9a33f86c4250169e5a1e5588505be7d5806"
+  },
+  {
+    "component": "leptonica",
+    "copyright_sources": [
+      "output/dependency-sources/unpacked/leptonica-1.85.0/leptonica-license.txt"
+    ]
+  },
+  {
+    "component": "libavif",
+    "source": "output/dependency-sources/macos-codecs/libavif-1.4.2/LICENSE",
+    "copy": "packaging/licenses/libavif/LICENSE",
+    "sha256": "165abf92cc04b39e80d29cadea7a6a7e8fddf59407d4ad2616507a7ebe8216f9"
+  },
+  {
+    "component": "libavif",
+    "copyright_sources": [
+      "output/dependency-sources/macos-codecs/libavif-1.4.2/LICENSE",
+      "output/dependency-sources/macos-codecs/libavif-1.4.2/include/avif/avif_cxx.h"
+    ]
+  },
+  {
+    "component": "libde265",
+    "source": "output/dependency-sources/macos-codecs/libde265-1.1.3/COPYING",
+    "copy": "packaging/licenses/libde265/COPYING",
+    "sha256": "02cc1585a20677992e0ba578fa692635dc193735f2691dc81de924b51c4e8020"
+  },
+  {
+    "component": "libde265",
+    "copyright_sources": [
+      "output/dependency-sources/macos-codecs/libde265-1.1.3/COPYING"
+    ]
+  },
+  {
+    "component": "libdeflate",
+    "source": "output/dependency-sources/macos-codecs/libdeflate-1.26/COPYING",
+    "copy": "packaging/licenses/libdeflate/COPYING",
+    "sha256": "4ad69099cb4374836fd27583d9991e2838cd86b6e4666ab26b2d32582c91e73a"
+  },
+  {
+    "component": "libdeflate",
+    "copyright_sources": [
+      "output/dependency-sources/macos-codecs/libdeflate-1.26/COPYING"
+    ]
+  },
+  {
+    "component": "libheif",
+    "source": "output/dependency-sources/unpacked/libheif-1.23.4/COPYING",
+    "copy": "packaging/licenses/libheif/COPYING",
+    "sha256": "fa81ce652315b013359d6e8e4744335f31a50c7c192907176d3632f78a3b4596"
+  },
+  {
+    "component": "libheif",
+    "copyright_sources": [
+      "output/dependency-sources/unpacked/libheif-1.23.4/COPYING"
+    ]
+  },
+  {
+    "component": "liblzma",
+    "source": "output/dependency-sources/macos-codecs/xz-5.8.4/COPYING.0BSD",
+    "copy": "packaging/licenses/liblzma/COPYING.0BSD",
+    "sha256": "0b01625d853911cd0e2e088dcfb743261034a091bb379246cb25a14cc4c74bf1"
+  },
+  {
+    "component": "libpng",
+    "source": "output/dependency-sources/macos-codecs/libpng-1.6.58/LICENSE",
+    "copy": "packaging/licenses/libpng/LICENSE",
+    "sha256": "bdb0a645ea18c60507d0368379b1ac5474b92255fcc2d115e07486a7672ba526"
+  },
+  {
+    "component": "libpng",
+    "copyright_sources": [
+      "output/dependency-sources/macos-codecs/libpng-1.6.58/LICENSE"
+    ]
+  },
+  {
+    "component": "libtiff",
+    "source": "output/dependency-sources/macos-codecs/libtiff-4.7.2/LICENSE.md",
+    "copy": "packaging/licenses/libtiff/LICENSE.md",
+    "sha256": "0e27c2382d7b8147972bbb746e04059a1152c8d0fda9d03ef1399d1a433c4ade"
+  },
+  {
+    "component": "libtiff",
+    "copyright_sources": [
+      "output/dependency-sources/macos-codecs/libtiff-4.7.2/LICENSE.md"
+    ]
+  },
+  {
+    "component": "libzip",
+    "source": "output/dependency-sources/macos-codecs/libzip-1.11.4/LICENSE",
+    "copy": "packaging/licenses/libzip/LICENSE",
+    "sha256": "01c022eca6d566e2e8792fd0f091a28653b2a608319922bcd4de91c49d1438e1"
+  },
+  {
+    "component": "libzip",
+    "copyright_sources": [
+      "output/dependency-sources/macos-codecs/libzip-1.11.4/LICENSE"
+    ]
+  },
+  {
+    "component": "little-cms2",
+    "source": "output/dependency-sources/macos-codecs/little-cms2-2.19.1/LICENSE",
+    "copy": "packaging/licenses/little-cms2/LICENSE",
+    "sha256": "6dbd60437f8ef91d8de1f08ad75882547fd4931bfcc3566a0735f28db1484d31"
+  },
+  {
+    "component": "little-cms2",
+    "copyright_sources": [
+      "output/dependency-sources/macos-codecs/little-cms2-2.19.1/LICENSE",
+      "output/dependency-sources/macos-codecs/little-cms2-2.19.1/include/lcms2.h"
+    ]
+  },
+  {
+    "component": "models",
+    "source": "third_party/models/COPYRIGHT",
+    "copy": "third_party/models/COPYRIGHT",
+    "sha256": "9b87d3412adc8e1b0fb4d0c495f95ee7b99c35af58127db0a3a5548aa8bd2eab"
+  },
+  {
+    "component": "models",
+    "source": "third_party/models/LICENSE.docaligner",
+    "copy": "third_party/models/LICENSE.docaligner",
+    "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+  },
+  {
+    "component": "models",
+    "source": "third_party/models/LICENSE.paddleocr",
+    "copy": "third_party/models/LICENSE.paddleocr",
+    "sha256": "3840c5c0c61c294264d2dd77b8777be6ddd90121ef4e0e64abcd22edea581d6e"
+  },
+  {
+    "component": "models",
+    "copyright_sources": [
+      "third_party/models/COPYRIGHT"
+    ]
+  },
+  {
+    "component": "nanosvg",
+    "source": "output/dependency-sources/unpacked/wxWidgets-3.3.3/3rdparty/nanosvg/LICENSE.txt",
+    "copy": "packaging/licenses/nanosvg/LICENSE.txt",
+    "sha256": "e82bc3dd03400aecabe12201219ba14750dbc4b36faab58663a7a6068548d372"
+  },
+  {
+    "component": "nanosvg",
+    "copyright_sources": [
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/3rdparty/nanosvg/LICENSE.txt",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/3rdparty/nanosvg/src/nanosvg.h"
+    ]
+  },
+  {
+    "component": "nlohmann-json",
+    "source": "output/dependency-sources/unpacked/json-3.12.0/LICENSE.MIT",
+    "copy": "packaging/licenses/nlohmann-json/LICENSE.MIT",
+    "sha256": "46a65cffd1ea955132d95a8dd921640714a8d6b537d2e4e482d31145ae95b603"
+  },
+  {
+    "component": "nlohmann-json",
+    "copyright_sources": [
+      "output/dependency-sources/unpacked/json-3.12.0/LICENSE.MIT"
+    ]
+  },
+  {
+    "component": "opencl-headers",
+    "source": "output/dependency-sources/unpacked/opencv-5.0.0/3rdparty/include/opencl/LICENSE.txt",
+    "copy": "packaging/licenses/opencl-headers/LICENSE.txt",
+    "sha256": "cfaceadff07c2c9458283079cd0166872aa2d93d5c480f1f417be321aa7e0f4d"
+  },
+  {
+    "component": "opencl-headers",
+    "copyright_sources": [
+      "output/dependency-sources/unpacked/opencv-5.0.0/3rdparty/include/opencl/LICENSE.txt"
+    ]
+  },
+  {
+    "component": "opencv",
+    "source": "output/dependency-sources/unpacked/opencv-5.0.0/COPYRIGHT",
+    "copy": "packaging/licenses/opencv/COPYRIGHT",
+    "sha256": "5b8559278fabdb2d38e5251facf259e394f5dc2c604c5e91c1b3befb99ecbc11"
+  },
+  {
+    "component": "opencv",
+    "source": "output/dependency-sources/unpacked/opencv-5.0.0/LICENSE",
+    "copy": "packaging/licenses/opencv/LICENSE",
+    "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+  },
+  {
+    "component": "opencv",
+    "copyright_sources": [
+      "output/dependency-sources/unpacked/opencv-5.0.0/COPYRIGHT"
+    ]
+  },
+  {
+    "component": "openexr",
+    "source": "output/dependency-sources/unpacked/openexr-3.5.1/LICENSE.md",
+    "copy": "packaging/licenses/openexr/LICENSE.md",
+    "sha256": "84853c91d4c2e0310741d4773469d98bb93e61029608e0ba0882a3fffdf330bd"
+  },
+  {
+    "component": "openjpeg",
+    "source": "output/dependency-sources/macos-codecs/openjpeg-2.5.4/LICENSE",
+    "copy": "packaging/licenses/openjpeg/LICENSE",
+    "sha256": "a6af136f3e15038a666b61f376612a07d9a4e48cb7c01adbf3e33b3f14ab49b6"
+  },
+  {
+    "component": "openjpeg",
+    "copyright_sources": [
+      "output/dependency-sources/macos-codecs/openjpeg-2.5.4/LICENSE"
+    ]
+  },
+  {
+    "component": "openjph",
+    "source": "output/dependency-sources/macos-codecs/openjph-0.32.0/LICENSE",
+    "copy": "packaging/licenses/openjph/LICENSE",
+    "sha256": "5ddf5177863dfc9ab65fa129d587db651241f00e21ed2427b218bea997591f98"
+  },
+  {
+    "component": "openjph",
+    "copyright_sources": [
+      "output/dependency-sources/macos-codecs/openjph-0.32.0/LICENSE"
+    ]
+  },
+  {
+    "component": "pcre2",
+    "source": "output/dependency-sources/macos-codecs/pcre2-10.48/COPYING",
+    "copy": "packaging/licenses/pcre2/COPYING",
+    "sha256": "99272c55f3dcfa07a8a7e15a5c1a33096e4727de74241d65fa049fccfdd59507"
+  },
+  {
+    "component": "pcre2",
+    "source": "output/dependency-sources/macos-codecs/pcre2-10.48/LICENCE.md",
+    "copy": "packaging/licenses/pcre2/LICENCE.md",
+    "sha256": "197d8a73ffee0d6b09adba2f9c677b5f5aede24edf89258a68e48248d010d811"
+  },
+  {
+    "component": "pcre2",
+    "copyright_sources": [
+      "output/dependency-sources/macos-codecs/pcre2-10.48/LICENCE.md"
+    ]
+  },
+  {
+    "component": "sparkle",
+    "source": "packaging/licenses/sparkle/LICENSE",
+    "copy": "packaging/licenses/sparkle/LICENSE",
+    "sha256": "389a4e4e9a32f059775b13a06e25a591445ba229d2838d26dd3e7c0c45127cfe"
+  },
+  {
+    "component": "sparkle",
+    "copyright_sources": [
+      "packaging/licenses/sparkle/LICENSE"
+    ]
+  },
+  {
+    "component": "tbb",
+    "source": "output/dependency-sources/unpacked/tbb-2023.1.0/LICENSE.txt",
+    "copy": "packaging/licenses/tbb/LICENSE.txt",
+    "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+  },
+  {
+    "component": "tbb",
+    "source": "output/dependency-sources/unpacked/tbb-2023.1.0/third-party-programs.txt",
+    "copy": "packaging/licenses/tbb/third-party-programs.txt",
+    "sha256": "1634857eb058dce5278c57a832b8974190785145f4be9acdbdb511f3a0c4091c"
+  },
+  {
+    "component": "tbb",
+    "copyright_sources": [
+      "output/dependency-sources/unpacked/tbb-2023.1.0/include/oneapi/tbb.h",
+      "output/dependency-sources/unpacked/tbb-2023.1.0/include/oneapi/tbb/blocked_nd_range.h",
+      "output/dependency-sources/unpacked/tbb-2023.1.0/include/oneapi/tbb/collaborative_call_once.h",
+      "output/dependency-sources/unpacked/tbb-2023.1.0/include/oneapi/tbb/concurrent_hash_map.h",
+      "output/dependency-sources/unpacked/tbb-2023.1.0/include/oneapi/tbb/concurrent_lru_cache.h",
+      "output/dependency-sources/unpacked/tbb-2023.1.0/include/oneapi/tbb/concurrent_set.h",
+      "output/dependency-sources/unpacked/tbb-2023.1.0/include/oneapi/tbb/concurrent_unordered_map.h",
+      "output/dependency-sources/unpacked/tbb-2023.1.0/include/oneapi/tbb/detail/_flow_graph_node_set_impl.h",
+      "output/dependency-sources/unpacked/tbb-2023.1.0/include/oneapi/tbb/detail/_namespace_injection.h",
+      "output/dependency-sources/unpacked/tbb-2023.1.0/include/oneapi/tbb/detail/_task.h",
+      "output/dependency-sources/unpacked/tbb-2023.1.0/include/oneapi/tbb/info.h",
+      "output/dependency-sources/unpacked/tbb-2023.1.0/include/oneapi/tbb/mutex.h",
+      "output/dependency-sources/unpacked/tbb-2023.1.0/include/oneapi/tbb/scalable_allocator.h",
+      "output/dependency-sources/unpacked/tbb-2023.1.0/include/tbb/blocked_nd_range.h",
+      "output/dependency-sources/unpacked/tbb-2023.1.0/include/tbb/blocked_rangeNd.h",
+      "output/dependency-sources/unpacked/tbb-2023.1.0/include/tbb/collaborative_call_once.h",
+      "output/dependency-sources/unpacked/tbb-2023.1.0/include/tbb/combinable.h",
+      "output/dependency-sources/unpacked/tbb-2023.1.0/include/tbb/concurrent_set.h",
+      "output/dependency-sources/unpacked/tbb-2023.1.0/include/tbb/numa_allocation.h",
+      "output/dependency-sources/unpacked/tbb-2023.1.0/include/tbb/rw_mutex.h",
+      "output/dependency-sources/unpacked/tbb-2023.1.0/third-party-programs.txt"
+    ]
+  },
+  {
+    "component": "tesseract",
+    "source": "output/dependency-sources/unpacked/tesseract-5.5.3/LICENSE",
+    "copy": "packaging/licenses/tesseract/LICENSE",
+    "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+  },
+  {
+    "component": "tesseract",
+    "copyright_sources": [
+      "output/dependency-sources/unpacked/tesseract-5.5.3/include/tesseract/capi.h",
+      "output/dependency-sources/unpacked/tesseract-5.5.3/include/tesseract/export.h",
+      "output/dependency-sources/unpacked/tesseract-5.5.3/include/tesseract/ltrresultiterator.h",
+      "output/dependency-sources/unpacked/tesseract-5.5.3/include/tesseract/ocrclass.h",
+      "output/dependency-sources/unpacked/tesseract-5.5.3/include/tesseract/osdetect.h",
+      "output/dependency-sources/unpacked/tesseract-5.5.3/include/tesseract/renderer.h"
+    ]
+  },
+  {
+    "component": "tesseract-model",
+    "source": "resources/ocr/COPYING",
+    "copy": "packaging/licenses/tesseract-model/COPYING",
+    "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+  },
+  {
+    "component": "webp",
+    "source": "output/dependency-sources/macos-codecs/webp-1.6.0/COPYING",
+    "copy": "packaging/licenses/webp/COPYING",
+    "sha256": "5aec868f669e384a22372a4e8a1a6cd7d44c64cd451f960ca69cc170d1e13acf"
+  },
+  {
+    "component": "webp",
+    "copyright_sources": [
+      "output/dependency-sources/macos-codecs/webp-1.6.0/COPYING"
+    ]
+  },
+  {
+    "component": "wxwidgets",
+    "source": "packaging/licenses/wxwidgets/lgpl.txt",
+    "copy": "packaging/licenses/wxwidgets/lgpl.txt",
+    "sha256": "8956f2b1369f178fd7c02f4f1322cdd2896b9da03a515cc241803a435cf5f61f"
+  },
+  {
+    "component": "wxwidgets",
+    "source": "packaging/licenses/wxwidgets/licence.txt",
+    "copy": "packaging/licenses/wxwidgets/licence.txt",
+    "sha256": "a58471c525f87af72081de87d9ddce6e0cfbe93de359728034e9edc959342d1b"
+  },
+  {
+    "component": "wxwidgets",
+    "copyright_sources": [
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/msvc/wx/setup.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/activityindicator.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/apptrait.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/archive.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/beforestd.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/bmpbndl.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/catch_cppunit.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/cmdargs.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/collheaderctrl.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/combobox.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/compiler.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/confbase.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/containr.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/dateevt.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/debug.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/dlist.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/dynlib.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/encconv.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/features.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/flags.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/fs_arc.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/fs_data.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/gauge.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/imaggif.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/imagtga.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/imagxpm.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/ipc.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/longlong.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/lzmastream.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/platinfo.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/power.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/preferences.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/ptr_shrd.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/quantize.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/range.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/rearrangectrl.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/regex.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/richmsgdlg.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/sckaddr.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/scrolwin.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/secretstore.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/selstore.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/snglinst.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/sound.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/statbmp.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/stdstream.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/taskbarbutton.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/testing.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/time.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/toolbook.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/treebase.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/types.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/uiaction.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/uri.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/utils.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/valgen.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/webviewfshandler.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/wxcrt.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/wxcrtvararg.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/xlocale.h",
+      "output/dependency-sources/unpacked/wxWidgets-3.3.3/include/wx/xtihandler.h",
+      "packaging/licenses/wxwidgets/lgpl.txt",
+      "packaging/licenses/wxwidgets/licence.txt"
+    ]
+  },
+  {
+    "component": "zstd",
+    "source": "output/dependency-sources/macos-codecs/zstd-1.5.7/LICENSE",
+    "copy": "packaging/licenses/zstd/LICENSE",
+    "sha256": "7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8"
+  },
+  {
+    "component": "Ceres Solver 2.2.0 (Dewarper numerical patches)",
+    "source": "packaging/numerics/notices/ceres/LICENSE",
+    "copy": "packaging/numerics/notices/ceres/LICENSE",
+    "sha256": "765fd9eac4cb827fa5de4304d1f81f4f2c5c332a3f1d6f0f3f7a69a33156729b"
+  },
+  {
+    "component": "Eigen 5.0.1 (Dewarper numerical patches)",
+    "source": "packaging/numerics/notices/eigen/COPYRIGHT-NOTICES",
+    "copy": "packaging/numerics/notices/eigen/COPYRIGHT-NOTICES",
+    "sha256": "32da1f24d571cb2701cbe1567ae49f8f9654ad8afc004996401fc123806b29c2"
+  },
+  {
+    "component": "Eigen 5.0.1 (Dewarper numerical patches)",
+    "source": "packaging/numerics/notices/eigen/COPYING.APACHE",
+    "copy": "packaging/numerics/notices/eigen/COPYING.APACHE",
+    "sha256": "03379001a7b12a2ec997a25554247d985270b353c10d5bafee9ac8d6519820b7"
+  },
+  {
+    "component": "Eigen 5.0.1 (Dewarper numerical patches)",
+    "source": "packaging/numerics/notices/eigen/COPYING.BSD",
+    "copy": "packaging/numerics/notices/eigen/COPYING.BSD",
+    "sha256": "51928dce36213c5333ba3172e847d735d4c6e9b7ff2722a326c49067155b82eb"
+  },
+  {
+    "component": "Eigen 5.0.1 (Dewarper numerical patches)",
+    "source": "packaging/numerics/notices/eigen/COPYING.MINPACK",
+    "copy": "packaging/numerics/notices/eigen/COPYING.MINPACK",
+    "sha256": "c87b7f8ee88f6195e91743820c00354833583aef091b72e2d4a49c8e28e798a0"
+  },
+  {
+    "component": "Eigen 5.0.1 (Dewarper numerical patches)",
+    "source": "packaging/numerics/notices/eigen/COPYING.MPL2",
+    "copy": "packaging/numerics/notices/eigen/COPYING.MPL2",
+    "sha256": "66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172"
+  },
+  {
+    "component": "Eigen 5.0.1 (Dewarper numerical patches)",
+    "source": "packaging/numerics/notices/eigen/COPYING.README",
+    "copy": "packaging/numerics/notices/eigen/COPYING.README",
+    "sha256": "db640ff2bd90c6abd6a4d3fbb351e0ee4d555417cf840492054d1cbb2ea85644"
+  },
+  {
+    "component": "Eigen 5.0.1 (Dewarper numerical patches)",
+    "source": "packaging/numerics/notices/eigen/LICENSE",
+    "copy": "packaging/numerics/notices/eigen/LICENSE",
+    "sha256": "1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5"
+  }
+]

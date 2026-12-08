@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "models": [
+    {
+      "name": "docaligner-lcnet100",
+      "bytes": 4767987,
+      "sha256": "f4117b786e3a18470f3865c93f3c2bd69d9b998edd60f385574a5c665e79594e",
+      "license": "Apache-2.0",
+      "component": "docaligner-model",
+      "source": "https://github.com/DocsaidLab/DocAligner/releases/download/1.1.1/lcnet100_h_e_bifpn_256_fp32.onnx"
+    },
+    {
+      "name": "ppocrv5-mobile-det",
+      "bytes": 4826518,
+      "sha256": "a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d",
+      "license": "Apache-2.0",
+      "component": "ppocrv5-model",
+      "source": "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx/blob/e6f4fa85f00e168c862bc462aebca69eef9b3d3d/inference.onnx"
+    },
+    {
+      "name": "efficienttam-ti-encoder",
+      "bytes": 25126515,
+      "sha256": "cee07a2919f59274b6f5a69113e037498fa14404f746c526d3b8fd0d2a65a8a4",
+      "license": "Apache-2.0",
+      "component": "efficienttam-model",
+      "source": "packaging/models/efficienttam/export_efficienttam_ti.py"
+    },
+    {
+      "name": "efficienttam-ti-decoder",
+      "bytes": 16551343,
+      "sha256": "d6529a817e5db815ed07dac941d29e1e81c097de506e1e512fff67cada7e357d",
+      "license": "Apache-2.0",
+      "component": "efficienttam-model",
+      "source": "packaging/models/efficienttam/export_efficienttam_ti.py"
+    }
+  ],
+  "licenses": {
+    "files": [
+      {
+        "file": "LICENSE.docaligner",
+        "url": "https://raw.githubusercontent.com/DocsaidLab/DocAligner/1.1.1/LICENSE",
+        "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      },
+      {
+        "file": "LICENSE.paddleocr",
+        "url": "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/v3.0.0/LICENSE",
+        "sha256": "3840c5c0c61c294264d2dd77b8777be6ddd90121ef4e0e64abcd22edea581d6e"
+      },
+      {
+        "file": "LICENSE.efficienttam",
+        "url": "https://raw.githubusercontent.com/yformer/EfficientTAM/abcd061ebd3cc6e7527d152d75b890126aaa53f6/LICENSE",
+        "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      }
+    ]
+  }
+}

@@ -1,0 +1,6 @@
+if(NOT DEFINED FUNCTION)
+  set(FUNCTION gpuShaderSource)
+endif()
+file(READ "${INPUT}" shader HEX)
+string(REGEX REPLACE "(..)" "0x\\1," shader "${shader}")
+file(WRITE "${OUTPUT}" "namespace dewarper::detail {\nnamespace { const char data[] = {${shader}0x00}; }\nconst char *${FUNCTION}() { return data; }\n}\n")

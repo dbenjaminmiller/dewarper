@@ -1,0 +1,31 @@
+'autodewarp [options] INPUT [OUTPUT]'  # command syntax, as typed
+'autodewarp-batch [options] FILE...'  # command syntax, as typed
+'--output-dir DIRECTORY'  # an option's syntax, as typed
+'--music / --non-music'  # an option's syntax, as typed
+'--crinkled / --non-crinkled'  # an option's syntax, as typed
+'--gpu / --no-gpu'  # an option's syntax, as typed
+'Dewarper'  # the product's name: window captions, the welcome window, SetAppName, a registry value, a folder's name
+src/gui/editor_project.cpp: 'format or version'  # sought in an engine error's English (Message::english()), never shown
+src/gui/dewarper_app.cpp: 'Dewarper document'  # wxDocTemplate's document type name (an identifier wxDocManager matches) and description (shown only by wxDocManager's own dialogs, which Dewarper replaces)
+src/gui/dewarper_app.cpp: 'Dewarper view'  # wxDocTemplate's view type name, an identifier wxDocManager matches
+src/gui/dewarper_app.cpp: 'Previews'  # a folder's name
+src/gui/desktop_integration_linux.cpp: 'yelp help:dewarper'  # a command
+src/gui/default_settings.hpp: 'Music'  # a config key
+src/gui/default_settings.hpp: 'Crinkled'  # a config key
+src/gui/default_settings.hpp: 'Orientation'  # a config key
+src/gui/default_settings.hpp: 'Crop'  # a config key
+src/gui/default_settings.hpp: 'Diagnostic'  # a config key
+src/gui/default_settings.hpp: 'Height'  # a config key
+src/gui/default_settings.hpp: 'Scale'  # a config key
+src/gui/default_settings.hpp: 'Width'  # a config key
+src/gui/desktop_integration_linux.cpp: 'Notify'  # a D-Bus method's name
+src/gui/desktop_integration_linux.cpp: 'Update'  # a D-Bus signal's name
+src/gui/desktop_integration_windows.cpp: '<toast><visual><binding template="ToastGeneric">'  # a Windows toast's XML markup
+src/gui/macos_window.mm: 'Library/Mobile Documents'  # a folder's path
+src/gui/project_recovery.hpp: 'Recovery'  # a folder's name
+src/gui/source_access.hpp: 'Volumes'  # a folder's name (/Volumes)
+src/gui/system_icons.hpp: 'Segoe Fluent Icons'  # a font's name
+src/gui/system_icons.hpp: 'Segoe MDL2 Assets'  # a font's name
+'© 2026 Daniel Benjamin Miller'  # the copyright notice
+src/gui/editor_frame.cpp: 'Correcting and exporting images'  # the reason macOS records for the activity, for debugging
+src/gui/app_widgets.cpp: 'explorer.exe /select,"'  # a command line

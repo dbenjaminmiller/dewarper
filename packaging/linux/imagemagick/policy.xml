@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<policymap>
+  <policy domain="Undefined" rights="none"/>
+  <policy domain="resource" name="width" value="300MP"/>
+  <policy domain="resource" name="height" value="300MP"/>
+  <policy domain="resource" name="disk" value="16GiB"/>
+</policymap>

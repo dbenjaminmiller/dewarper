@@ -1,0 +1,19 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: dewarper-dawn-onnxruntime
+Source: https://github.com/dbenjaminmiller/dewarper
+Comment: The libraries' licenses are in
+ /usr/lib/dewarper-dawn-onnxruntime/share/dawn-onnxruntime/licenses.
+
+Files: *
+Copyright: Microsoft Corporation
+License: Expat
+
+Files: downloads/dawn/*
+Copyright: The Dawn & Tint Authors
+License: BSD-3-Clause
+
+License: Expat
+ See /usr/lib/dewarper-dawn-onnxruntime/share/dawn-onnxruntime/licenses/onnxruntime.
+
+License: BSD-3-Clause
+ See /usr/lib/dewarper-dawn-onnxruntime/share/dawn-onnxruntime/licenses/dawn.

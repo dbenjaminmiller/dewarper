@@ -1,0 +1,122 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 20,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "release",
+      "displayName": "Native release with GUI and CLI",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "DEWARPER_BUILD_GUI": true,
+        "BUILD_TESTING": true
+      }
+    },
+    {
+      "name": "macos-arm64",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/build-macos-arm64",
+      "cacheVariables": {
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "11.0"
+      }
+    },
+    {
+      "name": "macos-x64",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/build-macos-x64",
+      "cacheVariables": {
+        "CMAKE_OSX_ARCHITECTURES": "x86_64",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "11.0"
+      }
+    },
+    {
+      "name": "linux-x64",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/build-linux-x64",
+      "cacheVariables": {
+        "CMAKE_INSTALL_PREFIX": "/usr"
+      },
+      "displayName": "Native Linux x86_64 (host dependencies; use make for distribution packages)"
+    },
+    {
+      "name": "linux-arm64",
+      "displayName": "Native Linux ARM64 (host dependencies; use make for distribution packages)",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/build-linux-arm64",
+      "cacheVariables": {
+        "CMAKE_INSTALL_PREFIX": "/usr"
+      }
+    },
+    {
+      "name": "windows-x64-static",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/build-windows-x64",
+      "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+      "cacheVariables": {
+        "VCPKG_TARGET_TRIPLET": "x64-windows-static",
+        "DEWARPER_STATIC_RUNTIME": true,
+        "DEWARPER_GPU": false,
+        "DEWARPER_ML": false,
+        "VCPKG_MANIFEST_DIR": "${sourceDir}/packaging/windows"
+      }
+    },
+    {
+      "name": "windows-mingw-x64-static",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/build-mingw-x64",
+      "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+      "cacheVariables": {
+        "VCPKG_TARGET_TRIPLET": "x64-mingw-static",
+        "DEWARPER_STATIC_RUNTIME": true,
+        "DEWARPER_GPU": false,
+        "DEWARPER_ML": false,
+        "VCPKG_MANIFEST_DIR": "${sourceDir}/packaging/windows"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "release",
+      "configurePreset": "release"
+    },
+    {
+      "name": "macos-arm64",
+      "configurePreset": "macos-arm64"
+    },
+    {
+      "name": "macos-x64",
+      "configurePreset": "macos-x64"
+    },
+    {
+      "name": "linux-x64",
+      "configurePreset": "linux-x64"
+    },
+    {
+      "name": "linux-arm64",
+      "configurePreset": "linux-arm64"
+    },
+    {
+      "name": "windows-x64-static",
+      "configurePreset": "windows-x64-static"
+    },
+    {
+      "name": "windows-mingw-x64-static",
+      "configurePreset": "windows-mingw-x64-static"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "release",
+      "configurePreset": "release",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

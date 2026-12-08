@@ -1,0 +1,63 @@
+Dewarper: ONNX Runtime 1.31.0 for LLVM-MinGW with UASM, after onnxruntime-mingw.patch (patch -p1):
+leave MLAS's AMX QGEMM (QgemmU8S8KernelAmx.asm, qgemm_kernel_amx.cpp) out of MinGW builds.
+UASM v2.57r assembles 'kmovq k1,rbx' as C4 E1 F8 92 CB (pp=00: an invalid instruction; correct is
+C4 E1 FB 92 CB) and swaps the operands of 'vextracti64x4 ymm16..19,zmm0..3,1' (EVEX.R' set
+instead of EVEX.X). Windows' MlasInitAMX() returns true, so AMX Xeons would run that code.
+They keep the AVX-512 VNNI / AVX2 QGEMM instead.
+
+--- a/cmake/onnxruntime_mlas.cmake
++++ b/cmake/onnxruntime_mlas.cmake
+@@ -284,6 +284,18 @@
+       set_source_files_properties(${MLAS_SRC_DIR}/layernorm_kernel_avx2.cpp PROPERTIES COMPILE_FLAGS "-mavx2 -mfma -mf16c")
+     endif()
+ 
++    # MinGW: UASM 2.57 mis-encodes QgemmU8S8KernelAmx.asm (kmovq k1,rbx is emitted
++    # without its F2 prefix, an invalid instruction; vextracti64x4 ymm16-19,zmm0-3
++    # has its operands swapped), so the AMX QGEMM is left out; platform.cpp then
++    # keeps the AVX-512 VNNI / AVX2 QGEMM on AMX processors.
++    set(mlas_platform_srcs_amx)
++    if(NOT MINGW)
++      set(mlas_platform_srcs_amx
++        ${MLAS_SRC_DIR}/qgemm_kernel_amx.cpp
++        ${MLAS_SRC_DIR}/amd64/QgemmU8S8KernelAmx.asm
++      )
++    endif()
++
+     set(mlas_platform_srcs_avx512
+       ${MLAS_SRC_DIR}/intrinsics/avx512/gelu_avx512f.cpp
+       ${MLAS_SRC_DIR}/intrinsics/avx512/silu_avx512f.cpp
+@@ -311,7 +323,7 @@
+       ${MLAS_SRC_DIR}/qkv_quant_kernel.h
+       ${MLAS_SRC_DIR}/qkv_quant_common.h
+       ${MLAS_SRC_DIR}/qkv_quant_kernel_avx2.cpp
+-      ${MLAS_SRC_DIR}/qgemm_kernel_amx.cpp
++      ${mlas_platform_srcs_amx}
+       ${MLAS_SRC_DIR}/qgemm_kernel_avx2.cpp
+       ${MLAS_SRC_DIR}/qgemm_kernel_sse.cpp
+       ${MLAS_SRC_DIR}/qgemm_kernel_sse41.cpp
+@@ -329,7 +341,6 @@
+       ${MLAS_SRC_DIR}/sqnbitgemm_kernel_avx512vnni.cpp
+       ${MLAS_SRC_DIR}/sqnbitgemm_kernel_avx512vnni_2bit.cpp
+       ${MLAS_SRC_DIR}/qkv_quant_kernel_avx512vnni.cpp
+-      ${MLAS_SRC_DIR}/amd64/QgemmU8S8KernelAmx.asm
+       ${MLAS_SRC_DIR}/amd64/QgemmU8S8KernelAvx2.asm
+       ${MLAS_SRC_DIR}/amd64/QgemmU8U8KernelAvx2.asm
+       ${MLAS_SRC_DIR}/amd64/QgemmU8X8KernelAvx2.asm
+--- a/onnxruntime/core/mlas/lib/platform.cpp
++++ b/onnxruntime/core/mlas/lib/platform.cpp
+@@ -703,6 +703,7 @@
+                 // Check if the processor supports AMX-TILE and AMX-INT8
+                 // features.
+                 //
++#ifndef __MINGW32__  // QgemmU8S8KernelAmx.asm is not built for MinGW (UASM mis-encodes it)
+                 if ((Cpuid7[3] & 0b1 << 24) != 0 &&
+                     (Cpuid7[3] & 0b1 << 25) != 0 &&
+                     (xcr0 & XFEATURE_MASK_XTILE) == XFEATURE_MASK_XTILE) {
+@@ -710,6 +711,7 @@
+                         this->GemmU8S8Dispatch = &MlasGemmU8S8DispatchAmx;
+                     }
+                 }
++#endif
+ #endif // __APPLE__
+ 
+ #endif // ORT_MINIMAL_BUILD
