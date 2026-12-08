@@ -863,6 +863,13 @@ void EditorFrame::cancelWork() {
     refreshEditor();
 }
 
+#ifdef __WXOSX__
+void EditorFrame::SetRepresentedFilename(const wxString &filename) {
+    wxDocChildFrame::SetRepresentedFilename(filename);
+    dewarper::gui::useProjectIcon(this);
+}
+#endif
+
 void EditorFrame::revealExports() {
     if (!revealFiles(last_exports_))
         SetStatusText(_("The exported files are no longer in their folders."));

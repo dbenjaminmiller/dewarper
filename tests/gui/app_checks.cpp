@@ -467,6 +467,128 @@ class CorrectnessSelfTest final : public wxEvtHandler {
                 return control;
         return std::nullopt;
     }
+    std::vector<engine::ControlPoint> bendsOf(int side) const {
+        static constexpr int ends[4][2] = {{0, 1}, {1, 2}, {3, 2}, {0, 3}};
+        const auto corner = [this, side](int end) {
+            return controlWhere([which = ends[side][end]](const auto &control) {
+                       return control.music_corner == which;
+                   })
+                ->position;
+        };
+        const auto first = corner(0), second = corner(1);
+        const double at_corner = .005 * cv::norm(second - first);
+        std::vector<engine::ControlPoint> line;
+        for (const auto &control : frame_->controls())
+            if (control.rectangle_side == side && cv::norm(control.position - first) > at_corner &&
+                cv::norm(control.position - second) > at_corner)
+                line.push_back(control);
+        std::sort(line.begin(), line.end(), [&](const auto &a, const auto &b) {
+            return (a.position - b.position).dot(second - first) < 0.;
+        });
+        return line;
+    }
+    void checkNothingLeft(const std::string &what, wxPoint press) {
+        auto *canvas = frame_->canvas_;
+        const auto place = canvas->selfTestPageAt(press);
+        canvasMouse(canvas, wxEVT_LEFT_DOWN, press);
+        canvasMouse(canvas, wxEVT_MOTION, press + wxSize(50, 70));
+        const auto look = canvas->selfTestHandleLook(place);
+        canvasKey(canvas, WXK_ESCAPE);
+        check(what + " dragged leaves nothing where it was", look.first == look.second);
+    }
+    void checkBends(const std::string &name) {
+        std::size_t points = 0;
+        for (int side = 0; side < 4; ++side)
+            points += bendsOf(side).size();
+        bool kept = points == side_drops_.size();
+        for (const auto &drop : side_drops_) {
+            const auto line = bendsOf(drop.side);
+            kept = kept && std::any_of(line.begin(), line.end(), [&](const auto &control) {
+                       const auto at = handleInView(control.id) - drop.at;
+                       return std::abs(at.x) <= 3 && std::abs(at.y) <= 3;
+                   });
+        }
+        std::printf("SELF-TEST NOTE: %s: %zu points for %zu drops\n", name.c_str(), points,
+                    side_drops_.size());
+        check(name, kept);
+    }
+    void bendSide(int side, bool second) {
+        static constexpr int ends[4][2] = {{0, 1}, {1, 2}, {3, 2}, {0, 3}};
+        static const wxSize inwards[4] = {{0, 24}, {-24, 0}, {0, -24}, {24, 0}};
+        auto *canvas = frame_->canvas_;
+        const auto corner = [&](int end) {
+            return controlWhere([which = ends[side][end]](const auto &control) {
+                       return control.music_corner == which;
+                   })
+                ->position;
+        };
+        const auto start = second ? bendsOf(side).back().position : corner(0);
+        const auto press =
+            canvas->selfTestOnCanvas(start + (corner(1) - start) * (second ? .55 : .3));
+        canvasMouse(canvas, wxEVT_LEFT_DOWN, press);
+        check("rectangle sides: a press on side " + std::to_string(side) + " grabs it",
+              canvas->selfTestDrag() == "side");
+        canvasKey(canvas, WXK_ESCAPE);
+        holdDrop(press, inwards[side]);
+        side_drops_.push_back({side, held_drop_});
+        check("rectangle sides: side " + std::to_string(side) + " takes the drop", changing());
+    }
+    void buildRectangleSideSteps() {
+        steps_.push_back({"rectangle sides: the page", [] {}, [this] { return idle(); },
+                          [this] {
+                              side_drops_.clear();
+                              beginProject({markedPage("rectangle-sides.png")});
+                              choose(0);
+                              frame_->showControlPoints();
+                          }});
+        steps_.push_back({"rectangle sides: fitted", [] {},
+                          [this] {
+                              return frame_->canvas_->showsControlPointPreview() && idle() &&
+                                     !changing();
+                          },
+                          [this] {
+                              frame_->canvas_->fitToWindow();
+                              bendSide(0, false);
+                          }});
+        for (int drop = 1; drop < 8; ++drop)
+            steps_.push_back({"rectangle sides: drop " + std::to_string(drop + 1), [] {},
+                              [this] { return heldReady(); },
+                              [this, drop] {
+                                  checkBends("rectangle sides: " + std::to_string(drop) +
+                                             " drops stay where they were made");
+                                  bendSide(drop % 4, drop >= 4);
+                              }});
+        steps_.push_back({"rectangle sides: every side bent twice", [] {},
+                          [this] { return heldReady(); },
+                          [this] {
+                              checkBends("rectangle sides: two drops on each side stay");
+                              frame_->applyChanges();
+                          }});
+        steps_.push_back(
+            {"rectangle sides: applied", [] {},
+             [this] {
+                 return frame_->canvas_->showsControlPointPreview() && idle() && !changing() &&
+                        frame_->canvas_->shownDocument() ==
+                            frame_->document_->state.current().document;
+             },
+             [this] {
+                 bool straight = true;
+                 for (int side = 0; side < 4; ++side) {
+                     const auto line = bendsOf(side);
+                     const auto corner = controlWhere([side](const auto &control) {
+                                             return control.music_corner == side;
+                                         })->position;
+                     straight = straight && line.size() == 2;
+                     for (const auto &control : line) {
+                         const auto off = frame_->canvas_->selfTestInView(control.position) -
+                                          frame_->canvas_->selfTestInView(corner);
+                         straight = straight && std::abs(side % 2 ? off.x : off.y) <= 1;
+                     }
+                 }
+                 check("rectangle sides: applied, every side is straight with its two points",
+                       straight);
+             }});
+    }
     std::optional<engine::ControlPoint> sidePointAdded() const {
         const auto left =
             controlWhere([](const auto &control) { return control.music_corner == 0; });
@@ -2947,6 +3069,7 @@ class CorrectnessSelfTest final : public wxEvtHandler {
                        sidePointAdded() && staff && staffPoint(*staff) && !staff->edited &&
                            frame_->history_.undoAction() == _("Bend Side"));
              }});
+        buildRectangleSideSteps();
         steps_.push_back({"held changes: the pages", [] {}, [this] { return idle(); },
                           [this] {
                               check("held changes: Apply control point changes immediately is off "
@@ -3028,6 +3151,29 @@ class CorrectnessSelfTest final : public wxEvtHandler {
                  check("held changes: the side has a point added", bool(added));
                  checkNear("held changes: the side's point stays where it was dropped",
                            handleInView(added->id), held_drop_);
+                 auto *canvas = frame_->canvas_;
+                 const auto first =
+                     controlWhere([](const auto &control) { return control.music_corner == 0; });
+                 const auto second =
+                     controlWhere([](const auto &control) { return control.music_corner == 1; });
+                 check("held changes: the side's point is purple",
+                       canvas->selfTestHandleLook(added->position).second ==
+                           wxColour(175, 82, 222));
+                 const auto straight =
+                     canvas->selfTestHandleLook((first->position + second->position) * .5);
+                 check("held changes: the rectangle has no straight line beside its bent side",
+                       straight.first == straight.second);
+                 const auto bent = canvas->selfTestOnCanvas(
+                     first->position + (added->position - first->position) * .5);
+                 checkNothingLeft("held changes: a bent side", bent);
+                 checkNothingLeft("held changes: a bent side's corner",
+                                  handleOnCanvas(canvas, first->id));
+                 canvasMouse(canvas, wxEVT_LEFT_DOWN, bent);
+                 const auto grabbed = canvas->selfTestDrag();
+                 canvasKey(canvas, WXK_ESCAPE);
+                 std::printf("SELF-TEST NOTE: the bent side's line grabs %s\n", grabbed.c_str());
+                 check("held changes: the bent side's line is the rectangle's, not a guide's",
+                       grabbed.rfind("side", 0) == 0);
                  unlockStaffPoints();
                  const auto point = controlWhere([](const auto &control) {
                      return control.edited && control.guide_id < 0 && control.music_corner < 0;
@@ -3457,6 +3603,10 @@ class CorrectnessSelfTest final : public wxEvtHandler {
                          side_drop_along_);
                      check("a rectangle side's point goes on it straight across from the drop",
                            std::abs(at - side_drop_along_) < 1e-3);
+                     checkNothingLeft(
+                         "changes applied immediately: a bent side",
+                         frame_->canvas_->selfTestOnCanvas(
+                             left->position + (added->position - left->position) * .5));
                  } else
                      check("a rectangle side's point goes on it straight across from the drop",
                            false);
@@ -3706,10 +3856,52 @@ class CorrectnessSelfTest final : public wxEvtHandler {
             {"kept views: the corner reset", [] {}, [this] { return redrawnAfterDrop(); },
              [this] {
                  checkDropped("a corner reset from its context menu stays where it is");
-                 stopWatchingPlacements();
-                 frame_->canvas_->fitToWindow();
-                 apply_dewarping_preference = false;
+                 auto *canvas = frame_->canvas_;
+                 canvas->setZoom(8.);
+                 const auto corner = [this](int which) {
+                     return controlWhere([which](const auto &control) {
+                                return control.music_corner == which;
+                            })
+                         ->position;
+                 };
+                 const auto origin = corner(0);
+                 guide_place_ = origin + (corner(1) - origin) * .75 + (corner(3) - origin) * .35;
+                 showAtTwoFifths(guide_place_);
+                 const auto at = canvas->selfTestOnCanvas(guide_place_);
+                 const auto guide = canvas->guideThrough(guide_place_, false);
+                 const wxRect view(wxPoint(), canvas->selfTestViewportSize());
+                 const auto from = canvas->selfTestInView(guide.from),
+                            to = canvas->selfTestInView(guide.to);
+                 check("a guide added to a magnified page takes half the view's height",
+                       view.Contains(from) && view.Contains(to) && from.x == to.x &&
+                           std::abs(std::abs(to.y - from.y) - view.height / 2) <= 2);
+                 const auto edge = canvas->guideThrough(
+                     canvas->selfTestPageAt(at - wxSize(0, view.height * 2 / 5 - 2)), false);
+                 check("a guide added at the view's edge ends inside the view",
+                       view.Contains(canvas->selfTestInView(edge.from)) &&
+                           view.Contains(canvas->selfTestInView(edge.to)));
+                 kept_ids_.clear();
+                 for (const auto &control : frame_->controls())
+                     kept_ids_.insert(control.id);
+                 dropping([this] { return frame_->canvas_->selfTestInView(guide_place_); });
+                 dropped_at_ = canvas->selfTestInView(guide_place_);
+                 const auto menu = canvas->selfTestContextMenu(canvas->ClientToScreen(at));
+                 wxCommandEvent event(wxEVT_MENU, kAddVerticalGuide);
+                 event.SetEventObject(menu.get());
+                 menu->ProcessEvent(event);
+                 check("Add Vertical Guide adds it", changing());
              }});
+        steps_.push_back({"kept views: a guide added", [] {}, [this] { return redrawnAfterDrop(); },
+                          [this] {
+                              checkDropped("a guide added leaves the view where it was");
+                              const auto chosen = frame_->canvas_->chosenPoint();
+                              check("a guide added has a point chosen",
+                                    chosen && chosen->guide_id >= 0 &&
+                                        !kept_ids_.count(chosen->id));
+                              stopWatchingPlacements();
+                              frame_->canvas_->fitToWindow();
+                              apply_dewarping_preference = false;
+                          }});
         steps_.push_back({"async edits: the pages", [] {}, [this] { return idle(); },
                           [this] {
                               apply_dewarping_preference = true;
@@ -6956,7 +7148,12 @@ class CorrectnessSelfTest final : public wxEvtHandler {
     std::optional<std::pair<std::uint64_t, wxPoint>> distant_;
     std::uint64_t kept_corner_ = 0, kept_other_corner_ = 0, kept_point_ = 0, kept_guide_point_ = 0;
     wxPoint kept_point_before_, kept_point_after_, kept_other_before_, kept_other_after_;
-    cv::Point2d kept_deleted_;
+    cv::Point2d kept_deleted_, guide_place_;
+    struct SideDrop {
+        int side;
+        wxPoint at;
+    };
+    std::vector<SideDrop> side_drops_;
     std::set<std::uint64_t> kept_ids_;
     std::shared_ptr<engine::Document> dropped_on_;
     std::optional<std::chrono::steady_clock::time_point> redrawn_since_;

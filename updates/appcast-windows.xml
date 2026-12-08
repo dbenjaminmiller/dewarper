@@ -3,6 +3,18 @@
   <channel>
     <title>Dewarper</title>
     <item>
+      <title>Dewarper 1.0.1</title>
+      <pubDate>Tue, 08 Dec 2026 22:43:57 GMT</pubDate>
+      <sparkle:version>1.0.1</sparkle:version>
+      <sparkle:shortVersionString>1.0.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>10.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/dbenjaminmiller/dewarper/releases/tag/v1.0.1</sparkle:fullReleaseNotesLink>
+      <description>Corrected guide and perspective rectangle editing behavior.
+</description>
+      <enclosure type="application/octet-stream" url="https://github.com/dbenjaminmiller/dewarper/releases/download/v1.0.1/dewarper-1.0.1-windows-amd64-setup.exe" sparkle:os="windows-x64" sparkle:installerArguments="/UPDATE" sparkle:edSignature="OH/GykL3LOjUG2G/YCs4ZEusvUsiaRh7+8DjLYQwlWJ6DoikEV7T1A2sDpmELNhUY1YUgitJzgdUjy0S+7HGCg==" length="87601585" />
+      <enclosure type="application/octet-stream" url="https://github.com/dbenjaminmiller/dewarper/releases/download/v1.0.1/dewarper-1.0.1-windows-arm64-setup.exe" sparkle:os="windows-arm64" sparkle:installerArguments="/UPDATE" sparkle:edSignature="skiJZPUhMJ4rVvnpvi5HEXpWf961cXEKPa53iCZKgxlGs19VkNdAGC3WT2JqMirHieJSKx0WGQ+fUY1QVBojBA==" length="81138709" />
+    </item>
+    <item>
       <title>Dewarper 1.0.0</title>
       <pubDate>Tue, 08 Dec 2026 07:22:30 GMT</pubDate>
       <sparkle:version>1.0.0</sparkle:version>

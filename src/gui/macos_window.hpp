@@ -61,6 +61,7 @@ wxWindow *createInspectorTabs(wxWindow *parent, const std::vector<wxString> &lab
                               std::function<void(int)> selected);
 void selectTab(wxWindow *tabs, int index);
 bool setFrameResizeCursor(int position, int directions);
+void useProjectIcon(wxTopLevelWindow *window);
 void revealInFinder(const wxArrayString &paths);
 std::optional<bool> fileExtensionHidden(const std::filesystem::path &file);
 bool setFileExtensionHidden(const std::filesystem::path &file, bool hidden);

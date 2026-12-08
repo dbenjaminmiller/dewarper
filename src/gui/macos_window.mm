@@ -6,6 +6,7 @@
 #include "notification_queue.hpp"
 #include "source_access.hpp"
 #import <AppKit/AppKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <UserNotifications/UserNotifications.h>
 #import <objc/runtime.h>
 #include <wx/evtloop.h>
@@ -612,6 +613,14 @@ bool setFrameResizeCursor(int position, int directions) {
         cursor = NSCursor.resizeUpDownCursor;
     [cursor set];
     return cursor != nil;
+}
+
+void useProjectIcon(wxTopLevelWindow *window) {
+    UTType *type = [UTType typeWithIdentifier:@"org.dbmiller.dewarper.project-binary"];
+    NSButton *icon = [static_cast<NSWindow *>(window->GetWXWindow())
+        standardWindowButton:NSWindowDocumentIconButton];
+    if (type && icon)
+        icon.image = [NSWorkspace.sharedWorkspace iconForContentType:type];
 }
 
 void revealInFinder(const wxArrayString &paths) {

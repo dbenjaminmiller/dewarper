@@ -1089,29 +1089,69 @@ SegmentDistance segmentDistance(cv::Point2d point, wxPoint a, wxPoint b) {
 }
 } // namespace
 
+std::vector<engine::ControlPoint> ImageCanvas::sideLine(int side) const {
+    const auto corners = sideCorners(side);
+    if (!corners)
+        return {};
+    const auto first = corners->first.position, along = corners->second.position - first;
+    const auto at = [&](const engine::ControlPoint &control) {
+        return (control.position - first).dot(along) / along.dot(along);
+    };
+    std::vector<engine::ControlPoint> line;
+    for (const auto &control : owner_->controls())
+        if (control.rectangle_side == side && control.music_corner < 0 && at(control) > .005 &&
+            at(control) < .995)
+            line.push_back(control);
+    if (side_drag_ && side_drag_->side == side) {
+        engine::ControlPoint dragged{};
+        dragged.position = side_drag_->to;
+        line.push_back(dragged);
+    }
+    std::sort(line.begin(), line.end(),
+              [&at](const auto &a, const auto &b) { return at(a) < at(b); });
+    line.insert(line.begin(), corners->first);
+    line.push_back(corners->second);
+    return line;
+}
+
 std::optional<ImageCanvas::SideDrag> ImageCanvas::sideAt(wxPoint point) const {
     const wxPoint document_point = documentPoint(point);
     const cv::Point2d pointer(document_point.x, document_point.y);
-    const double reach = dipPixels(this, 6), corner_reach = dipPixels(this, 13);
+    const double corner_reach = dipPixels(this, 13);
     std::optional<SideDrag> result;
-    double best = reach;
+    double best = dipPixels(this, 6);
     for (int side = 0; side < 4; ++side) {
-        const auto corners = sideCorners(side);
-        if (!corners)
+        const auto line = sideLine(side);
+        if (line.empty())
             return std::nullopt;
-        const auto &first = corners->first.position, &second = corners->second.position;
-        const wxPoint a = pointOnCanvas(first), b = pointOnCanvas(second);
-        const auto [distance, t] = segmentDistance(pointer, a, b);
-        const cv::Point2d start(a.x, a.y), along(b.x - a.x, b.y - a.y);
-        const auto nearest = start + along * t;
-        if (distance < best && cv::norm(nearest - start) > corner_reach &&
-            cv::norm(nearest - (start + along)) > corner_reach) {
-            best = distance;
-            const auto on_side = first + (second - first) * t;
-            result = SideDrag{side, on_side, on_side};
+        const auto from_corner = [this](cv::Point2d place, const engine::ControlPoint &corner) {
+            const auto at = pointOnCanvas(corner.position);
+            return std::hypot(place.x - at.x, place.y - at.y);
+        };
+        for (std::size_t i = 1; i < line.size(); ++i) {
+            const auto &first = line[i - 1].position, &second = line[i].position;
+            const wxPoint a = pointOnCanvas(first), b = pointOnCanvas(second);
+            const auto [distance, t] = segmentDistance(pointer, a, b);
+            const cv::Point2d nearest(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+            if (distance < best && from_corner(nearest, line.front()) > corner_reach &&
+                from_corner(nearest, line.back()) > corner_reach) {
+                best = distance;
+                const auto on_side = first + (second - first) * t;
+                result = SideDrag{side, on_side, on_side};
+            }
         }
     }
     return result;
+}
+
+std::optional<int> ImageCanvas::movableGuideAt(wxPoint point) const {
+    const auto guide = guideLineAt(point);
+    const auto &controls = owner_->controls();
+    const bool of_rectangle =
+        guide && std::any_of(controls.begin(), controls.end(), [&guide](const auto &control) {
+            return control.guide_id == *guide && control.rectangle_side >= 0;
+        });
+    return of_rectangle ? std::nullopt : guide;
 }
 
 std::optional<int> ImageCanvas::guideLineAt(wxPoint point, bool observed) const {
@@ -1712,6 +1752,8 @@ void ImageCanvas::drawContent(wxDC &dc) {
         return pointOnCanvas(is_dragged(control) ? dragged_->position : control.position);
     };
     for (const auto &[id, points] : guides_) {
+        if (const int side = points.front()->rectangle_side; side >= 0 && sideCorners(side))
+            continue;
         const bool across = (points.front()->guide_axis == 1) != (canvas_.quarter_turns % 2 != 0);
         std::vector<wxPoint> line;
         for (const auto *point : points)
@@ -1731,54 +1773,38 @@ void ImageCanvas::drawContent(wxDC &dc) {
     for (const auto &control : controls)
         if (control.music_corner >= 0 && control.music_corner < 4)
             music_corners[control.music_corner] = drawn_at(control);
-    std::vector<wxPoint> bent;
-    if (side_drag_)
-        if (const auto corners = sideCorners(side_drag_->side)) {
-            const auto first = corners->first.position, along = corners->second.position - first;
-            const auto at = [&](cv::Point2d point) {
-                return (point - first).dot(along) / along.dot(along);
-            };
-            std::vector<std::pair<double, cv::Point2d>> points = {
-                {0., first},
-                {1., corners->second.position},
-                {std::clamp(at(side_drag_->to), .02, .98), side_drag_->to}};
-            for (const auto &control : controls)
-                if (control.rectangle_side == side_drag_->side && control.music_corner < 0 &&
-                    at(control.position) > 0. && at(control.position) < 1.)
-                    points.emplace_back(at(control.position), control.position);
-            std::sort(points.begin(), points.end(),
-                      [](const auto &a, const auto &b) { return a.first < b.first; });
-            for (const auto &[t, point] : points)
-                bent.push_back(pointOnCanvas(point));
+    std::array<std::vector<wxPoint>, 4> sides;
+    std::set<std::uint64_t> on_sides;
+    for (int side = 0; side < 4; ++side)
+        for (const auto &control : sideLine(side)) {
+            sides[side].push_back(drawn_at(control));
+            on_sides.insert(control.id);
         }
     for (const auto &pen :
          {wxPen(overlayEdge(), dipPixels(this, 4)),
           wxPen(wxColour(255, 183, 77), dipPixels(this, 2), wxPENSTYLE_SHORT_DASH)}) {
         dc.SetPen(pen);
-        for (int corner = 0; corner < 4; ++corner) {
-            if (!bent.empty() && side_drag_->side == corner)
-                continue;
-            const auto &start = music_corners[corner];
-            const auto &end = music_corners[(corner + 1) % 4];
-            if (start && end)
-                dc.DrawLine(*start, *end);
-        }
-        for (std::size_t i = 1; i < bent.size(); ++i)
-            dc.DrawLine(bent[i - 1], bent[i]);
+        for (const auto &line : sides)
+            for (std::size_t i = 1; i < line.size(); ++i)
+                dc.DrawLine(line[i - 1], line[i]);
     }
+    const wxColour side_point(175, 82, 222);
     if (side_drag_) {
         dc.SetPen(wxPen(*wxWHITE, dipPixels(this, 2)));
-        dc.SetBrush(wxBrush(wxColour(255, 169, 67)));
+        dc.SetBrush(wxBrush(side_point));
         dc.DrawCircle(pointOnCanvas(side_drag_->to), dipPixels(this, 6));
     }
     for (const auto &control : controls) {
-        if (control.music_corner >= 0)
+        const int side = control.rectangle_side;
+        const bool side_end = side >= 0 && !sides[side].empty() && !on_sides.count(control.id);
+        if (control.music_corner >= 0 || side_end)
             continue;
         const bool active = is_dragged(control);
         const wxPoint location = drawn_at(control);
         dc.SetPen(active || control.edited ? wxPen(wxColour(255, 255, 255), dipPixels(this, 2))
                                            : *wxTRANSPARENT_PEN);
-        dc.SetBrush(wxBrush(active            ? wxColour(255, 169, 67)
+        dc.SetBrush(wxBrush(side >= 0         ? side_point
+                            : active          ? wxColour(255, 169, 67)
                             : locked(control) ? dewarper::gui::secondaryTextColour()
                                               : wxColour(0, 124, 166)));
         const int radius = active || control.edited           ? 6
@@ -1867,7 +1893,7 @@ void ImageCanvas::leftDown(wxMouseEvent &event) {
             if (fold && fold->point)
                 fold_drag_ = FoldDrag{fold->fold, fold->pivot, fold->at, fold->at, fold->point};
             if (!side_drag_ && !fold_drag_)
-                if (const auto guide = guideLineAt(event.GetPosition())) {
+                if (const auto guide = movableGuideAt(event.GetPosition())) {
                     const auto at = pageAt(event.GetPosition());
                     guide_drag_ = GuideDrag{*guide, at, at};
                 }
@@ -1945,7 +1971,7 @@ void ImageCanvas::mouseMove(wxMouseEvent &event) {
         const auto side = on_point || on_fold_point ? std::nullopt : sideAt(event.GetPosition());
         const bool across = (side && side->side % 2 == 0) != (canvas_.quarter_turns % 2 != 0);
         const bool on_guide =
-            !on_point && !on_fold_point && !side && guideLineAt(event.GetPosition());
+            !on_point && !on_fold_point && !side && movableGuideAt(event.GetPosition());
         const auto fold =
             on_point || side || on_guide ? std::nullopt : foldCursor(event.GetPosition());
         SetCursor(side       ? wxCursor(across ? wxCURSOR_SIZENS : wxCURSOR_SIZEWE)
@@ -2395,13 +2421,28 @@ std::optional<cv::Point2d> ImageCanvas::commandPosition() const {
 }
 
 ImageCanvas::NewGuide ImageCanvas::guideThrough(cv::Point2d position, bool horizontal) const {
-    const auto unturned = canvas_.unrotated_size.empty() ? canvas_.size : canvas_.unrotated_size;
-    const cv::Point2d half_width(unturned.width / canvas_.ppu / 8., 0),
-        half_height(0, unturned.height / canvas_.yppu / 8.);
     const bool turned = canvas_.quarter_turns % 2 != 0;
-    const int horizontal_axis = turned ? 0 : 1;
-    const cv::Point2d half = horizontal == turned ? half_height : half_width;
-    return {position - half, position + half, horizontal ? horizontal_axis : 1 - horizontal_axis};
+    const int axis = horizontal == turned ? 0 : 1;
+    const auto along = [axis](auto &point) -> auto & { return axis == 0 ? point.y : point.x; };
+    const wxRect image(windowPoint(imageOrigin()), extent());
+    wxRect shown = image.Intersect(visibleRect());
+    if (shown.IsEmpty())
+        shown = image;
+    const auto range = [&] {
+        const auto first = pageAt(shown.GetPosition()),
+                   last = pageAt(shown.GetPosition() + shown.GetSize());
+        return std::minmax({along(first), along(last)});
+    };
+    const auto [start, end] = range();
+    const double half = (end - start) / 4.;
+    const int margin = dipPixels(this, 20);
+    shown.Deflate(std::min(margin, shown.width / 4), std::min(margin, shown.height / 4));
+    const auto [low, high] = range();
+    along(position) = std::max(low + half, std::min(along(position), high - half));
+    cv::Point2d from = position, to = position;
+    along(from) -= half;
+    along(to) += half;
+    return {from, to, axis};
 }
 
 void ImageCanvas::editingKey(wxKeyEvent &event) {
@@ -2518,7 +2559,10 @@ std::vector<engine::ControlPoint> ImageCanvas::tabOrder() const {
 void ImageCanvas::selectFirstOf(const std::vector<std::uint64_t> &ids) {
     for (const auto &control : tabOrder())
         if (std::find(ids.begin(), ids.end(), control.id) != ids.end()) {
-            selectPoint(control.id);
+            choosePoint(control.id);
+            if (control.music_corner >= 0)
+                revealPagePoint(control.position);
+            Refresh();
             return;
         }
 }

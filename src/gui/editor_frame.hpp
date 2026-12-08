@@ -216,6 +216,9 @@ using dewarper::gui::ImageCanvas;
 
 class EditorFrame final : public wxDocChildFrame, public dewarper::gui::CanvasCommands {
   public:
+#ifdef __WXOSX__
+    void SetRepresentedFilename(const wxString &filename) override;
+#endif
     EditorFrame(DewarperDocument *document, wxView *view, wxFrame *parent);
     ~EditorFrame() override;
     void SetTitle(const wxString &title) override;

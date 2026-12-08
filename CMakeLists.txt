@@ -430,7 +430,8 @@ int main() { return 0; }
     target_sources(Dewarper PRIVATE src/gui/macos_window.mm src/gui/number_field_macos.mm
       src/gui/accessible_items_macos.mm)
     set_target_properties(Dewarper PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
-    target_link_libraries(Dewarper PRIVATE "-framework UserNotifications")
+    target_link_libraries(Dewarper PRIVATE "-framework UserNotifications"
+      "-framework UniformTypeIdentifiers")
     set(DEWARPER_ICON_FILES "${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/Assets.car"
                             "${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/Dewarper.icns")
     target_sources(Dewarper PRIVATE ${DEWARPER_ICON_FILES})

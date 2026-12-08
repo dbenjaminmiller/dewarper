@@ -3,8 +3,8 @@
 %global debug_package %{nil}
 
 Name:           dewarper
-Version:        1.0.0
-Release:        2%{?dist}
+Version:        1.0.1
+Release:        1%{?dist}
 Summary:        Automatic page dewarping software
 License:        MIT-0 AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND MIT AND MPL-2.0 AND Zlib
 URL:            https://github.com/dbenjaminmiller/dewarper
@@ -89,6 +89,9 @@ DESTDIR=%{buildroot} cmake --install build
 %{_datadir}/dewarper/models
 
 %changelog
+* Tue Dec 08 2026 Daniel Benjamin Miller <dbmiller@dbmiller.org> - 1.0.1-1
+- Corrected guide and perspective rectangle editing behavior.
+
 * Tue Dec 08 2026 Daniel Benjamin Miller <dbmiller@dbmiller.org> - 1.0.0-2
 - Build with gflags-devel on Fedora and libcurl-devel on openSUSE.
 

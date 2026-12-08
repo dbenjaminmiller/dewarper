@@ -193,6 +193,8 @@ class ImageCanvas final : public ImageCanvasBase {
         cv::Point2d from, to;
     };
     std::optional<SideDrag> sideAt(wxPoint point) const;
+    std::vector<engine::ControlPoint> sideLine(int side) const;
+    std::optional<int> movableGuideAt(wxPoint point) const;
     std::optional<std::pair<engine::ControlPoint, engine::ControlPoint>>
     sideCorners(int side) const;
     std::optional<int> guideLineAt(wxPoint point, bool observed = false) const;

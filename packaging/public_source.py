@@ -9,7 +9,7 @@ import stat
 import tarfile
 
 TOP_LEVEL_FILES = {
-    ".clang-format", ".gitattributes", ".gitignore", "CMakeLists.txt",
+    ".clang-format", ".gitattributes", ".gitignore", "CHANGELOG", "CMakeLists.txt",
     "CMakePresets.json", "Makefile", "README.md", "VERSION",
 }
 LEGAL_FILES = ("LICENSE*", "LICENCE*", "COPYING*", "COPYRIGHT*", "NOTICE*")
