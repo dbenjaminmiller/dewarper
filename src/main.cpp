@@ -27,7 +27,7 @@ std::string usage() {
     auto options = cli::processing_options_help;
     options.push_back({"--separate-layers",
                        N_("Experimental: write the photograph's layers instead of dewarping:\n"
-                          "print, handwriting, the page, foreign objects, background\n"
+                          "print, handwriting, stamps, the page, foreign objects, background\n"
                           "(default OUTPUT: NAME.layers.tif; with --diagnostics, each layer).")});
     options.push_back({"--handwriting-caution X",
                        N_("With --separate-layers: how sure to be before taking a mark\n"

@@ -3,7 +3,9 @@
 #include "../src/layer_crop.hpp"
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
+#include <nlohmann/json.hpp>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 
 namespace fs = std::filesystem;
@@ -114,6 +116,145 @@ template <typename Test> double share(const cv::Mat &mask, const cv::Mat &labels
             }
     return total ? double(passing) / total : 0.;
 }
+
+cv::Mat printedSheet(cv::Mat &print) {
+    cv::Mat photo(1600, 1300, CV_8UC3, cv::Scalar(176, 196, 214));
+    print = cv::Mat::zeros(photo.size(), CV_8U);
+    for (int row = 0; row < 14; ++row)
+        cv::putText(print,
+                    row % 2 ? "quand le jour se leve sur la mer" : "Sonate pour violon et piano",
+                    {120, 260 + row * 80}, cv::FONT_HERSHEY_COMPLEX, 1.25, 255, 3, cv::LINE_AA);
+    cv::threshold(print, print, 127, 255, cv::THRESH_BINARY);
+    photo.setTo(cv::Scalar(38, 40, 46), print);
+    return photo;
+}
+
+void blend(cv::Mat &photo, const cv::Mat &mask, const cv::Vec3d &ink, double sigma,
+           double strength) {
+    cv::Mat soft;
+    cv::GaussianBlur(mask, soft, {0, 0}, sigma);
+    for (int y = 0; y < photo.rows; ++y)
+        for (int x = 0; x < photo.cols; ++x)
+            if (const double a = soft.at<std::uint8_t>(y, x) / 255. * strength) {
+                auto &pixel = photo.at<cv::Vec3b>(y, x);
+                for (int c = 0; c < 3; ++c)
+                    pixel[c] = cv::saturate_cast<std::uint8_t>(pixel[c] * (1 - a) + ink[c] * a);
+            }
+}
+
+void finish(cv::Mat &photo) {
+    cv::GaussianBlur(photo, photo, {0, 0}, .8);
+    cv::Mat grain(photo.size(), CV_16SC3), noisy;
+    cv::RNG(5).fill(grain, cv::RNG::NORMAL, cv::Scalar::all(0), cv::Scalar::all(2));
+    photo.convertTo(noisy, CV_16SC3);
+    noisy += grain;
+    noisy.convertTo(photo, CV_8UC3);
+}
+
+void colouredPrint(const fs::path &folder) {
+    cv::Mat print;
+    cv::Mat photo = printedSheet(print);
+    cv::Mat red = cv::Mat::zeros(photo.size(), CV_8U);
+    cv::putText(red, "ALLEGRO MODERATO", {200, 150}, cv::FONT_HERSHEY_COMPLEX, 2.2, 255, 5,
+                cv::LINE_AA);
+    for (int row = 0; row < 14; row += 3)
+        cv::putText(red, "dolce", {900, 300 + row * 80}, cv::FONT_HERSHEY_COMPLEX, 1.25, 255, 3,
+                    cv::LINE_AA);
+    cv::threshold(red, red, 127, 255, cv::THRESH_BINARY);
+    red &= ~print;
+    photo.setTo(cv::Scalar(40, 45, 175), red);
+    cv::Mat crayon = cv::Mat::zeros(photo.size(), CV_8U);
+    std::vector<cv::Point> curve;
+    for (int t = 0; t <= 60; ++t)
+        curve.emplace_back(150 + t * 4, 1450 + static_cast<int>(40 * std::sin(t / 5.)));
+    cv::polylines(crayon, curve, false, 255, 12);
+    blend(photo, crayon, {180, 110, 60}, 2., .7);
+    finish(photo);
+    const auto path = folder / "coloured-print.png";
+    cv::imwrite(path.string(), photo);
+    const auto layers = separateLayers(openDocument(path), 0);
+    cv::Mat red_core;
+    cv::erode(red, red_core, cv::Mat::ones(3, 3, CV_8U));
+    const double red_lost = share(red_core, layers.labels, [&](int y, int x, Layer) {
+        return !layers.printed.at<std::uint8_t>(y, x) &&
+               (layers.handwriting.at<std::uint8_t>(y, x) || layers.stamps.at<std::uint8_t>(y, x));
+    });
+    require(red_lost < .001, "coloured print taken for a mark: " + std::to_string(red_lost));
+    cv::Mat crayon_core;
+    cv::erode(crayon, crayon_core, cv::Mat::ones(5, 5, CV_8U));
+    const double crayon_found = share(crayon_core, layers.labels, [](int, int, Layer layer) {
+        return layer == Layer::Handwriting;
+    });
+    require(crayon_found > .6,
+            "blue crayon beside coloured print found: " + std::to_string(crayon_found));
+}
+
+void libraryStamp(const fs::path &folder) {
+    cv::Mat print;
+    cv::Mat photo = printedSheet(print);
+    cv::Mat stamp = cv::Mat::zeros(photo.size(), CV_8U);
+    const cv::Point centre(900, 1380);
+    cv::ellipse(stamp, centre, {230, 120}, 0, 0, 360, 255, 4, cv::LINE_AA);
+    cv::ellipse(stamp, centre, {214, 106}, 0, 0, 360, 255, 2, cv::LINE_AA);
+    cv::putText(stamp, "BIBLIOTHEK DER", {730, 1350}, cv::FONT_HERSHEY_SIMPLEX, .85, 255, 2,
+                cv::LINE_AA);
+    cv::putText(stamp, "STAATSOPER WIEN", {725, 1395}, cv::FONT_HERSHEY_SIMPLEX, .85, 255, 2,
+                cv::LINE_AA);
+    cv::putText(stamp, "INV. NR. 1927", {760, 1440}, cv::FONT_HERSHEY_SIMPLEX, .85, 255, 2,
+                cv::LINE_AA);
+    stamp &= ~print;
+    blend(photo, stamp, {150, 50, 120}, 1., .85);
+    finish(photo);
+    const auto path = folder / "library-stamp.png";
+    cv::imwrite(path.string(), photo);
+    const auto layers = separateLayers(openDocument(path), 0);
+    cv::Mat ink;
+    cv::threshold(stamp, ink, 127, 255, cv::THRESH_BINARY);
+    cv::erode(ink, ink, cv::Mat::ones(3, 3, CV_8U));
+    const double stamped =
+        share(ink, layers.labels, [](int, int, Layer layer) { return layer == Layer::Stamp; });
+    const double written = share(ink, layers.labels,
+                                 [](int, int, Layer layer) { return layer == Layer::Handwriting; });
+    require(stamped > .6 && written < .1,
+            "library stamp labelled stamp: " + std::to_string(stamped) + ", handwriting " +
+                std::to_string(written));
+    require(layers.stamp_list.size() == 1 && layers.stamp_list.front().box.contains(centre),
+            "library stamp listed once");
+    require(layers.stamp_list.front().colour_name == "violet" ||
+                layers.stamp_list.front().colour_name == "purple",
+            "stamp colour named " + layers.stamp_list.front().colour_name);
+    cv::Mat print_core;
+    cv::erode(print, print_core, cv::Mat::ones(3, 3, CV_8U));
+    const double print_kept = share(print_core, layers.labels, [&](int y, int x, Layer) {
+        return layers.printed.at<std::uint8_t>(y, x) != 0;
+    });
+    require(print_kept > .99, "print beside a stamp kept: " + std::to_string(print_kept));
+}
+void accentsUnderPencil(const fs::path &folder) {
+    cv::Mat print;
+    cv::Mat photo = printedSheet(print);
+    cv::Mat accents = cv::Mat::zeros(photo.size(), CV_8U);
+    for (int x = 260; x < 900; x += 130) {
+        cv::line(accents, {x, 1405}, {x + 80, 1420}, 255, 2, cv::LINE_AA);
+        cv::line(accents, {x + 80, 1420}, {x, 1435}, 255, 2, cv::LINE_AA);
+    }
+    cv::threshold(accents, accents, 100, 255, cv::THRESH_BINARY);
+    photo.setTo(cv::Scalar(38, 40, 46), accents);
+    cv::Mat pencil = cv::Mat::zeros(photo.size(), CV_8U);
+    cv::line(pencil, {300, 1330}, {420, 1520}, 255, 10);
+    cv::line(pencil, {420, 1520}, {560, 1330}, 255, 10);
+    blend(photo, pencil, {95, 98, 102}, 1.5, .5);
+    finish(photo);
+    const auto path = folder / "accents-under-pencil.png";
+    cv::imwrite(path.string(), photo);
+    const auto layers = separateLayers(openDocument(path), 0);
+    cv::Mat crossed;
+    cv::dilate(pencil, crossed, cv::Mat::ones(9, 9, CV_8U));
+    const double kept = share(accents & ~crossed, layers.labels, [&](int y, int x, Layer) {
+        return layers.printed.at<std::uint8_t>(y, x) != 0;
+    });
+    require(kept > .99, "printed accents crossed by pencil kept: " + std::to_string(kept));
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -123,6 +264,9 @@ int main(int argc, char **argv) {
         fs::create_directories(folder);
         handwritingFallback(folder);
         brownFrame(folder);
+        colouredPrint(folder);
+        libraryStamp(folder);
+        accentsUnderPencil(folder);
         cv::Mat photo(1600, 1300, CV_8UC3, cv::Scalar(196, 188, 176));
         const cv::Rect paper(150, 100, 1000, 1400);
         photo(paper).setTo(cv::Scalar(150, 190, 222));
@@ -320,6 +464,7 @@ int main(int argc, char **argv) {
 
         const auto map = folder / "layers-page.layers.tif";
         const auto diagnostics = folder / "layers";
+        fs::remove_all(diagnostics);
         const auto written = exportLayers(document, map, {}, diagnostics);
         require(written.size() == 1 && fs::exists(map), "the layer map must be written");
         for (const char *name :
@@ -327,9 +472,16 @@ int main(int argc, char **argv) {
             require(fs::exists(diagnostics / fs::u8path(document.source_path.filename().u8string() +
                                                         ".layers-" + name + ".png")),
                     std::string("missing layer image ") + name);
-        require(fs::exists(diagnostics /
-                           fs::u8path(document.source_path.filename().u8string() + ".layers.json")),
-                "missing layer report");
+        const auto report_path =
+            diagnostics / fs::u8path(document.source_path.filename().u8string() + ".layers.json");
+        require(fs::exists(report_path), "missing layer report");
+        std::ifstream report_file(report_path);
+        const auto sides =
+            nlohmann::json::parse(report_file).at("pages").at("page").at("leaf_sides");
+        for (const char *side : {"left", "right", "top", "bottom"})
+            require(sides.contains(side) && sides[side].contains("beyond") &&
+                        sides[side].contains("confidence") && sides[side].at("line").size() > 1,
+                    std::string("the layer report must describe the leaf's ") + side + " side");
         const auto size = fs::file_size(path);
         bool refused = false;
         try {

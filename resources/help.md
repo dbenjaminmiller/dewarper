@@ -12,7 +12,7 @@ In the three tabs of the "Parameters" pane, you can set parameters for the image
 
 ## Import
 
-You can choose page configuration (whether the image has one page or two pages; detection is automatic), content type (music or non-music), crinkle handling (whether local relief is applied to correct for crinkled or water-damaged paper) and input image orientation. The maximum analysis dimension is also set here, which is how large the copy of the image used to study page shape is; higher values should produce more accurate results, but result in processing taking more time and memory. Changing import parameters overrides any manual changes you have made to control points.
+You can choose page configuration (whether the image has one page or two pages; detection is automatic), correction type (full; perspective only, for a flat page; or none, keeping the image as it is), content type (music or non-music), crinkle handling (whether local relief is applied to correct for crinkled or water-damaged paper) and input image orientation. The maximum analysis dimension is also set here, which is how large the copy of the image used to study page shape is; higher values should produce more accurate results, but result in processing taking more time and memory. Changing import parameters overrides any manual changes you have made to control points.
 
 ## Crop
 

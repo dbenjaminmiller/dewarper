@@ -2800,7 +2800,7 @@ void checkEarlierReleaseFiles(const fs::path &folder, const std::string &release
         "a " + release + " project's missing settings did not take the caller's defaults");
     const auto again = work / "saved-again.dewarper";
     saveProject(again, project);
-    require(first_byte(again) == 0x28 && readProjectJson(again).value("version", 0) == 5,
+    require(first_byte(again) == 0x28 && readProjectJson(again).value("version", 0) == 6,
             "a project saved again was not compressed, or kept its version");
     const BatchProject reopened(loadProject(again));
     const auto &same = reopened.images.at(0).document->pages.at(0);
@@ -2821,7 +2821,7 @@ void checkEarlierReleaseFiles(const fs::path &folder, const std::string &release
                 "a " + release + " project edited elsewhere (" + name + ") did not open");
     }
     auto later = readProjectJson(project_path);
-    later["version"] = 6;
+    later["version"] = 7;
     later["last_saved_with"] = "beta9";
     const auto later_path = write("later.dewarper", later.dump());
     bool explained = false;
@@ -2846,7 +2846,7 @@ void checkEarlierReleaseFiles(const fs::path &folder, const std::string &release
     RenderOptions render_again;
     const auto reopened_session = loadSession(session_again, &render_again);
     require(first_byte(session_again) == 0x28 && render_again.scale == 1.5 &&
-                readProjectJson(session_again).value("version", 0) == 5 &&
+                readProjectJson(session_again).value("version", 0) == 6 &&
                 reopened_session.pages.at(0).controls.size() == page.controls.size(),
             "a " + release + " session saved again did not open the same");
 }
@@ -3032,8 +3032,8 @@ void checkNegativeCropMargins(const fs::path &folder) {
     project.gui_state["import_defaults"] = {{"extra_crop_margin", -5}};
     const auto path = folder / "negative-margin.dewarper";
     saveProject(path, project);
-    require(readProjectJson(path).value("version", 0) == 5,
-            "a project with negative margins was not saved as version 5");
+    require(readProjectJson(path).value("version", 0) == 6,
+            "a project with negative margins was not saved as version 6");
     const BatchProject reopened(loadProject(path));
     require(
         reopened.images.size() == 2 &&

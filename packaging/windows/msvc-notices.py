@@ -22,7 +22,7 @@ def collect(share: Path, imaging_notices: Path) -> str:
             continue
         parts.append(path.parent.name + '\n\n' + path.read_text(encoding='utf-8').strip())
     parts.append('Static ImageMagick SDK\n\n' + imaging_notices.read_text(encoding='utf-8').strip())
-    parts.append('Tesseract orientation model\n\n' + (ROOT / 'resources/ocr/COPYING').read_text())
+    parts.append('Tesseract orientation models\n\n' + (ROOT / 'resources/ocr/COPYING').read_text())
     return '\n\n' + ('\n\n' + '=' * 78 + '\n\n').join(parts) + '\n'
 
 

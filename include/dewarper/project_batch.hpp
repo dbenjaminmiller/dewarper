@@ -22,7 +22,7 @@ SourceKey sourceKey(const Document &document);
 enum class ExportDestination { SourceSubfolder = 0, SourceFolder = 1, SelectedFolder = 2 };
 
 struct SettingsDraft {
-    int pages = 0, music = 0, crinkles = 0, orientation = 0;
+    int pages = 0, correction = 0, music = 0, crinkles = 0, orientation = 0;
     PageBoundary boundary;
     std::string analysis_size = "5000", height = "1", scale = "1";
     std::string width;
@@ -123,9 +123,19 @@ bool mergeCorrectedImage(BatchProject &project, const ProjectImage &corrected,
                          const std::optional<SettingsDraft> &applied_settings);
 std::vector<std::size_t> sortProjectImages(BatchProject &project);
 
+Message notAnImageWarning(const std::filesystem::path &file);
+struct Corrections {
+    std::size_t problems = 0, skipped = 0;
+};
+Corrections correctPendingImages(BatchProject &project, int jobs, bool skip_non_images,
+                                 bool ignore_thumbnails, const PipelineCallbacks &callbacks = {});
+
 ExportDestination projectExportDestination(const Project &project);
 std::filesystem::path exportDirectory(const Project &project, const Document &image);
 std::filesystem::path imageOutputPath(const Document &document);
+std::filesystem::path pageOutputPath(const std::filesystem::path &output, std::size_t pages,
+                                     std::size_t page);
+std::filesystem::path originalOutputPath(const std::filesystem::path &output);
 std::vector<std::string> processingWarnings(const Project &project, const ProjectImage &image,
                                             std::size_t page);
 
@@ -187,6 +197,10 @@ struct ExportOutcome {
 };
 ExportOutcome exportPlannedImage(const BatchProject &project, const ExportPlan &plan,
                                  const ExportJob &job, const PipelineCallbacks &callbacks);
+void exportPlannedImages(
+    const BatchProject &project, const ExportPlan &plan, int jobs,
+    const PipelineCallbacks &callbacks,
+    const std::function<void(const ExportJob &, const ExportOutcome &)> &exported);
 Message exportSummary(std::size_t count, std::size_t skipped,
                       const std::vector<std::filesystem::path> &files);
 

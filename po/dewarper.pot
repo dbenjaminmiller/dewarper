@@ -1,7 +1,7 @@
 #, fuzzy
 msgid ""
 msgstr ""
-"Project-Id-Version: Dewarper 1.0.1\n"
+"Project-Id-Version: Dewarper 1.1.0\n"
 "Report-Msgid-Bugs-To: \n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
@@ -77,16 +77,6 @@ msgstr ""
 msgid "Dewarper command-line tool"
 msgstr ""
 
-#: src/batch_main.cpp
-#, c-format
-msgid "%s (TIFF page %zu)"
-msgstr ""
-
-#: src/batch_main.cpp
-#, c-format
-msgid "%s did not load as an image file. Skipping."
-msgstr ""
-
 #: src/batch_main.cpp src/gui/editor_frame.hpp src/messages.cpp
 #, c-format
 msgid "%s: %s"
@@ -110,11 +100,6 @@ msgid ""
 msgstr ""
 
 #: src/batch_main.cpp
-#, c-format
-msgid "Correcting %s…"
-msgstr ""
-
-#: src/batch_main.cpp
 msgid "Export images into this folder (default: each input's folder)."
 msgstr ""
 
@@ -122,11 +107,6 @@ msgstr ""
 msgid ""
 "Export pages whose processing warned, and the available\n"
 "processing (or the unprocessed image) when it fails."
-msgstr ""
-
-#: src/batch_main.cpp
-#, c-format
-msgid "Exporting %s…"
 msgstr ""
 
 #: src/batch_main.cpp
@@ -201,6 +181,15 @@ msgid "--content-handwriting needs --auto-crop-content"
 msgstr ""
 
 #: src/cli_options.cpp
+#, c-format
+msgid "--correction %s and %s are mutually exclusive"
+msgstr ""
+
+#: src/cli_options.cpp
+msgid "--correction must be full, perspective or none"
+msgstr ""
+
+#: src/cli_options.cpp
 msgid "--crinkled and --non-crinkled are mutually exclusive"
 msgstr ""
 
@@ -218,11 +207,6 @@ msgstr ""
 
 #: src/cli_options.cpp
 msgid "--music and --non-music are mutually exclusive"
-msgstr ""
-
-#: src/cli_options.cpp
-#, c-format
-msgid "--no-auto-correction and %s are mutually exclusive"
 msgstr ""
 
 #: src/cli_options.cpp
@@ -252,13 +236,7 @@ msgid ""
 msgstr ""
 
 #: src/cli_options.cpp
-msgid "Content crops keep handwriting and stamps as well as print."
-msgstr ""
-
-#: src/cli_options.cpp
-msgid ""
-"Correct nothing automatically: keep the photograph as it is,\n"
-"as one page (default: correct it automatically)."
+msgid "Content crops keep handwriting as well as print and stamps."
 msgstr ""
 
 #: src/cli_options.cpp
@@ -295,6 +273,13 @@ msgstr ""
 
 #: src/cli_options.cpp
 msgid ""
+"How to correct each page: full (default, its shape and\n"
+"perspective), perspective (as a flat page, perspective only)\n"
+"or none (keep the photograph as it is, as one page)."
+msgstr ""
+
+#: src/cli_options.cpp
+msgid ""
 "Leave out a TIFF's thumbnails: a second page showing the first\n"
 "scaled down, or a page marked as a reduced-resolution image."
 msgstr ""
@@ -317,6 +302,10 @@ msgstr ""
 
 #: src/cli_options.cpp
 msgid "Set the height:width ratio to be X times the default."
+msgstr ""
+
+#: src/cli_options.cpp
+msgid "The same as --correction none."
 msgstr ""
 
 #: src/cli_options.cpp
@@ -960,6 +949,10 @@ msgstr ""
 msgid "Co&ntent type"
 msgstr ""
 
+#: src/gui/default_settings.hpp
+msgid "Co&rrection type"
+msgstr ""
+
 #: src/gui/default_settings.hpp src/gui/editor_settings.cpp
 msgid "Crin&kle correction"
 msgstr ""
@@ -1004,6 +997,10 @@ msgstr ""
 msgid "Export to"
 msgstr ""
 
+#: src/gui/default_settings.hpp
+msgid "Full"
+msgstr ""
+
 #: src/gui/default_settings.hpp src/gui/editor_settings.cpp
 msgid "Import"
 msgstr ""
@@ -1014,10 +1011,6 @@ msgstr ""
 
 #: src/gui/default_settings.hpp
 msgid "Music"
-msgstr ""
-
-#: src/gui/default_settings.hpp
-msgid "No Auto-Correction"
 msgstr ""
 
 #: src/gui/default_settings.hpp src/gui/editor_settings.cpp
@@ -1058,6 +1051,10 @@ msgstr ""
 
 #: src/gui/default_settings.hpp
 msgid "Paper Color"
+msgstr ""
+
+#: src/gui/default_settings.hpp
+msgid "Perspective Only"
 msgstr ""
 
 #: src/gui/default_settings.hpp
@@ -2493,6 +2490,10 @@ msgid "Your current changes will be lost."
 msgstr ""
 
 #: src/gui/editor_settings.cpp
+msgid "&Correction type"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
 msgid "Analysis Dimension Change"
 msgstr ""
 
@@ -2522,6 +2523,10 @@ msgstr ""
 
 #: src/gui/editor_settings.cpp
 msgid "Cop&y Settings To…"
+msgstr ""
+
+#: src/gui/editor_settings.cpp
+msgid "Correction Type Change"
 msgstr ""
 
 #: src/gui/editor_settings.cpp
@@ -2848,6 +2853,10 @@ msgid "Corrected %zu page again."
 msgid_plural "Corrected %zu pages again."
 msgstr[0] ""
 msgstr[1] ""
+
+#: src/gui/editor_tasks.cpp
+msgid "Correction type"
+msgstr ""
 
 #: src/gui/editor_tasks.cpp
 #, c-format
@@ -3794,6 +3803,14 @@ msgstr ""
 msgid "the photograph is too small to separate into layers"
 msgstr ""
 
+#: src/leaf_outline.cpp
+msgid "no leaf was found in the photograph"
+msgstr ""
+
+#: src/leaf_outline.cpp
+msgid "the leaf lies outside the corrected page"
+msgstr ""
+
 #: src/main.cpp
 msgid "--handwriting-caution must be between 0 and 1"
 msgstr ""
@@ -3816,7 +3833,7 @@ msgstr ""
 #: src/main.cpp
 msgid ""
 "Experimental: write the photograph's layers instead of dewarping:\n"
-"print, handwriting, the page, foreign objects, background\n"
+"print, handwriting, stamps, the page, foreign objects, background\n"
 "(default OUTPUT: NAME.layers.tif; with --diagnostics, each layer)."
 msgstr ""
 
@@ -4079,6 +4096,16 @@ msgstr ""
 
 #: src/project_batch.cpp
 #, c-format
+msgid "%s (TIFF page %zu)"
+msgstr ""
+
+#: src/project_batch.cpp
+#, c-format
+msgid "%s did not load as an image file. Skipping."
+msgstr ""
+
+#: src/project_batch.cpp
+#, c-format
 msgid "%zu folder"
 msgid_plural "%zu folders"
 msgstr[0] ""
@@ -4102,6 +4129,11 @@ msgstr ""
 
 #: src/project_batch.cpp
 msgid "Choose an export folder first."
+msgstr ""
+
+#: src/project_batch.cpp
+#, c-format
+msgid "Correcting %s…"
 msgstr ""
 
 #: src/project_batch.cpp
@@ -4137,6 +4169,11 @@ msgstr ""
 
 #: src/project_batch.cpp
 msgid "Exported with reduced processing"
+msgstr ""
+
+#: src/project_batch.cpp
+#, c-format
+msgid "Exporting %s…"
 msgstr ""
 
 #: src/project_batch.cpp
@@ -4365,6 +4402,10 @@ msgid "inconsistent session staff observations"
 msgstr ""
 
 #: src/session.cpp
+msgid "invalid saved correction type"
+msgstr ""
+
+#: src/session.cpp
 msgid "invalid saved custom crop choice"
 msgstr ""
 
@@ -4382,6 +4423,10 @@ msgstr ""
 
 #: src/session.cpp
 msgid "invalid saved source quarter turns"
+msgstr ""
+
+#: src/session.cpp
+msgid "invalid saved source script"
 msgstr ""
 
 #: src/session.cpp

@@ -142,6 +142,7 @@ struct LazySource {
     double analysis_scale = 1.;
     SourceFingerprints fingerprints;
     std::optional<std::size_t> frame_count;
+    TextScript script = TextScript::Latin;
 };
 std::shared_ptr<PixelStore> lazyPixelStore(const LazySource &source);
 std::optional<SourceFingerprints> sourceFingerprints(const Document &document);

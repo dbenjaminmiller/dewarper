@@ -289,11 +289,25 @@ result = batch('--no-auto-correction', '--1', '--output-dir', OUT/'as-is', page)
 assert result.returncode == 0, result.stdout + result.stderr
 assert np.array_equal(pixels(OUT/'as-is'/'page.dewarped.tif'), pixels(as_is)), \
     'batch --no-auto-correction differs from autodewarp'
-for other in ('--music', '--non-music', '--2', '--crinkled', '--non-crinkled'):
-    result = batch('--no-auto-correction', other, page)
+result = batch('--correction', 'none', '--1', '--output-dir', OUT/'none', page)
+assert result.returncode == 0, result.stdout + result.stderr
+assert np.array_equal(pixels(OUT/'none'/'page.dewarped.tif'), pixels(as_is)), \
+    'batch --correction none differs from --no-auto-correction'
+for given in (('--no-auto-correction',), ('--correction', 'none')):
+    for other in ('--music', '--non-music', '--2', '--crinkled', '--non-crinkled'):
+        result = batch(*given, other, page)
+        assert result.returncode != 0, result.stdout + result.stderr
+        assert f'error: --correction none and {other} are mutually exclusive\n' in result.stderr, \
+            result.stderr
+for other in ('--crinkled', '--non-crinkled'):
+    result = batch('--correction', 'perspective', other, page)
     assert result.returncode != 0, result.stdout + result.stderr
-    assert f'error: --no-auto-correction and {other} are mutually exclusive\n' in result.stderr, \
-        result.stderr
+    assert f'error: --correction perspective and {other} are mutually exclusive\n' in \
+        result.stderr, result.stderr
+for value in ('flat', 'Full', '', 'rotation'):
+    result = batch('--correction', value, page)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert 'error: --correction must be full, perspective or none\n' in result.stderr, result.stderr
 uncorrected = OUT/'uncorrected'
 run = subprocess.run([str(native_tool('dewarper-no-auto-correction-check')), str(uncorrected),
                       '--batch-projects'], capture_output=True, text=True)

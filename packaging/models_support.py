@@ -24,12 +24,15 @@ def cache_value(build: Path, name: str) -> str | None:
 
 
 def models(build: Path) -> list[tuple[str, Path, str]]:
+    provenance = json.loads((ROOT / "resources/ocr/provenance.json").read_text())
+    carried = [(Path(model["model"]).stem, ROOT / "resources/ocr" / model["model"], model["sha256"])
+               for model in provenance["models"]]
     enabled = (cache_value(build, "DEWARPER_ML") or "").upper()
     if enabled in CMAKE_FALSE or enabled.endswith("-NOTFOUND"):
-        return []
+        return carried
     manifest = json.loads((ROOT / "third_party/models/models.json").read_text())
-    return [(model["name"], ROOT / "third_party/models" / (model["name"] + ".onnx"), model["sha256"])
-            for model in manifest["models"]]
+    return carried + [(model["name"], ROOT / "third_party/models" / (model["name"] + ".onnx"),
+                       model["sha256"]) for model in manifest["models"]]
 
 
 def sha256(path: Path) -> str:
@@ -66,11 +69,10 @@ def require_folder(build: Path, folder: Path) -> bool:
     if not carried:
         print(f"Models: none in {build} (DEWARPER_ML)", flush=True)
         return False
-    for name, _, digest in carried:
-        file = folder / (name + ".onnx")
+    for name, source, digest in carried:
+        file = folder / source.name
         if not file.is_file() or sha256(file) != digest:
-            raise RuntimeError(f"{folder} does not hold the model {name} as "
-                               "third_party/models/models.json pins it")
+            raise RuntimeError(f"{folder} does not hold the model {name} as it is pinned")
     print(f"Models: in {folder}", flush=True)
     return True
 

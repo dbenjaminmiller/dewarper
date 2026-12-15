@@ -318,7 +318,7 @@ void EditorFrame::finished(wxThreadEvent &event) {
         }
         for (const auto &key : result->invalidated_previews)
             forgetPreviews(key);
-        publishJobPreview(*result);
+        publishJobPreview(*result, was_loading_project);
         reconcileCorrections();
         if (was_reverting) {
             clearHistory();
@@ -518,7 +518,7 @@ bool EditorFrame::replayEditsSince(const WorkerResult &result, EditorState previ
     return refresh_crop;
 }
 
-void EditorFrame::publishJobPreview(const WorkerResult &result) {
+void EditorFrame::publishJobPreview(const WorkerResult &result, bool loaded) {
     const auto &state = document_->state;
     for (const auto &[key, preview] : result.sidebar_previews)
         storePreview(key, preview);
@@ -542,7 +542,7 @@ void EditorFrame::publishJobPreview(const WorkerResult &result) {
         displayed_page_ = previewKey(state.current());
         storePreview(*displayed_page_, result.preview);
     } else if (!waiting_shown && !state.images.empty() && !result.selected_pending_page &&
-               sourceIsMissing(state.current().document->source_path)) {
+               (loaded || sourceIsMissing(state.current().document->source_path))) {
         canvas_->setPreview({});
         displayed_page_ = previewKey(state.current());
     }
@@ -662,6 +662,10 @@ WorkerResult readProject(const fs::path &path, const fs::path &cache_project,
                  WarnedImage{key, std::nullopt}});
             result.resume_imports = true;
             result.selected_pending_page = PreviewKey{key.first, key.second, 0};
+        } catch (const engine::Error &error) {
+            const auto key = engine::sourceKey(*image.document);
+            result.warnings.push_back({error.message().about(key.first.filename().u8string()),
+                                       WarnedImage{key, image.page}});
         }
     }
     return result;

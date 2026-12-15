@@ -32,7 +32,11 @@ int main(int argc, char **argv) {
             for (const auto &p : request.value("points", json::array()))
                 observed.emplace_back(p[0].get<double>(), p[1].get<double>());
             result["pages"] = json::array();
-            for (auto &[model, evidence] : fitDocumentPages(gray, count, crinkled)) {
+            const auto script = namedScript(request.value("script", std::string("latin")));
+            if (!script)
+                throw std::runtime_error("unknown script in the request");
+            for (auto &[model, evidence] :
+                 fitDocumentPages(gray, count, crinkled, {}, {}, *script)) {
                 auto flat = model.inverse(observed);
                 auto base = model;
                 base.height_grid.release();

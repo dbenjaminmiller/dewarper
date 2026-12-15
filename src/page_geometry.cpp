@@ -914,6 +914,82 @@ std::vector<cv::Point2d> PageModel::surfaceToImage(const std::vector<cv::Point2d
 std::vector<cv::Point2d> PageModel::imageToSurface(const std::vector<cv::Point2d> &points) const {
     return mapPoints(points, [this](cv::Point2d point) { return imageToSurface(point); });
 }
+PageModel flatPage(const PageModel &model) {
+    auto flat = model;
+    flat.curvature = flat.skew = flat.bend_rate = flat.radial = flat.twist = flat.taper = 0.;
+    flat.height_grid = cv::Mat();
+    flat.offset_grid = cv::Mat();
+    flat.height_bounds.reset();
+    flat.rebuild();
+    const auto &bounds = model.music_bounds;
+    const cv::Point2d centre((bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2),
+        reach((bounds[2] - bounds[0]) * .6, (bounds[3] - bounds[1]) * .6);
+    constexpr int steps = 16;
+    std::vector<cv::Point2d> page, image;
+    for (int row = 0; row <= steps; ++row)
+        for (int column = 0; column <= steps; ++column) {
+            const cv::Point2d point(std::fma(reach.x, 2. * column / steps - 1, centre.x),
+                                    std::fma(reach.y, 2. * row / steps - 1, centre.y));
+            const auto seen = model.forward(point);
+            if (finite(seen)) {
+                page.push_back(point);
+                image.push_back(seen);
+            }
+        }
+    flat.diagnostics["correction"] = "perspective";
+    for (const char *shape : {"curvature", "skew", "bend_rate", "radial", "twist", "taper"})
+        if (flat.diagnostics.contains(shape))
+            flat.diagnostics[shape] = 0.;
+    if (page.size() < 12)
+        return flat;
+    cv::Point2d middle;
+    for (const auto &point : image)
+        middle += point * (1. / image.size());
+    double spread = 0.;
+    for (const auto &point : image)
+        spread = std::max(spread, cv::norm(point - middle));
+    if (!(spread > 0))
+        return flat;
+    cv::Vec3d turn;
+    cv::Rodrigues(model.rotation, turn);
+    const auto posed = [&](const std::vector<double> &x) {
+        auto candidate = flat;
+        candidate.rotation = geometry_math::rotationFromVector({x[0], x[1], x[2]});
+        candidate.translation = {x[3], x[4], std::exp(x[5])};
+        candidate.focal = std::exp(x[6]);
+        return candidate;
+    };
+    const auto residual = [&](const std::vector<double> &x) {
+        const auto candidate = posed(x);
+        std::vector<double> values;
+        values.reserve(2 * page.size());
+        for (std::size_t i = 0; i < page.size(); ++i) {
+            const auto seen = candidate.forward(page[i]);
+            const auto error = finite(seen) ? (seen - image[i]) * (1. / spread) : cv::Point2d(1, 1);
+            values.push_back(error.x);
+            values.push_back(error.y);
+        }
+        return values;
+    };
+    const std::vector<double> start{turn[0],
+                                    turn[1],
+                                    turn[2],
+                                    model.translation[0],
+                                    model.translation[1],
+                                    std::log(model.translation[2]),
+                                    std::log(model.focal)};
+    const double unbounded = std::numeric_limits<double>::infinity();
+    const auto fit = leastSquares(residual, start, std::vector<double>(7, -unbounded),
+                                  std::vector<double>(7, unbounded));
+    if (!usableFit(fit, start.size()))
+        return flat;
+    auto result = posed(fit.parameters);
+    double squared = 0.;
+    for (const auto value : residual(fit.parameters))
+        squared += value * value;
+    result.diagnostics["flat_fit_rms_px"] = std::sqrt(squared / page.size()) * spread;
+    return result;
+}
 
 namespace {
 PageModel withGrid(const PageModel &base, const Eigen::VectorXd &values, int ny, int nx,
@@ -1069,8 +1145,12 @@ struct MeshCandidate {
     double smoothness;
     bool vertical_profile;
     bool exact_strain;
+    bool fine = false;
 };
 
+bool flatter(double before, double after, double share) {
+    return before - after > .10 && after < before * (1. - share);
+}
 bool rendersWhole(const PageModel &model, cv::Size size) {
     return detail::visible(model, size) && detail::coverage(model, size) == detail::Coverage::whole;
 }
@@ -1080,7 +1160,7 @@ PageModel fitRelief(const PageModel &base, const std::vector<cv::Point2d> &point
                     const std::vector<int> &line_ids, const std::vector<int> &axes,
                     cv::Size image_size, const std::vector<double> &target_coordinates,
                     const std::vector<uint8_t> &validation_mask, bool force,
-                    const FitCheckpoint &checkpoint) {
+                    const FitCheckpoint &checkpoint, bool detailed) {
     const detail::FitCheckpoints check(checkpoint);
     check();
     const int n = static_cast<int>(points.size());
@@ -1203,16 +1283,30 @@ PageModel fitRelief(const PageModel &base, const std::vector<cv::Point2d> &point
                 values.push_back(std::abs(errors[j]));
         return values.empty() ? 0. : detail::finiteInterpolatedQuantile(values, .95);
     };
+    const double end_reach = .1 * (bounds[2] - bounds[0]);
+    auto endScore = [&](const std::vector<double> &errors) {
+        double sum = 0;
+        int count = 0;
+        for (size_t k = 0; k < errors.size(); ++k) {
+            const double u = surf_base[test[k]].x;
+            if (u < bounds[0] + end_reach || u > bounds[2] - end_reach) {
+                const double r = pseudoHuber(errors[k], 1.5);
+                sum += r * r;
+                count++;
+            }
+        }
+        return count ? std::sqrt(sum / count) : 0.;
+    };
     struct ValidationScores {
         std::vector<double> groups;
-        double score, preservation;
+        double score, preservation, ends;
     };
     auto validationScores = [&](const PageModel &model) {
         const auto errors = residual(model, test);
         auto groups = groupScores(errors);
         const double value = combinedScore(errors, groups),
                      preservation = preservationError(errors);
-        return ValidationScores{std::move(groups), value, preservation};
+        return ValidationScores{std::move(groups), value, preservation, endScore(errors)};
     };
     const auto initial_validation = validationScores(base);
     double initial_preservation = initial_validation.preservation;
@@ -1306,6 +1400,10 @@ PageModel fitRelief(const PageModel &base, const std::vector<cv::Point2d> &point
         for (auto [ny, nx] : shapes)
             if (ny >= 8)
                 mesh_candidates.push_back({ny, nx, .025, true, true});
+    if (detailed && horizontal.size() >= 30) {
+        mesh_candidates.push_back({4, 16, .6, false, true, true});
+        mesh_candidates.push_back({6, 24, .5, false, true, true});
+    }
 
     struct FittedCandidate {
         PageModel surface;
@@ -1316,9 +1414,9 @@ PageModel fitRelief(const PageModel &base, const std::vector<cv::Point2d> &point
     std::vector<FittedCandidate> fitted(mesh_candidates.size());
     detail::parallelTasks(static_cast<int>(mesh_candidates.size()), [&](int candidate) {
         check();
-        const auto [ny, nx, smoothness, vertical_profile, exact_strain] =
+        const auto [ny, nx, smoothness, vertical_profile, exact_strain, fine] =
             mesh_candidates[candidate];
-        bool use_local = local || (dense_vertical && exact_strain);
+        bool use_local = local || fine || (dense_vertical && exact_strain);
         int count = nx * ny, dim = count * 3;
         Eigen::VectorXd grid = Eigen::VectorXd::Zero(dim);
         auto current = withGrid(base, grid, ny, nx, bounds);
@@ -1444,7 +1542,7 @@ PageModel fitRelief(const PageModel &base, const std::vector<cv::Point2d> &point
                 auto objective = [&](const PageModel &surface,
                                      const Eigen::VectorXd &coefficients) {
                     double total = (penalty * coefficients).squaredNorm();
-                    if (local)
+                    if (local || mesh_candidates[candidate].fine)
                         for (const auto &sample : samples) {
                             auto original = base.embedding(sample.x, sample.y),
                                  deformed = surface.embedding(sample.x, sample.y);
@@ -1514,7 +1612,7 @@ PageModel fitRelief(const PageModel &base, const std::vector<cv::Point2d> &point
         fitted[candidate] = {std::move(current), strain, std::move(validation), invertible};
     });
     for (std::size_t candidate = 0; candidate < mesh_candidates.size(); ++candidate) {
-        const auto [ny, nx, smoothness, vertical_profile, exact_strain] =
+        const auto [ny, nx, smoothness, vertical_profile, exact_strain, fine] =
             mesh_candidates[candidate];
         auto &[current, strain, candidate_validation, invertible] = fitted[candidate];
         double candidate_score = candidate_validation.score;
@@ -1531,12 +1629,17 @@ PageModel fitRelief(const PageModel &base, const std::vector<cv::Point2d> &point
              {"strain_linearization", exact_strain ? "current surface" : "conservative base prior"},
              {"validation_rms_px",
               std::isfinite(candidate_score) ? json(candidate_score) : json(nullptr)},
+             {"end_validation_rms_px", candidate_validation.ends},
              {"maximum_added_strain", strain},
              {"invertible", invertible},
              {"vertical_sides_preserved", side_quality},
              {"group_validation_px", candidate_groups}});
+        const bool better =
+                       clearlyBetterThanBase(candidate_score) && candidate_score < best_score - .10,
+                   flatter_ends = fine && candidate_score < best_score + .05 &&
+                                  flatter(chosen_validation.ends, candidate_validation.ends, .25);
         if (invertible && side_quality && content_preserved && strain <= .03 &&
-            clearlyBetterThanBase(candidate_score) && candidate_score < best_score - .10) {
+            (better || flatter_ends)) {
             chosen = current;
             chosen_validation = std::move(candidate_validation);
             best_score = candidate_score;
@@ -1725,6 +1828,8 @@ enum : int {
     principal_x,
     principal_y,
     axis_tilt,
+    twist = principal_x,
+    taper = principal_y,
 };
 constexpr std::array<const char *, 13> names{
     "rotation_x", "rotation_y", "rotation_z", "translation_x", "log_distance", "curvature", "skew",
@@ -1744,16 +1849,21 @@ struct ReliefConstraints {
         held_out.push_back(held);
     }
 };
-ReliefConstraints staffLineConstraints(const std::vector<StaffTrace> &staves) {
+ReliefConstraints staffLineConstraints(const std::vector<StaffTrace> &staves, bool detailed) {
     ReliefConstraints constraints;
     for (int g = 0; g < static_cast<int>(staves.size()); ++g) {
         const auto &staff = staves[g];
         const std::set<int> indices = evenlySpacedIndices(static_cast<int>(staff.x.size()), 45);
-        for (int line = 0; line < 5; ++line)
+        for (int line = 0; line < 5; ++line) {
             for (int i : indices)
                 if (std::isfinite(staff.y[i][line]))
                     constraints.add({staff.x[i], staff.y[i][line]}, g * 5 + line, 1, nan,
                                     line == 2);
+            for (size_t i = 0; detailed && i < staff.reach.x.size(); ++i)
+                if (std::isfinite(staff.reach.y[i][line]))
+                    constraints.add({staff.reach.x[i], staff.reach.y[i][line]}, g * 5 + line, 1,
+                                    nan, line == 2);
+        }
     }
     return constraints;
 }
@@ -1810,9 +1920,6 @@ double staffSpread(const PageModel &surface, const ReliefConstraints &relief, do
         return relief.held_out[i] && relief.axes[i] == 1 && relief.ids[i] < staff_count * 5;
     });
 }
-bool flatter(double before, double after, double share) {
-    return before - after > .10 && after < before * (1. - share);
-}
 bool textRowsHelp(double text_before, double text_after, double staves_before,
                   double staves_after) {
     return (flatter(text_before, text_after, .25) &&
@@ -1839,12 +1946,24 @@ bool rejectedEndpoint(const PageModel &model, cv::Point2d endpoint) {
     }
     return false;
 }
+
+constexpr double kDoubtedWidth = .05;
+// Zhang and He: a pictured rectangle's width over its height.
+double rectangleAspect(const std::array<cv::Point2d, 4> &corners, cv::Point2d principal,
+                       double focal) {
+    std::array<cv::Vec3d, 4> rays;
+    for (int i = 0; i < 4; ++i)
+        rays[i] = {(corners[i].x - principal.x) / focal, (corners[i].y - principal.y) / focal, 1.};
+    const double across = rays[0].cross(rays[3]).dot(rays[2]) / rays[1].cross(rays[3]).dot(rays[2]);
+    const double down = rays[0].cross(rays[3]).dot(rays[1]) / rays[2].cross(rays[3]).dot(rays[1]);
+    return cv::norm(across * rays[1] - rays[0]) / cv::norm(down * rays[2] - rays[0]);
+}
 } // namespace
 
 PageModel fitPage(const std::vector<StaffTrace> &staves, cv::Size image_size,
                   std::optional<bool> crinkled, std::optional<cv::Point2d> camera_center,
                   std::optional<double> focal_prior, const FitCheckpoint &checkpoint,
-                  double bend_rate_limit) {
+                  double bend_rate_limit, bool detailed, std::optional<double> lens) {
     const detail::FitCheckpoints check(checkpoint);
     check();
     int w = image_size.width, h = image_size.height, staff_count = static_cast<int>(staves.size());
@@ -2019,18 +2138,24 @@ PageModel fitPage(const std::vector<StaffTrace> &staves, cv::Size image_size,
     }
     const double transition = std::max(.75, initial_spacing * .12);
     const double log_focal = std::log(focal), log_distance = std::log(translation[2]);
+    bool twisted = false;
     auto modelFor = [&](const std::vector<double> &params) {
         namespace pp = page_param;
         const auto rotation = geometry_math::rotationFromVector(
             cv::Vec3d(params[pp::rotation_x], params[pp::rotation_y], params[pp::rotation_z]));
-        return PageModel(rotation,
-                         cv::Vec3d(params[pp::translation_x], translation[1],
-                                   fit_math::exp(params[pp::log_distance])),
-                         fit_math::exp(params[pp::log_focal]),
-                         principal +
-                             cv::Point2d(params[pp::principal_x], params[pp::principal_y]) * scale,
-                         params[pp::curvature], params[pp::skew], scale, params[pp::bend_rate],
-                         params[pp::radial], params[pp::axis_tilt]);
+        const auto shift =
+            twisted ? cv::Point2d() : cv::Point2d(params[pp::principal_x], params[pp::principal_y]);
+        PageModel model(rotation,
+                        cv::Vec3d(params[pp::translation_x], translation[1],
+                                  fit_math::exp(params[pp::log_distance])),
+                        fit_math::exp(params[pp::log_focal]), principal + shift * scale,
+                        params[pp::curvature], params[pp::skew], scale, params[pp::bend_rate],
+                        params[pp::radial], params[pp::axis_tilt]);
+        if (twisted) {
+            model.twist = params[pp::twist];
+            model.taper = params[pp::taper];
+        }
+        return model;
     };
 
     auto systemEdges = [&] {
@@ -2119,8 +2244,8 @@ PageModel fitPage(const std::vector<StaffTrace> &staves, cv::Size image_size,
             (params[pp::log_focal] - log_focal) * 100,
             params[pp::bend_rate] * .03,
             params[pp::radial] * .1,
-            params[pp::principal_x] * 100,
-            params[pp::principal_y] * 100,
+            params[pp::principal_x] * (twisted ? .1 : 100),
+            params[pp::principal_y] * (twisted ? .1 : 100),
             params[pp::axis_tilt] * .1};
         if (few_endpoints)
             regularization.push_back((params[pp::log_distance] - log_distance) * scale);
@@ -2219,6 +2344,18 @@ PageModel fitPage(const std::vector<StaffTrace> &staves, cv::Size image_size,
         return chosen;
     };
     auto fitted = fitFromStarts();
+    const auto centredFit =
+        [&, first = std::tuple(active, endpoint_constraints, lower, upper, options)] {
+            const auto last = std::tuple(active, endpoint_constraints, lower, upper, options);
+            std::tie(active, endpoint_constraints, lower, upper, options) = first;
+            const bool flat = std::exchange(prefer_flat, false);
+            twisted = true;
+            const auto fit = fitFromStarts();
+            twisted = false;
+            prefer_flat = flat;
+            std::tie(active, endpoint_constraints, lower, upper, options) = last;
+            return fit;
+        };
     if (!fitted)
         throw Error("could not obtain a usable page surface fit");
     auto best = *fitted;
@@ -2388,6 +2525,73 @@ PageModel fitPage(const std::vector<StaffTrace> &staves, cv::Size image_size,
         }
     }
     model.music_bounds = {observed_left, ymin, observed_right, ymax};
+    const auto stavesIn = [&](const PageModel &page) {
+        const auto level = page.inverse(observed);
+        const auto [middles, gaps] = line_regression.fit(level);
+        const auto [top, bottom] = std::minmax_element(middles.begin(), middles.end());
+        std::vector<double> departures;
+        for (int i = 0; i < n; ++i)
+            departures.push_back(
+                std::abs(level[i].y - middles[groups[i]] - gaps[groups[i]] * lines[i]));
+        return std::pair(*bottom - *top, median(departures) / median(gaps));
+    };
+    const auto pictured = [&]() -> std::optional<double> {
+        if (!lens)
+            return std::nullopt;
+        std::vector<std::optional<cv::Point2d>> left(staff_count), right(staff_count);
+        for (int i = 0; i < ne; ++i)
+            if (active[i])
+                (targets[i] < 0 ? left : right)[endpoint_groups[i]] = endpoints[i];
+        std::vector<int> whole;
+        for (int g = 0; g < staff_count; ++g)
+            if (left[g] && right[g])
+                whole.push_back(g);
+        const auto apart = [&](int a, int b) { return cv::norm(*left[a] - *left[b]); };
+        double farthest_apart = 0.;
+        for (int a : whole)
+            for (int b : whole)
+                farthest_apart = std::max(farthest_apart, apart(a, b));
+        const auto placed = [&](cv::Point2d point) {
+            const auto at = model.imageToSurface(point);
+            return model.embedding(at.x, at.y)[0];
+        };
+        std::vector<double> widths;
+        for (int a : whole)
+            for (int b : whole)
+                if (a < b && apart(a, b) >= .5 * farthest_apart) {
+                    const std::array<cv::Point2d, 4> corners{*left[a], *right[a], *left[b],
+                                                             *right[b]};
+                    std::array<cv::Vec3d, 4> on_page;
+                    std::transform(corners.begin(), corners.end(), on_page.begin(), placed);
+                    const double fitted_width =
+                        (cv::norm(on_page[1] - on_page[0]) + cv::norm(on_page[3] - on_page[2])) /
+                        (cv::norm(on_page[2] - on_page[0]) + cv::norm(on_page[3] - on_page[1]));
+                    const double width = fitted_width / rectangleAspect(corners, principal, *lens);
+                    if (std::isfinite(width) && width > 0)
+                        widths.push_back(width);
+                }
+        if (widths.empty())
+            return std::nullopt;
+        return median(widths);
+    };
+    const auto pictured_width = pictured();
+    const double seen = pictured_width ? std::log(*pictured_width) : 0.;
+    const bool impossible = !cv::Rect2d(0, 0, w, h).contains(model.principal);
+    if (!planar_recovery && (impossible || std::abs(seen) > .5 * kDoubtedWidth)) {
+        const auto centred = centredFit();
+        twisted = true;
+        if (centred && renders(centred->parameters)) {
+            const auto [height, departure] = stavesIn(modelFor(centred->parameters));
+            const auto [own_height, own_departure] = stavesIn(model);
+            const double taller = std::log(height / own_height), share = seen / taller;
+            if (impossible ? departure <= own_departure
+                           : std::abs(taller) > kDoubtedWidth && share >= .5)
+                model.height_scale = height / own_height;
+            else if (!impossible && std::abs(seen) > kDoubtedWidth && share > 0 && share < .5)
+                model.height_scale = *pictured_width;
+        }
+        twisted = false;
+    }
     std::vector<cv::Point2d> rejected;
     int indented = 0;
     for (int i = 0; i < ne; ++i)
@@ -2424,6 +2628,8 @@ PageModel fitPage(const std::vector<StaffTrace> &staves, cv::Size image_size,
         {"twist", model.twist},
         {"taper", model.taper},
         {"axis_tilt", model.axis_tilt},
+        {"height_scale", model.height_scale},
+        {"pictured_width", pictured_width ? json(*pictured_width) : json()},
         {"fit_cost", best.cost},
         {"fit_success", best.success},
         {"parameters_at_bounds", at_bounds},
@@ -2439,14 +2645,14 @@ PageModel fitPage(const std::vector<StaffTrace> &staves, cv::Size image_size,
         return model;
     }
 
-    auto relief = staffLineConstraints(staves);
+    auto relief = staffLineConstraints(staves, detailed);
     int endpoint_index = 0;
     for (int i = 0; i < ne; ++i)
         if (active[i])
             relief.add(endpoints[i], staff_count * 5 + (targets[i] > 0), 0, targets[i],
                        endpoint_index++ % 4 == 2);
     auto result = fitRelief(model, relief.points, relief.ids, relief.axes, image_size,
-                            relief.targets, relief.held_out, true, checkpoint);
+                            relief.targets, relief.held_out, true, checkpoint, detailed);
     if (!result.height_grid.empty()) {
         result.diagnostics["base_line_residual_median_px"] =
             result.diagnostics["line_residual_median_px"];
@@ -2469,12 +2675,13 @@ PageModel refinePageWithRules(const PageModel &model, const std::vector<StaffTra
                               const std::vector<std::vector<cv::Point2d>> &rules,
                               cv::Size image_size, std::optional<bool> crinkled,
                               const FitCheckpoint &checkpoint,
-                              const std::vector<std::vector<cv::Point2d>> &text_rows) {
+                              const std::vector<std::vector<cv::Point2d>> &text_rows,
+                              bool detailed) {
     const detail::FitCheckpoints check(checkpoint);
     check();
     if ((crinkled && !*crinkled) || rules.size() < 2)
         return model;
-    auto relief = staffLineConstraints(staves);
+    auto relief = staffLineConstraints(staves, detailed);
     int staff_count = static_cast<int>(staves.size());
     json corrected_endpoints = json::array();
     auto boundaryCrossing = [&](const StaffTrace &staff, cv::Point2d endpoint,
@@ -2580,8 +2787,9 @@ PageModel refinePageWithRules(const PageModel &model, const std::vector<StaffTra
         broad.diagnostics["line_residual_p95_px"] = broad.diagnostics["base_line_residual_p95_px"];
     }
     broad.rebuild();
-    auto candidate = fitRelief(broad, relief.points, relief.ids, relief.axes, image_size,
-                               relief.targets, relief.held_out, crinkled && *crinkled, checkpoint);
+    auto candidate =
+        fitRelief(broad, relief.points, relief.ids, relief.axes, image_size, relief.targets,
+                  relief.held_out, crinkled && *crinkled, checkpoint, detailed);
     auto directionScore = [&](const PageModel &surface, int orientation, bool only_rules) {
         return lineSpread(surface, relief, model.pixel_scale, [&](size_t i) {
             return relief.held_out[i] && relief.axes[i] == orientation &&
@@ -2644,7 +2852,7 @@ PageModel refinePageWithRules(const PageModel &model, const std::vector<StaffTra
         if (row_count > 0) {
             const auto textual =
                 fitRelief(broad, with_text.points, with_text.ids, with_text.axes, image_size,
-                          with_text.targets, with_text.held_out, true, checkpoint);
+                          with_text.targets, with_text.held_out, true, checkpoint, detailed);
             const double scale = model.pixel_scale,
                          text_before = textSpread(candidate, with_text, scale, first_row),
                          text_after = textSpread(textual, with_text, scale, first_row),
@@ -2694,12 +2902,12 @@ PageModel refinePageWithRules(const PageModel &model, const std::vector<StaffTra
 PageModel refinePageWithTextRows(const PageModel &model, const std::vector<StaffTrace> &staves,
                                  const std::vector<std::vector<cv::Point2d>> &rows,
                                  cv::Size image_size, std::optional<bool> crinkled,
-                                 const FitCheckpoint &checkpoint) {
+                                 const FitCheckpoint &checkpoint, bool detailed) {
     const detail::FitCheckpoints check(checkpoint);
     check();
     if ((crinkled && !*crinkled) || rows.empty())
         return model;
-    auto relief = staffLineConstraints(staves);
+    auto relief = staffLineConstraints(staves, detailed);
     const int staff_count = static_cast<int>(staves.size());
     int endpoints_seen = 0;
     for (const auto &staff : staves)
@@ -2724,7 +2932,7 @@ PageModel refinePageWithTextRows(const PageModel &model, const std::vector<Staff
         broad.diagnostics.erase(key);
     broad.rebuild();
     const auto candidate = fitRelief(broad, relief.points, relief.ids, relief.axes, image_size,
-                                     relief.targets, relief.held_out, true, checkpoint);
+                                     relief.targets, relief.held_out, true, checkpoint, detailed);
     const double text_before = textSpread(model, relief, model.pixel_scale, first_row),
                  text_after = textSpread(candidate, relief, model.pixel_scale, first_row),
                  staves_before = staffSpread(model, relief, model.pixel_scale, staff_count),

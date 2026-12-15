@@ -76,7 +76,7 @@ fs::path spread(const fs::path &path) {
 
 AnalysisOptions noAutoCorrection() {
     AnalysisOptions options;
-    options.auto_correction = false;
+    options.correction = Correction::None;
     options.orientation = 0;
     return options;
 }
@@ -129,6 +129,22 @@ void forget(json &value, const char *key) {
             forget(item, key);
 }
 
+void asReleased(json &value) {
+    if (value.is_object()) {
+        if (const auto found = value.find("correction"); found != value.end()) {
+            if (found->is_string())
+                value["auto_correction"] = *found != "none";
+            else if (*found == 2)
+                value["music"] = 3;
+            value.erase("correction");
+        }
+        for (auto &item : value.items())
+            asReleased(item.value());
+    } else if (value.is_array())
+        for (auto &item : value)
+            asReleased(item);
+}
+
 void checkOpened(const fs::path &folder) {
     const auto photo = photographedPage(folder / "askew.png");
     auto options = noAutoCorrection();
@@ -147,7 +163,7 @@ void checkOpened(const fs::path &folder) {
     require(page.controls.empty(), "a page with No Auto-Correction has handles it did not observe");
     require(document.assessment.value("reason", "") == "no_auto_correction",
             "No Auto-Correction was not the document's reason to pass the photograph through");
-    require(!document.options.auto_correction && document.options.page_count == 2,
+    require(!corrects(document.options) && document.options.page_count == 2,
             "the document did not keep its options");
     require(asPhotographed(document), "a page with No Auto-Correction is not the photograph");
     const auto size = analysisSize(document);
@@ -175,7 +191,7 @@ void checkOpened(const fs::path &folder) {
         refused = true;
     }
     require(refused, "the analysis took music on a blank photograph");
-    music.auto_correction = false;
+    music.correction = Correction::None;
     const auto uncorrected = openDocument(blank, music);
     require(uncorrected.pages.size() == 1 && detail::withoutAutoCorrection(uncorrected.pages[0]),
             "No Auto-Correction failed where the analysis would have");
@@ -297,11 +313,11 @@ void checkCorrections(const fs::path &folder) {
     const auto session = folder / "corrected.dewarper";
     saveSession(session, corrected);
     const auto saved = readProjectJson(session);
-    require(saved.value("version", 0) == 5 &&
-                saved.at("analysis").value("auto_correction", true) == false,
-            "a session did not record No Auto-Correction");
+    require(saved.value("version", 0) == 6 &&
+                saved.at("analysis").value("correction", "") == "none",
+            "a session did not record Correction type None");
     const auto restored = loadSession(session);
-    require(!restored.options.auto_correction && restored.pages.size() == 1 &&
+    require(!corrects(restored.options) && restored.pages.size() == 1 &&
                 detail::withoutAutoCorrection(restored.pages[0]) &&
                 restored.pages[0].controls.size() == corrected.pages[0].controls.size() &&
                 onReferenceCorners(restored, photo.corners, .05),
@@ -309,7 +325,7 @@ void checkCorrections(const fs::path &folder) {
     const auto plain_session = folder / "as-is.dewarper";
     saveSession(plain_session, document);
     const auto plain = loadSession(plain_session);
-    require(!plain.options.auto_correction && plain.pages[0].controls.empty() &&
+    require(!corrects(plain.options) && plain.pages[0].controls.empty() &&
                 detail::withoutAutoCorrection(plain.pages[0]) && asPhotographed(plain) &&
                 automaticControlPoints(plain, 0) && !controlPointsClearable(plain, 0),
             "a session did not keep a page with No Auto-Correction as it is");
@@ -331,42 +347,70 @@ void checkProjects(const fs::path &folder) {
     PendingImage waiting;
     waiting.source = fs::absolute(photographedPage(folder / "project-waiting.png", -20).path);
     waiting.applied_settings = settingsDraftOf(noAutoCorrection(), RenderOptions{});
-    require(waiting.applied_settings->music == 3 &&
-                !draftAnalysis(*waiting.applied_settings).auto_correction,
-            "No Auto-Correction is not the Content choice 3");
+    require(waiting.applied_settings->correction == 2 && waiting.applied_settings->music == 0 &&
+                !corrects(draftAnalysis(*waiting.applied_settings)),
+            "No Auto-Correction is not the Correction choice 2");
     project.pending_images.push_back(waiting);
     project.storePendingImages();
     ProjectDefaults defaults;
     defaults.analysis = noAutoCorrection();
     initializeProjectDefaults(project, defaults);
-    require(project.gui_state.at("import_defaults").value("music", -1) == 3,
-            "the import defaults did not record No Auto-Correction");
+    require(project.gui_state.at("import_defaults").value("correction", -1) == 2 &&
+                project.gui_state.at("import_defaults").value("music", -1) == 0,
+            "the import defaults did not record Correction type None");
     const auto file = folder / "uncorrected.dewarper";
     saveProject(file, project);
     const auto saved = readProjectJson(file);
-    require(saved.value("version", 0) == 5, "a project was not saved as version 5");
+    require(saved.value("version", 0) == 6, "a project was not saved as version 6");
     const BatchProject loaded(loadProject(file));
-    require(!loaded.images.at(0).analysisOptions(0).auto_correction &&
-                !loaded.images[0].document->options.auto_correction &&
-                loaded.images.at(1).analysisOptions(0).auto_correction,
+    require(!corrects(loaded.images.at(0).analysisOptions(0)) &&
+                !corrects(loaded.images[0].document->options) &&
+                corrects(loaded.images.at(1).analysisOptions(0)),
             "a project did not keep its images' Content");
     require(onReferenceCorners(*loaded.images[0].document, photo.corners, .05),
             "a project did not keep the rectangle of an image with No Auto-Correction");
     require(loaded.pending_images.size() == 1 && loaded.pending_images[0].applied_settings &&
-                loaded.pending_images[0].applied_settings->music == 3,
+                loaded.pending_images[0].applied_settings->correction == 2,
             "a project did not keep a waiting image's No Auto-Correction");
-    require(!importSettings(loaded, loaded.pending_images[0]).analysis.auto_correction,
+    require(!corrects(importSettings(loaded, loaded.pending_images[0]).analysis),
             "a waiting image is not corrected with its No Auto-Correction");
     {
         BatchProject defaults_only;
         defaults_only.gui_state = loaded.gui_state;
         PendingImage plain;
         plain.source = waiting.source;
-        require(!importSettings(defaults_only, plain).analysis.auto_correction,
+        require(!corrects(importSettings(defaults_only, plain).analysis),
                 "the import defaults' No Auto-Correction is not taken");
     }
 
+    auto released = saved;
+    asReleased(released);
+    released["version"] = 5;
+    const auto released_file = folder / "released.dewarper";
+    writeProjectJson(released_file, released);
+    const BatchProject reopened(loadProject(released_file));
+    require(!corrects(reopened.images.at(0).analysisOptions(0)) &&
+                corrects(reopened.images.at(1).analysisOptions(0)) &&
+                reopened.images[1].analysisOptions(0).correction == Correction::Full,
+            "a project of 1.0 did not keep its images' No Auto-Correction as Correction type None");
+    require(reopened.pending_images.size() == 1 &&
+                reopened.pending_images[0].applied_settings->correction == 2 &&
+                reopened.pending_images[0].applied_settings->music == 0 &&
+                !corrects(importSettings(reopened, reopened.pending_images[0]).analysis),
+            "a waiting image's Content No Auto-Correction of 1.0 is not Correction type None");
+    {
+        BatchProject defaults_only;
+        defaults_only.gui_state = reopened.gui_state;
+        PendingImage plain;
+        plain.source = waiting.source;
+        const auto taken = importSettings(defaults_only, plain).analysis;
+        require(!corrects(taken) && !taken.music,
+                "the import defaults' Content No Auto-Correction of 1.0 is not Correction type "
+                "None and Content Automatic");
+    }
+
     auto older = saved;
+    forget(older, "correction");
     forget(older, "auto_correction");
     older["version"] = 3;
     const auto older_file = folder / "older.dewarper";
@@ -374,14 +418,14 @@ void checkProjects(const fs::path &folder) {
     SettingDefaults uncorrecting;
     uncorrecting.analysis = noAutoCorrection();
     const auto opened = loadProject(older_file, {}, uncorrecting);
-    require(opened.images.at(1).analysisOptions(0).auto_correction &&
-                opened.images[1].document->options.auto_correction,
+    require(corrects(opened.images.at(1).analysisOptions(0)) &&
+                corrects(opened.images[1].document->options),
             "an image of a project saved before No Auto-Correction lost its correction");
     auto unrecorded = older;
     forget(unrecorded["images"][1], "music");
     writeProjectJson(older_file, unrecorded);
     const auto defaulted = loadProject(older_file, {}, uncorrecting);
-    require(!defaulted.images.at(1).analysisOptions(0).auto_correction,
+    require(!corrects(defaulted.images.at(1).analysisOptions(0)),
             "a Content a project does not record did not take the default");
 }
 
@@ -415,11 +459,11 @@ void checkProjectChanges(const fs::path &folder) {
     };
     const auto framed = cropCorners(*image.document);
     auto options = image.analysisOptions(0);
-    options.auto_correction = false;
+    options.correction = Correction::None;
     reanalyzeProjectPage(image, 0, options);
     const auto &uncorrected = *image.document;
     require(uncorrected.pages.size() == 1 && detail::withoutAutoCorrection(uncorrected.pages[0]) &&
-                !uncorrected.options.auto_correction && !image.analysisOptions(0).auto_correction &&
+                !corrects(uncorrected.options) && !corrects(image.analysisOptions(0)) &&
                 asPhotographed(uncorrected),
             "an image given No Auto-Correction is not the photograph");
     require(uncorrected.pages[0].custom_crop && uncorrected.pages[0].custom_crop_active,
@@ -433,11 +477,11 @@ void checkProjectChanges(const fs::path &folder) {
                     "the custom crop of an image given No Auto-Correction lost its content");
         }
     }
-    options.auto_correction = true;
+    options.correction = Correction::Full;
     reanalyzeProjectPage(image, 0, options);
     const auto &again = *image.document;
     require(again.pages.size() == 1 && !detail::withoutAutoCorrection(again.pages[0]) &&
-                again.options.auto_correction && image.analysisOptions(0).auto_correction,
+                corrects(again.options) && corrects(image.analysisOptions(0)),
             "an image was not corrected automatically after No Auto-Correction");
     for (const cv::Point2d source : {cv::Point2d(300., 300.), cv::Point2d(600., 900.)})
         require(cv::norm(sourceToPage(again, 0, source) - sourceToPage(fresh, 0, source)) < 1e-6,
@@ -455,7 +499,7 @@ void checkProjectChanges(const fs::path &folder) {
     facing.setPageEnabled(0, false);
     const auto spread_before = facing.document;
     auto uncorrect = facing.analysisOptions(1);
-    uncorrect.auto_correction = false;
+    uncorrect.correction = Correction::None;
     require(!correctsWholeImage(facing, 1, uncorrect),
             "No Auto-Correction of a page of a spread is the whole image's");
     reanalyzeProjectPage(facing, 1, uncorrect);
@@ -463,9 +507,8 @@ void checkProjectChanges(const fs::path &folder) {
     require(facing.document->pages.size() == 2 && facing.page_analysis.size() == 2 &&
                 facing.renderOptions(1).quarter_turns == 1 && !facing.pageEnabled(0) &&
                 detail::withoutAutoCorrection(facing.document->pages[1]) &&
-                !facing.analysisOptions(1).auto_correction &&
-                facing.analysisOptions(0).auto_correction &&
-                facing.document->options.auto_correction &&
+                !corrects(facing.analysisOptions(1)) && corrects(facing.analysisOptions(0)) &&
+                corrects(facing.document->options) &&
                 region == spread_before->pages[1].model.diagnostics.at("source_region"),
             "a page of a spread given No Auto-Correction is not that page's own region as it is");
     require(sameRenderedPage(*spread_before, *facing.document, 0) &&
@@ -483,7 +526,7 @@ void checkProjectChanges(const fs::path &folder) {
                 "region");
     }
     auto correct = facing.analysisOptions(1);
-    correct.auto_correction = true;
+    correct.correction = Correction::Full;
     reanalyzeProjectPage(facing, 1, correct);
     require(facing.document->pages.size() == 2 && facing.page_analysis.size() == 2 &&
                 facing.renderOptions(1).quarter_turns == 1 &&
@@ -492,7 +535,7 @@ void checkProjectChanges(const fs::path &folder) {
             "a page of a spread corrected automatically again is not fitted alone");
 
     auto turned = image.analysisOptions(0);
-    turned.auto_correction = false;
+    turned.correction = Correction::None;
     turned.orientation.reset();
     reanalyzeProjectPage(image, 0, turned);
     require(image.document->pages.size() == 1 && !image.document->options.orientation &&

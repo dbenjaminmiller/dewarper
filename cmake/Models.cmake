@@ -25,9 +25,9 @@ function(dewarper_check_models folder)
     endif()
     list(APPEND checked "${record}")
     list(APPEND names "${name}")
-    file(COPY "${file}" DESTINATION "${CMAKE_BINARY_DIR}/models"
+    file(COPY "${file}" DESTINATION "${PROJECT_BINARY_DIR}/models"
       FILE_PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ)
-    list(APPEND files "${CMAKE_BINARY_DIR}/models/${name}.onnx")
+    list(APPEND files "${PROJECT_BINARY_DIR}/models/${name}.onnx")
   endforeach()
   set(DEWARPER_MODELS_CHECKED "${checked}" CACHE INTERNAL "The models' files as last checked")
   set(DEWARPER_MODEL_NAMES "${names}" PARENT_SCOPE)

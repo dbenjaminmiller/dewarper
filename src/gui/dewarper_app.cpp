@@ -168,6 +168,7 @@ bool DewarperApp::OnInit() {
 #endif
     dewarper::gui::setUpTranslations();
     dewarper::gui::upgradeOrientationDefault();
+    dewarper::gui::upgradeContentDefault();
 #if defined(__WXMSW__) && wxCHECK_VERSION(3, 3, 0)
     SetAppearance(Appearance::System);
 #endif

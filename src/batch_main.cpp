@@ -4,14 +4,11 @@
 #include "dewarper/export_policy.hpp"
 #include "dewarper/project_batch.hpp"
 #include <nlohmann/json.hpp>
-#include <algorithm>
-#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <mutex>
-#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -122,105 +119,11 @@ void warn(const Message &message) {
     std::lock_guard<std::mutex> lock(output_mutex);
     std::cerr << line << '\n';
 }
-PipelineCallbacks warningCallbacks(const std::string &name) {
+PipelineCallbacks reportingCallbacks() {
     PipelineCallbacks callbacks;
-    callbacks.warning = [name](const Message &message) { warn(message.about(name)); };
+    callbacks.progress = [](const Message &message) { progress(message); };
+    callbacks.warning = [](const Message &message) { warn(message); };
     return callbacks;
-}
-Message notAnImage(const fs::path &file) {
-    return Message("%s did not load as an image file. Skipping.", file.u8string());
-}
-
-struct Corrections {
-    std::size_t problems = 0;
-    std::size_t skipped = 0;
-};
-
-Corrections correctPendingImages(BatchProject &project, int jobs, bool skip_non_images,
-                                 bool ignore_thumbnails) {
-    std::atomic<std::size_t> problems{0}, skipped{0};
-    std::set<SourceKey> left_out;
-    std::mutex left_out_mutex;
-    const auto skipImage = [&](const fs::path &source, std::size_t frame,
-                               const std::exception &error, const std::string &name) {
-        if (dynamic_cast<const NotAnImage *>(&error)) {
-            warn(notAnImage(source));
-        } else {
-            warn(describe(error).about(name));
-            ++problems;
-            ++skipped;
-        }
-        std::lock_guard<std::mutex> lock(left_out_mutex);
-        left_out.insert({source, frame});
-    };
-    std::vector<PendingImage> listing;
-    std::map<fs::path, std::shared_ptr<const SourceInspection>> inspections;
-    for (const auto &pending : project.pending_images) {
-        if (pending.inspected)
-            continue;
-        try {
-            const auto inspected = inspectImageSource(pending.source, ignore_thumbnails);
-            inspections[pending.source] = inspected;
-            const auto &frames = inspected->frames();
-            for (const auto frame : frames)
-                listing.push_back({pending.source, frame, frames.size(), true});
-        } catch (const std::exception &error) {
-            const auto name = pending.source.filename().u8string();
-            if (skip_non_images)
-                skipImage(pending.source, pending.frame, error, name);
-            else
-                warn(describe(error).about(name));
-        }
-    }
-    expandPendingImages(project, listing);
-    for (auto &pending : project.pending_images)
-        if (const auto found = inspections.find(pending.source); found != inspections.end())
-            pending.inspection = found->second;
-    std::vector<PendingImage> waiting;
-    for (const auto &pending : project.pending_images)
-        if (pending.inspected && !left_out.count(pending.key()))
-            waiting.push_back(pending);
-    std::vector<std::optional<ProjectImage>> corrected(waiting.size());
-    forEachConcurrently(waiting.size(), jobs, [&](std::size_t i) {
-        const auto &pending = waiting[i];
-        const auto name = pending.frame_count > 1
-                              ? Message("%s (TIFF page %zu)", pending.source.filename().u8string(),
-                                        pending.frame + 1)
-                                    .text()
-                              : pending.source.filename().u8string();
-        std::optional<InputImage> decoded;
-        ImportSettings settings;
-        try {
-            settings = importSettings(project, pending);
-            decoded = readImage(pending.source, pending.frame, settings.analysis.orientation,
-                                pending.inspection.get());
-        } catch (const std::exception &error) {
-            if (skip_non_images)
-                skipImage(pending.source, pending.frame, error, name);
-            else {
-                warn(describe(error).about(name));
-                ++problems;
-            }
-            return;
-        }
-        try {
-            progress(Message("Correcting %s…", name));
-            corrected[i] =
-                correctImage(std::move(*decoded), pending.key(), settings, warningCallbacks(name));
-        } catch (const std::exception &error) {
-            warn(describe(error).about(name));
-            ++problems;
-        }
-    });
-    project.pending_images.erase(
-        std::remove_if(project.pending_images.begin(), project.pending_images.end(),
-                       [&](const PendingImage &pending) { return left_out.count(pending.key()); }),
-        project.pending_images.end());
-    for (std::size_t i = 0; i < waiting.size(); ++i)
-        if (corrected[i])
-            mergeCorrectedImage(project, *corrected[i], waiting[i].applied_settings);
-    sortProjectImages(project);
-    return {problems.load(), skipped.load()};
 }
 
 std::size_t exportProject(const BatchProject &project, int jobs, bool gpu,
@@ -229,17 +132,12 @@ std::size_t exportProject(const BatchProject &project, int jobs, bool gpu,
     plan_callbacks.warning = [](const Message &message) { warn(message); };
     auto plan = planExport(project, [](const SourceKey &) { return true; }, plan_callbacks);
     plan.gpu = gpu;
-    std::atomic<std::size_t> pages{0}, skipped{plan.skipped};
+    std::size_t pages = 0, skipped = plan.skipped;
     std::vector<fs::path> files;
-    std::mutex files_mutex;
-    forEachConcurrently(plan.jobs.size(), jobs, [&](std::size_t i) {
-        const auto &job = plan.jobs[i];
-        progress(Message("Exporting %s…", job.name()));
-        PipelineCallbacks callbacks;
-        callbacks.warning = [](const Message &message) { warn(message); };
-        if (show_notes)
-            callbacks.note = [](const Message &message) { progress(message); };
-        const auto outcome = exportPlannedImage(project, plan, job, callbacks);
+    auto callbacks = reportingCallbacks();
+    if (show_notes)
+        callbacks.note = [](const Message &message) { progress(message); };
+    const auto record = [&](const ExportJob &job, const ExportOutcome &outcome) {
         if (outcome.too_large)
             warn(Message::fromTable(cli::oversized_output_warning).about(job.name()));
         if (outcome.write_failure)
@@ -247,12 +145,12 @@ std::size_t exportProject(const BatchProject &project, int jobs, bool gpu,
         if (!outcome.skipped)
             pages += outcome.files.size();
         skipped += outcome.skipped;
-        std::lock_guard<std::mutex> lock(files_mutex);
         files.insert(files.end(), outcome.files.begin(), outcome.files.end());
         std::lock_guard<std::mutex> output(output_mutex);
         for (const auto &file : outcome.files)
             std::cout << Message("Wrote %s", json(file.u8string()).dump()).text() << '\n';
-    });
+    };
+    exportPlannedImages(project, plan, jobs, callbacks, record);
     progress(exportSummary(pages, skipped + skipped_files, files));
     return skipped;
 }
@@ -261,8 +159,8 @@ std::size_t processProject(BatchProject &project, int jobs, bool skip_non_images
                            bool ignore_thumbnails, bool gpu,
                            const RenderOptions *command_line = nullptr,
                            std::size_t skipped_files = 0) {
-    const auto [problems, skipped] =
-        correctPendingImages(project, jobs, skip_non_images, ignore_thumbnails);
+    const auto [problems, skipped] = correctPendingImages(project, jobs, skip_non_images,
+                                                          ignore_thumbnails, reportingCallbacks());
     if (project.images.empty() && project.pending_images.empty())
         return problems;
     if (command_line)
@@ -323,7 +221,7 @@ int main(int argc, char **argv) {
             if (!regular || !std::ifstream(file, std::ios::binary)) {
                 const bool unreadable = regular || (status && !missing);
                 warn(unreadable ? Message("File appears unreadable.").about(file.u8string())
-                                : notAnImage(file));
+                                : notAnImageWarning(file));
                 problems += !unreadable;
                 ++skipped_files;
                 continue;

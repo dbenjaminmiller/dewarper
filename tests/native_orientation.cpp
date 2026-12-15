@@ -96,8 +96,10 @@ int main(int argc, char **argv) {
         if (argc > 1) {
             for (int i = 1; i < argc; ++i) {
                 const auto raw = readImage(argv[i], 0, 0);
+                const auto found = detectOrientation(raw.bgr);
                 std::cout << nlohmann::json({{"input", argv[i]},
-                                             {"quarter_turns", detectQuarterTurn(raw.bgr)}})
+                                             {"quarter_turns", found.quarter_turns},
+                                             {"script", scriptName(found.script)}})
                                  .dump()
                           << '\n';
             }
@@ -198,6 +200,11 @@ int main(int argc, char **argv) {
         options.music = false;
         options.crinkled = false;
         options.page_count = 1;
+        auto scripted = decoded;
+        scripted.script = TextScript::Hangul;
+        saveSession(session_path, openDocument(std::move(scripted), source, options));
+        require(loadSession(session_path).image.script == TextScript::Hangul,
+                "a saved project lost the script its page was read in");
         auto document = openDocument(source, options);
         saveSession(session_path, document);
         const auto reopened = loadSession(session_path);

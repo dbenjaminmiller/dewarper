@@ -16,6 +16,7 @@ class PageModel {
     double curvature = 0., skew = 0., pixel_scale = 1.;
     double bend_rate = 0., radial = 0., aspect = 1., camera_skew = 0.;
     double twist = 0., taper = 0., axis_tilt = 0.;
+    double height_scale = 1.; // output height over the flat page's
     std::array<double, 4> music_bounds{0., 0., 1., 1.};
     nlohmann::json diagnostics = nlohmann::json::object();
     cv::Mat height_grid; // rows v, columns u
@@ -60,23 +61,26 @@ class PageModel {
     struct Cache;
     std::shared_ptr<const Cache> cache_;
 };
+PageModel flatPage(const PageModel &model);
 PageModel fitPage(const std::vector<StaffTrace> &staves, cv::Size image_size,
                   std::optional<bool> crinkled = std::nullopt,
                   std::optional<cv::Point2d> camera_center = std::nullopt,
                   std::optional<double> focal_prior = std::nullopt,
-                  const FitCheckpoint &checkpoint = {}, double bend_rate_limit = 12.);
+                  const FitCheckpoint &checkpoint = {}, double bend_rate_limit = 12.,
+                  bool detailed = false, std::optional<double> lens = std::nullopt);
 PageModel fitRelief(const PageModel &base, const std::vector<cv::Point2d> &points,
                     const std::vector<int> &line_ids, const std::vector<int> &axes,
                     cv::Size image_size, const std::vector<double> &target_coordinates = {},
                     const std::vector<uint8_t> &validation_mask = {}, bool force = false,
-                    const FitCheckpoint &checkpoint = {});
+                    const FitCheckpoint &checkpoint = {}, bool detailed = false);
 PageModel refinePageWithRules(const PageModel &model, const std::vector<StaffTrace> &staves,
                               const std::vector<std::vector<cv::Point2d>> &rules,
                               cv::Size image_size, std::optional<bool> crinkled = std::nullopt,
                               const FitCheckpoint &checkpoint = {},
-                              const std::vector<std::vector<cv::Point2d>> &text_rows = {});
+                              const std::vector<std::vector<cv::Point2d>> &text_rows = {},
+                              bool detailed = false);
 PageModel refinePageWithTextRows(const PageModel &model, const std::vector<StaffTrace> &staves,
                                  const std::vector<std::vector<cv::Point2d>> &rows,
                                  cv::Size image_size, std::optional<bool> crinkled = std::nullopt,
-                                 const FitCheckpoint &checkpoint = {});
+                                 const FitCheckpoint &checkpoint = {}, bool detailed = false);
 } // namespace dewarper

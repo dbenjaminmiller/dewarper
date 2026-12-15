@@ -98,6 +98,7 @@ SourceKey sourceKey(const Document &document) {
 
 json settingsJson(const SettingsDraft &draft) {
     json entry = {{"pages", draft.pages},
+                  {"correction", draft.correction},
                   {"music", draft.music},
                   {"crinkles", draft.crinkles},
                   {"orientation", draft.orientation},
@@ -116,7 +117,12 @@ SettingsDraft settingsFromJson(const json &entry, const SettingsDraft &defaults)
     draft.pages = entry.value("pages", defaults.pages);
     if (draft.pages == kManualPages && entry.contains("page_boundary"))
         draft.boundary = detail::boundaryFromJson(entry.at("page_boundary"));
+    draft.correction = entry.value("correction", defaults.correction);
     draft.music = entry.value("music", defaults.music);
+    if (draft.music == kUncorrectedContent) {
+        draft.correction = static_cast<int>(Correction::None);
+        draft.music = 0;
+    }
     draft.crinkles = entry.value("crinkles", defaults.crinkles);
     draft.orientation = detail::savedOrientation(entry, defaults.orientation);
     const auto numberText = [&](const char *key, const std::string &fallback) {
@@ -146,6 +152,7 @@ SettingsDraft settingsDraftOf(const AnalysisOptions &analysis, const RenderOptio
     const auto choice = [](const std::optional<bool> &flag) { return flag ? (*flag ? 1 : 2) : 0; };
     auto draft = settingsFromJson(
         {{"pages", pagesChoice(analysis)},
+         {"correction", correctionChoice(analysis)},
          {"music", contentChoice(analysis)},
          {"crinkles", choice(analysis.crinkled)},
          {"analysis_size", analysis.analysis_size},
@@ -186,6 +193,7 @@ std::optional<int> wholeNumber(const std::string &text) {
 AnalysisOptions draftAnalysis(const SettingsDraft &draft) {
     AnalysisOptions options;
     setPagesChoice(options, draft.pages, draft.boundary);
+    setCorrectionChoice(options, draft.correction);
     setContentChoice(options, draft.music);
     if (draft.crinkles)
         options.crinkled = draft.crinkles == 1;
@@ -400,6 +408,7 @@ void initializeProjectDefaults(BatchProject &project, const ProjectDefaults &def
     const auto &analysis = defaults.analysis;
     const auto &rendering = defaults.rendering;
     const json values = {{"pages", analysis.page_count.value_or(0)},
+                         {"correction", correctionChoice(analysis)},
                          {"music", contentChoice(analysis)},
                          {"crinkled", analysis.crinkled ? (*analysis.crinkled ? 1 : 2) : 0},
                          {"analysis_size", analysis.analysis_size},
@@ -418,6 +427,10 @@ void initializeProjectDefaults(BatchProject &project, const ProjectDefaults &def
     auto &recorded = gui_state["import_defaults"];
     recorded["orientation"] = detail::savedOrientation(recorded, orientationChoice(analysis));
     recorded.erase("detect_orientation");
+    if (recorded.value("music", 0) == kUncorrectedContent) {
+        recorded["music"] = 0;
+        recorded["correction"] = static_cast<int>(Correction::None);
+    }
     for (const auto &[key, value] : values.items())
         if (!recorded.contains(key))
             recorded[key] = value;
@@ -432,6 +445,7 @@ ImportSettings importSettings(const Project &project, const PendingImage &image)
     auto &analysis = settings.analysis;
     if (const int pages = defaults.value("pages", built_in.page_count.value_or(0)))
         analysis.page_count = pages;
+    setCorrectionChoice(analysis, defaults.value("correction", 0));
     setContentChoice(analysis, defaults.value("music", 0));
     if (const int crinkles = defaults.value("crinkled", 0))
         analysis.crinkled = crinkles == 1;
@@ -580,6 +594,115 @@ std::vector<std::size_t> sortProjectImages(BatchProject &project) {
     if (project.active_image < new_index.size())
         project.active_image = new_index[project.active_image];
     return new_index;
+}
+
+Message notAnImageWarning(const fs::path &file) {
+    return Message("%s did not load as an image file. Skipping.", file.u8string());
+}
+
+Corrections correctPendingImages(BatchProject &project, int jobs, bool skip_non_images,
+                                 bool ignore_thumbnails, const PipelineCallbacks &given) {
+    std::mutex callback_mutex;
+    const auto callbacks = detail::serializedCallbacks(given, callback_mutex);
+    const auto warn = [&](const Message &message) {
+        if (callbacks.warning)
+            callbacks.warning(message);
+    };
+    std::atomic<std::size_t> problems{0}, skipped{0};
+    std::set<SourceKey> left_out;
+    std::mutex left_out_mutex;
+    const auto skipImage = [&](const fs::path &source, std::size_t frame,
+                               const std::exception &error, const std::string &name) {
+        if (dynamic_cast<const NotAnImage *>(&error)) {
+            warn(notAnImageWarning(source));
+        } else {
+            warn(describe(error).about(name));
+            ++problems;
+            ++skipped;
+        }
+        std::lock_guard<std::mutex> lock(left_out_mutex);
+        left_out.insert({source, frame});
+    };
+    std::vector<PendingImage> listing;
+    std::map<fs::path, std::shared_ptr<const SourceInspection>> inspections;
+    for (const auto &pending : project.pending_images) {
+        if (pending.inspected)
+            continue;
+        detail::checkCancelled(callbacks);
+        try {
+            const auto inspected = inspectImageSource(pending.source, ignore_thumbnails);
+            inspections[pending.source] = inspected;
+            const auto &frames = inspected->frames();
+            for (const auto frame : frames) {
+                auto &listed = listing.emplace_back();
+                listed.source = pending.source;
+                listed.frame = frame;
+                listed.frame_count = frames.size();
+                listed.inspected = true;
+            }
+        } catch (const std::exception &error) {
+            const auto name = pending.source.filename().u8string();
+            if (skip_non_images)
+                skipImage(pending.source, pending.frame, error, name);
+            else
+                warn(describe(error).about(name));
+        }
+    }
+    expandPendingImages(project, listing);
+    for (auto &pending : project.pending_images)
+        if (const auto found = inspections.find(pending.source); found != inspections.end())
+            pending.inspection = found->second;
+    std::vector<PendingImage> waiting;
+    for (const auto &pending : project.pending_images)
+        if (pending.inspected && !left_out.count(pending.key()))
+            waiting.push_back(pending);
+    std::vector<std::optional<ProjectImage>> corrected(waiting.size());
+    forEachConcurrently(waiting.size(), jobs, [&](std::size_t i) {
+        const auto &pending = waiting[i];
+        const auto name = pending.frame_count > 1
+                              ? Message("%s (TIFF page %zu)", pending.source.filename().u8string(),
+                                        pending.frame + 1)
+                                    .text()
+                              : pending.source.filename().u8string();
+        PipelineCallbacks scoped;
+        scoped.cancelled = callbacks.cancelled;
+        scoped.warning = [&](const Message &message) { warn(message.about(name)); };
+        std::optional<InputImage> decoded;
+        ImportSettings settings;
+        try {
+            settings = importSettings(project, pending);
+            decoded = readImage(pending.source, pending.frame, settings.analysis.orientation,
+                                pending.inspection.get(), [&] { detail::checkCancelled(scoped); });
+        } catch (const OperationCancelled &) {
+            throw;
+        } catch (const std::exception &error) {
+            if (skip_non_images)
+                skipImage(pending.source, pending.frame, error, name);
+            else {
+                warn(describe(error).about(name));
+                ++problems;
+            }
+            return;
+        }
+        try {
+            detail::progress(callbacks, Message("Correcting %s…", name));
+            corrected[i] = correctImage(std::move(*decoded), pending.key(), settings, scoped);
+        } catch (const OperationCancelled &) {
+            throw;
+        } catch (const std::exception &error) {
+            warn(describe(error).about(name));
+            ++problems;
+        }
+    });
+    project.pending_images.erase(
+        std::remove_if(project.pending_images.begin(), project.pending_images.end(),
+                       [&](const PendingImage &pending) { return left_out.count(pending.key()); }),
+        project.pending_images.end());
+    for (std::size_t i = 0; i < waiting.size(); ++i)
+        if (corrected[i])
+            mergeCorrectedImage(project, *corrected[i], waiting[i].applied_settings);
+    sortProjectImages(project);
+    return {problems.load(), skipped.load()};
 }
 
 ProjectImage unwarpedExportImage(const Document &source, std::size_t page,
@@ -877,6 +1000,14 @@ fs::path imageOutputPath(const Document &document) {
     return defaultOutputPath(source);
 }
 
+fs::path pageOutputPath(const fs::path &output, std::size_t pages, std::size_t page) {
+    return detail::pageOutputPath(output, pages == 2, page);
+}
+
+fs::path originalOutputPath(const fs::path &output) {
+    return detail::withStemSuffix(output, ".original");
+}
+
 std::vector<std::string> processingWarnings(const Project &project, const ProjectImage &image,
                                             std::size_t page) {
     const auto key = cropModeKey(image, page);
@@ -1046,8 +1177,7 @@ ExportPlan planExport(const BatchProject &project,
             job.image = image;
             job.destination =
                 plan.names->reserve(folder / imageOutputPath(source).filename(), &image);
-            job.original =
-                plan.names->reserve(detail::withStemSuffix(job.destination, ".original"));
+            job.original = plan.names->reserve(originalOutputPath(job.destination));
             for (std::size_t page = 0; page < source.pages.size(); ++page) {
                 if (!image.pageEnabled(page))
                     continue;
@@ -1100,8 +1230,7 @@ void exportPendingRecovery(const BatchProject &project, const ExportPlan &plan,
     source.source_frame_count = pending.frame_count;
     const auto folder = exportDirectory(project, source);
     createExportFolder(folder);
-    const auto original =
-        detail::withStemSuffix(folder / imageOutputPath(source).filename(), ".original");
+    const auto original = originalOutputPath(folder / imageOutputPath(source).filename());
     std::optional<fs::path> original_tiff;
     const auto originalTiff = [&] {
         if (!original_tiff)
@@ -1221,6 +1350,22 @@ ExportOutcome exportPlannedImage(const BatchProject &project, const ExportPlan &
     }
     outcome.partial = outcome.skipped && !outcome.files.empty();
     return outcome;
+}
+
+void exportPlannedImages(
+    const BatchProject &project, const ExportPlan &plan, int jobs, const PipelineCallbacks &given,
+    const std::function<void(const ExportJob &, const ExportOutcome &)> &exported) {
+    std::mutex callback_mutex;
+    const auto callbacks = detail::serializedCallbacks(given, callback_mutex);
+    auto job_callbacks = callbacks;
+    job_callbacks.progress = nullptr;
+    forEachConcurrently(plan.jobs.size(), jobs, [&](std::size_t i) {
+        const auto &job = plan.jobs[i];
+        detail::progress(callbacks, Message("Exporting %s…", job.name()));
+        const auto outcome = exportPlannedImage(project, plan, job, job_callbacks);
+        std::lock_guard<std::mutex> lock(callback_mutex);
+        exported(job, outcome);
+    });
 }
 
 Message exportSummary(std::size_t count, std::size_t skipped, const std::vector<fs::path> &files) {

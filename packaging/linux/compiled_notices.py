@@ -45,7 +45,7 @@ def own_sources() -> list[Notice]:
                   for line in source.read_text().splitlines()[:10]
                   if line.strip().startswith("Copyright")]
     return [
-        Notice("orientation-model", orientation, "Tesseract tessdata_fast 4.1.0 orientation model\n\n" +
+        Notice("orientation-model", orientation, "Tesseract tessdata_fast 4.1.0 orientation models\n\n" +
                "\n\n".join(path.read_text() for path in orientation)),
         Notice("nanosvg", [nanosvg],
                "NanoSVG (as carried by wxWidgets 3.3.3)\n\n" + nanosvg.read_text()),

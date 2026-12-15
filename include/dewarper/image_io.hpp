@@ -1,5 +1,6 @@
 #pragma once
 #include "dewarper/messages.hpp"
+#include "dewarper/orientation.hpp"
 #include <opencv2/core.hpp>
 #include <filesystem>
 #include <functional>
@@ -20,6 +21,7 @@ class SourcePyramid;
 struct ImageMetadata {
     double x_dpi = 0, y_dpi = 0;
     std::vector<unsigned char> icc;
+    std::optional<double> focal_length; // pixels
 };
 struct InputImage {
     cv::Mat bgr;
@@ -27,6 +29,7 @@ struct InputImage {
     std::shared_ptr<const detail::SourceIdentity> source_identity;
     std::size_t source_frame_count = 1;
     int automatic_quarter_turns = 0;
+    TextScript script = TextScript::Latin;
     bool damaged = false;
     std::shared_ptr<detail::SourcePyramid> pyramid;
 };

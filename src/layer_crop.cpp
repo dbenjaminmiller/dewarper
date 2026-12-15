@@ -18,7 +18,7 @@
 namespace dewarper::detail {
 cv::Mat layerPageMask(const LayerMeasurements &layers) {
     cv::Mat table(1, 256, CV_8U, cv::Scalar(0)), mask;
-    for (const auto layer : {Layer::Printed, Layer::Page, Layer::Handwriting})
+    for (const auto layer : {Layer::Printed, Layer::Page, Layer::Handwriting, Layer::Stamp})
         table.at<std::uint8_t>(static_cast<int>(layer)) = 255;
     cv::LUT(layers.labels, table, mask);
     return mask;
@@ -75,6 +75,8 @@ cv::Mat layerContentMask(const LayerMeasurements &layers, bool include_handwriti
                          bool assessed_blank, const PipelineCallbacks &callbacks) {
     checkCancelled(callbacks);
     cv::Mat content = layers.printed.clone();
+    if (!layers.stamps.empty())
+        content |= layers.stamps;
     const bool using_handwriting = include_handwriting || !cv::countNonZero(content);
     if (using_handwriting)
         content |= layers.handwriting;

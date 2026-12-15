@@ -63,7 +63,7 @@ void appendModel(std::string &key, const PageModel &model) {
     for (const double value :
          {model.focal, model.principal.x, model.principal.y, model.curvature, model.skew,
           model.pixel_scale, model.bend_rate, model.radial, model.aspect, model.camera_skew,
-          model.twist, model.taper, model.axis_tilt})
+          model.twist, model.taper, model.axis_tilt, model.height_scale})
         appendExact(key, value);
     for (const double value : model.music_bounds)
         appendExact(key, value);
@@ -118,6 +118,7 @@ std::size_t measurementBytes(const ClassicMarks &marks) {
 std::size_t measurementBytes(const LayerMeasurements &layers) {
     return measurementBytes(layers.labels) + measurementBytes(layers.printed) +
            measurementBytes(layers.handwriting) + measurementBytes(layers.ambiguous_print) +
+           measurementBytes(layers.stamps) + measurementBytes(layers.confidence) +
            (layers.outline.capacity() + layers.tight_outline.capacity() +
             layers.crop_reference_outline.capacity()) *
                sizeof(cv::Point);
@@ -384,7 +385,7 @@ bool sameRenderedPage(const Document &a, const Document &b, std::size_t page) {
     const auto same_options = [](const AnalysisOptions &x, const AnalysisOptions &y) {
         return samePagesChoice(x, y) && x.music == y.music && x.crinkled == y.crinkled &&
                x.analysis_size == y.analysis_size && x.orientation == y.orientation &&
-               x.auto_correction == y.auto_correction;
+               x.correction == y.correction;
     };
     const bool same_pixels = a.pixel_store || b.pixel_store
                                  ? a.pixel_store == b.pixel_store
@@ -603,7 +604,7 @@ std::string planKey(const Document &document, std::size_t page, const RenderOpti
     }
     appendExact(key, analysis.analysis_size);
     appendExact(key, orientationChoice(analysis));
-    appendExact(key, analysis.auto_correction);
+    appendExact(key, correctionChoice(analysis));
     text(document.source_path.u8string());
     const auto &fit = document.pages.at(page);
     appendExact(key, fit.custom_crop_active);

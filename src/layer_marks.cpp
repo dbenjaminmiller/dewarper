@@ -2,6 +2,8 @@
 #include "connected_components.hpp"
 #include "crop_mark_evidence.hpp"
 #include "layer_marks.hpp"
+#include "layer_stamps.hpp"
+#include "linear_light.hpp"
 #include "parallel.hpp"
 #include "pipeline_internal.hpp"
 #include "statistics.hpp"
@@ -18,49 +20,6 @@
 namespace dewarper::detail {
 namespace {
 using json = nlohmann::json;
-
-constexpr std::array<float, 3> kLuminance{.0722f, .7152f, .2126f};
-
-double linear(double encoded) {
-    return encoded <= .04045 ? encoded / 12.92 : std::pow((encoded + .055) / 1.055, 2.4);
-}
-
-cv::Mat linearLight(const cv::Mat &bgr) {
-    static const cv::Mat table = [] {
-        cv::Mat values(1, 256, CV_32F);
-        for (int value = 0; value < 256; ++value)
-            values.at<float>(value) = static_cast<float>(linear(value / 255.));
-        return values;
-    }();
-    cv::Mat light;
-    cv::LUT(bgr, table, light);
-    return light;
-}
-
-cv::Mat encodedColour(const cv::Mat &light) {
-    static const auto steps = [] {
-        std::array<float, 255> values;
-        for (int level = 0; level < 255; ++level)
-            values[level] = static_cast<float>(linear((level + .5) / 255.));
-        return values;
-    }();
-    cv::Mat bgr(light.size(), CV_8UC3);
-    for (int y = 0; y < light.rows; ++y) {
-        const auto *in = light.ptr<cv::Vec3f>(y);
-        auto *out = bgr.ptr<cv::Vec3b>(y);
-        for (int x = 0; x < light.cols; ++x)
-            for (int c = 0; c < 3; ++c)
-                out[x][c] = static_cast<std::uint8_t>(
-                    std::upper_bound(steps.begin(), steps.end(), in[x][c]) - steps.begin());
-    }
-    return bgr;
-}
-
-cv::Mat luminanceOf(const cv::Mat &light) {
-    cv::Mat out;
-    cv::transform(light, out, cv::Matx13f(kLuminance[0], kLuminance[1], kLuminance[2]));
-    return out;
-}
 
 cv::Mat disc(double radius) {
     const int r = std::max(1, static_cast<int>(std::lround(radius)));
@@ -217,6 +176,34 @@ cv::Mat textureNoise(const cv::Mat &signed_darkness, double resolution) {
     return full;
 }
 
+cv::Mat enclosed(const cv::Mat &loose, const cv::Mat &printed) {
+    cv::Mat labels, rim, inner;
+    const int count = cv::connectedComponents(loose, labels, 8, CV_32S);
+    detail::dilate(printed, rim, cv::Mat::ones(3, 3, CV_8U));
+    cv::erode(loose, inner, cv::Mat::ones(3, 3, CV_8U));
+    std::vector<int> edge(count, 0), held(count, 0);
+    for (int y = 0; y < loose.rows; ++y) {
+        const auto *label = labels.ptr<int>(y);
+        const auto *r = rim.ptr<std::uint8_t>(y), *i = inner.ptr<std::uint8_t>(y);
+        for (int x = 0; x < loose.cols; ++x)
+            if (label[x] && !i[x]) {
+                ++edge[label[x]];
+                held[label[x]] += r[x] != 0;
+            }
+    }
+    std::vector<std::uint8_t> keep(count, 0);
+    for (int label = 1; label < count; ++label)
+        keep[label] = held[label] >= .6 * edge[label] ? 255 : 0;
+    cv::Mat out(loose.size(), CV_8U);
+    for (int y = 0; y < loose.rows; ++y) {
+        const auto *label = labels.ptr<int>(y);
+        auto *o = out.ptr<std::uint8_t>(y);
+        for (int x = 0; x < loose.cols; ++x)
+            o[x] = keep[label[x]];
+    }
+    return out;
+}
+
 cv::Mat reconstruct(const cv::Mat &mask, const cv::Mat &seeds) {
     cv::Mat labels;
     const int count = cv::connectedComponents(mask, labels, 8, CV_32S);
@@ -238,6 +225,23 @@ cv::Mat reconstruct(const cv::Mat &mask, const cv::Mat &seeds) {
         }
     });
     return out;
+}
+
+cv::Mat verticalRules(const cv::Mat &bgr, const PageResult &fit, double resolution) {
+    cv::Mat ruled = cv::Mat::zeros(bgr.size(), CV_8U);
+    if (fit.staves.empty())
+        return ruled;
+    cv::Mat gray;
+    cv::cvtColor(bgr, gray, cv::COLOR_BGR2GRAY);
+    const int thickness = std::max(2, static_cast<int>(std::lround(2 * resolution)));
+    for (const auto &rule : detectVerticalRules(gray, fit.staves)) {
+        std::vector<cv::Point> points;
+        for (const auto &point : rule.points)
+            points.emplace_back(cvRound(point.x), cvRound(point.y));
+        if (points.size() >= 2)
+            cv::polylines(ruled, points, false, 255, thickness, cv::LINE_8);
+    }
+    return ruled;
 }
 
 cv::Mat staffLines(const PageResult &fit, cv::Size size) {
@@ -686,6 +690,11 @@ MarkColor measureMarkColor(cv::Mat &light, const cv::Mat &paper, double resoluti
             std::move(grey_density), std::move(colour_density)};
 }
 constexpr int kShades = 10;
+constexpr int kWidths = 9;
+int widthBin(float half_width, double unit) {
+    return std::min(kWidths - 1, static_cast<int>(std::lround(half_width / unit)));
+}
+
 enum Verdict : std::uint8_t { kPage, kHandwriting, kPrint };
 struct Outline {
     int along = 0, near = 0, framed = 0, cut = 0;
@@ -715,7 +724,7 @@ struct Stroke {
     float deepest = -1.f;
     cv::Point deepest_block;
     int tinted = 0;
-    std::vector<float> darkness, rank, edges;
+    std::vector<float> darkness, rank, edges, scores, halves, contrasts;
 };
 
 double quantile(const std::vector<float> &values, double fraction) {
@@ -737,10 +746,13 @@ struct StrokeReference {
     const std::array<double, kShades> &print_blue, &print_green, &print_spread;
     double tint_blue, tint_green;
     const cv::Mat &discoloured_blue, &discoloured_green, &discoloured_along;
+    const std::array<float, kWidths> &print_levels;
+    double pen;
 };
 struct StrokeClassification {
-    std::vector<std::uint8_t> verdict;
+    std::vector<std::uint8_t> verdict, sure;
     int handwritten_strokes, by_colour, by_graphite, doubtful_strokes, discoloured;
+    bool coloured_print;
     json stroke_report;
     std::vector<std::uint8_t> ambiguous_print;
 };
@@ -811,7 +823,30 @@ StrokeClassification classifyStrokes(const std::vector<Stroke> &strokes,
         return blue * along_blue + green * along_green > -.1 &&
                std::abs(green * along_blue - blue * along_green) < .3;
     };
-    std::vector<std::uint8_t> verdict(count, kPage);
+    const auto median_of = [](const std::vector<float> &values) { return quantile(values, .5); };
+    const auto lighter = [&](const Stroke &stroke) {
+        return reference.print_levels[widthBin(static_cast<float>(median_of(stroke.halves)),
+                                               width_unit)] -
+               median_of(stroke.darkness);
+    };
+    const auto tint_offset = [&](const Stroke &stroke) {
+        return colour_offset_of(
+            stroke.tint_blue / stroke.tint_density, stroke.tint_green / stroke.tint_density,
+            stroke.tint_shade / stroke.tint_density, stroke.tinted / (8 * resolution * resolution));
+    };
+    const auto crayon = [&](const Stroke &stroke) {
+        return strokeWidth(stroke) >= 2.4 * reference.pen && stroke.length >= 10 * resolution;
+    };
+    int print_like_colour = 0;
+    for (int label = neutral_count; label < grey_start && print_known; ++label)
+        if (index[label] >= 0) {
+            const auto &stroke = strokes[index[label]];
+            print_like_colour +=
+                stroke.tinted && stroke.length >= 3 && tint_offset(stroke) > colour_limit &&
+                strokeWidth(stroke) <= 1.6 * reference.pen && lighter(stroke) <= .25;
+        }
+    const bool coloured_print = print_like_colour >= 20;
+    std::vector<std::uint8_t> verdict(count, kPage), sure(count, 0);
     std::vector<std::uint8_t> ambiguous_print(count, 0);
     int handwritten_strokes = 0, by_colour = 0, by_graphite = 0, doubtful_strokes = 0,
         discoloured = 0;
@@ -826,7 +861,9 @@ StrokeClassification classifyStrokes(const std::vector<Stroke> &strokes,
         const bool beside_print =
             !stroke.outline.cut && extent <= .03 * page_size && stroke.near <= .5 * extent;
         const bool outline = !beside_print && alongOutline(area, extent, stroke.outline, page_size);
-        if (of_the_paper(stroke)) {
+        const bool stroked = (label < neutral_count || label >= grey_start) && stroke.length &&
+                             median_of(stroke.contrasts) >= .08;
+        if (!stroked && of_the_paper(stroke)) {
             ++discoloured;
             continue;
         }
@@ -843,9 +880,10 @@ StrokeClassification classifyStrokes(const std::vector<Stroke> &strokes,
             }
         }
         if (label >= grey_start) {
-            if (outline)
+            if (outline || !stroke.length || median_of(stroke.scores) > -1.5)
                 continue;
             verdict[label] = kHandwriting;
+            sure[label] = 192;
             ++handwritten_strokes;
             ++by_graphite;
             if (stroke_report.size() < 300)
@@ -861,12 +899,21 @@ StrokeClassification classifyStrokes(const std::vector<Stroke> &strokes,
                                                   stroke.tinted / (8 * resolution * resolution));
             if (outline)
                 continue;
-            if (colour_offset <= colour_limit) {
+            const double yellowing =
+                !stroke.tinted ? 0.
+                               : discolouration_of(stroke.tint_blue / stroke.tint_density,
+                                                   stroke.tint_green / stroke.tint_density,
+                                                   stroke.tint_shade / stroke.tint_density,
+                                                   stroke.tinted / (8 * resolution * resolution));
+            if (colour_offset <= colour_limit || yellowing > colour_offset ||
+                (coloured_print && !crayon(stroke))) {
                 verdict[label] = kPrint;
+                sure[label] = 128;
                 ++doubtful_strokes;
                 continue;
             }
             verdict[label] = kHandwriting;
+            sure[label] = colour_offset > 3 * colour_limit ? 255 : 192;
             ++handwritten_strokes;
             ++by_colour;
             if (stroke_report.size() < 300)
@@ -901,18 +948,29 @@ StrokeClassification classifyStrokes(const std::vector<Stroke> &strokes,
             discolouration_of(stroke.blue / stroke.length, stroke.green / stroke.length,
                               stroke.shade / stroke.length, stroke.length / width_unit);
         const bool drawn = !soft && !broad && darkness_median >= 2 * faint && length >= 100 * width;
-        if (print_known && !drawn && discolouration > colour_limit &&
-            discolouration > 2 * colour_offset)
+        if (print_known && !drawn && (!stroked || discolouration > 10 * colour_limit) &&
+            discolouration > colour_limit && discolouration > 2 * colour_offset)
             continue;
-        const bool other_colour = print_known && colour_offset > colour_limit;
+        const bool other_colour =
+            print_known && colour_offset > colour_limit && (!coloured_print || crayon(stroke));
+        const double score = median_of(stroke.scores);
+        const double spread = (quantile(stroke.halves, .75) - quantile(stroke.halves, .25)) /
+                              std::max(.5, median_of(stroke.halves));
+        const bool unlike_print =
+            print_known && !ambiguous_print[label] &&
+            (score <= -3.8 || (spread > .68 && stroke.length > 33.5 && score <= -1.5) ||
+             (lighter(stroke) > .47 && score <= -2.06));
         const bool handwritten =
-            (light && (pencil || (resolved && caution < .25 && print_known))) ||
-            (light && other_colour) || (other_colour && colour_offset > 3 * colour_limit);
+            unlike_print ||
+            (((light && (pencil || (resolved && caution < .25 && print_known))) && score <= -2.5) ||
+             (light && other_colour) || (other_colour && colour_offset > 3 * colour_limit));
         if (!handwritten) {
             verdict[label] = kPrint;
+            sure[label] = 128;
             ++doubtful_strokes;
         } else {
             verdict[label] = kHandwriting;
+            sure[label] = score <= -3.8 ? 255 : unlike_print ? 224 : 160;
             ++handwritten_strokes;
             by_colour += other_colour && !(light && pencil) ? 1 : 0;
             if (stroke_report.size() < 300)
@@ -926,28 +984,35 @@ StrokeClassification classifyStrokes(const std::vector<Stroke> &strokes,
         }
     }
     return {std::move(verdict),
+            std::move(sure),
             handwritten_strokes,
             by_colour,
             by_graphite,
             doubtful_strokes,
             discoloured,
+            coloured_print,
             std::move(stroke_report),
             std::move(ambiguous_print)};
 }
 
 cv::Mat assembleMarkMasks(cv::Mat &labels, const std::vector<std::uint8_t> &verdict,
-                          cv::Mat &printed, double resolution, const MarkCheckpoint &check) {
+                          const std::vector<std::uint8_t> &sure, cv::Mat &printed,
+                          cv::Mat &confidence, double resolution, const MarkCheckpoint &check) {
     const auto size = labels.size();
     check();
     cv::Mat handwriting(size, CV_8U);
+    confidence = printed.clone();
     for (int y = 0; y < size.height; ++y) {
         check(y);
         const auto *label = labels.ptr<int>(y);
-        auto *h = handwriting.ptr<std::uint8_t>(y), *p = printed.ptr<std::uint8_t>(y);
+        auto *h = handwriting.ptr<std::uint8_t>(y), *p = printed.ptr<std::uint8_t>(y),
+             *c = confidence.ptr<std::uint8_t>(y);
         for (int x = 0; x < size.width; ++x) {
             h[x] = verdict[label[x]] == kHandwriting ? 255 : 0;
             if (verdict[label[x]] == kPrint)
                 p[x] = 255;
+            if (verdict[label[x]] != kPage)
+                c[x] = sure[label[x]];
         }
     }
     labels.release();
@@ -1221,7 +1286,6 @@ ForeignColour foreignColour(cv::Mat &cores, const cv::Mat &marks, const MarkColo
     return foreign;
 }
 
-constexpr int kWidths = 9;
 struct PrintRanks {
     double width_unit = 1.;
     std::array<std::vector<float>, kWidths> profile;
@@ -1306,6 +1370,118 @@ PrintRanks printRanks(const StrokeShape &shape, const cv::Mat &certain, const cv
     }
     ranks.lighter = std::move(lighter);
     return ranks;
+}
+
+cv::Mat edgeStrength(const cv::Mat &raw) {
+    cv::Mat gx, gy, edge;
+    cv::Sobel(raw, gx, CV_32F, 1, 0, 3, 1. / 8);
+    cv::Sobel(raw, gy, CV_32F, 0, 1, 3, 1. / 8);
+    cv::magnitude(gx, gy, edge);
+    return edge;
+}
+
+cv::Mat ridgeCrispness(const StrokeShape &shape, const cv::Mat &edge, const cv::Mat &darkness,
+                       double unit, const MarkCheckpoint &check) {
+    const cv::Size size = edge.size();
+    std::array<cv::Mat, kWidths> reach;
+    std::array<bool, kWidths> used{};
+    for (int y = 0; y < size.height; ++y) {
+        const auto *r = shape.ridge.ptr<std::uint8_t>(y);
+        const auto *w = shape.half_width.ptr<float>(y);
+        for (int x = 0; x < size.width; ++x)
+            if (r[x])
+                used[widthBin(w[x], unit)] = true;
+    }
+    for (int k = 0; k < kWidths; ++k)
+        if (used[k]) {
+            check();
+            const int side = 2 * static_cast<int>(std::ceil((k + .5) * unit + 1)) + 1;
+            detail::dilate(edge, reach[k], cv::Mat::ones(side, side, CV_8U));
+        }
+    cv::Mat crisp = cv::Mat::zeros(size, CV_32F);
+    parallelChunks(size.height, 64, [&](int begin, int end) {
+        for (int y = begin; y < end; ++y) {
+            const auto *r = shape.ridge.ptr<std::uint8_t>(y);
+            const auto *w = shape.half_width.ptr<float>(y), *d = darkness.ptr<float>(y);
+            auto *c = crisp.ptr<float>(y);
+            for (int x = 0; x < size.width; ++x)
+                if (r[x])
+                    c[x] = reach[widthBin(w[x], unit)].at<float>(y, x) / std::max(d[x], .05f);
+        }
+    });
+    return crisp;
+}
+
+struct PrintReference {
+    std::array<float, kWidths> peak{}, crisp{};
+    double unit = 1;
+    bool known = false;
+    float score(float half_width, float darkness, float crispness) const {
+        const int k = widthBin(half_width, unit);
+        return (darkness - peak[k]) / .1f + (crispness / crisp[k] - 1) / .3f;
+    }
+};
+
+PrintReference printReference(const StrokeShape &shape, const cv::Mat &reference,
+                              const cv::Mat &darkness, const cv::Mat &crisp, double unit,
+                              const MarkCheckpoint &check) {
+    PrintReference print;
+    print.unit = unit;
+    std::array<std::vector<double>, kWidths> peaks, crisps;
+    for (int y = 0; y < darkness.rows; ++y) {
+        check(y);
+        const auto *r = shape.ridge.ptr<std::uint8_t>(y), *m = reference.ptr<std::uint8_t>(y);
+        const auto *w = shape.half_width.ptr<float>(y), *d = darkness.ptr<float>(y),
+                   *c = crisp.ptr<float>(y);
+        for (int x = 0; x < darkness.cols; ++x)
+            if (r[x] && m[x]) {
+                const int k = widthBin(w[x], unit);
+                peaks[k].push_back(d[x]);
+                crisps[k].push_back(c[x]);
+            }
+    }
+    std::vector<int> known;
+    for (int k = 0; k < kWidths; ++k)
+        if (peaks[k].size() >= 50) {
+            print.peak[k] = static_cast<float>(clampedRankQuantileOrNaN(peaks[k], .5));
+            print.crisp[k] = static_cast<float>(clampedRankQuantileOrNaN(crisps[k], .5));
+            known.push_back(k);
+        }
+    if (known.empty())
+        return print;
+    for (int k = 0; k < kWidths; ++k) {
+        const auto above = std::lower_bound(known.begin(), known.end(), k);
+        if (above != known.end() && *above == k)
+            continue;
+        const int from = above == known.begin() ? *above : *(above - 1);
+        const int to = above == known.end() ? known.back() : *above;
+        const float t = to == from ? 0.f : float(k - from) / (to - from);
+        print.peak[k] = print.peak[from] + (print.peak[to] - print.peak[from]) * t;
+        print.crisp[k] = print.crisp[from] + (print.crisp[to] - print.crisp[from]) * t;
+    }
+    for (auto &value : print.crisp)
+        value = std::max(value, .02f);
+    print.known = true;
+    return print;
+}
+
+cv::Mat printScore(const StrokeShape &shape, const cv::Mat &darkness, const cv::Mat &crisp,
+                   const PrintReference &print) {
+    cv::Mat score(darkness.size(), CV_32F, cv::Scalar(-100));
+    if (!print.known)
+        return score;
+    parallelChunks(darkness.rows, 64, [&](int begin, int end) {
+        for (int y = begin; y < end; ++y) {
+            const auto *r = shape.ridge.ptr<std::uint8_t>(y);
+            const auto *w = shape.half_width.ptr<float>(y), *d = darkness.ptr<float>(y),
+                       *c = crisp.ptr<float>(y);
+            auto *s = score.ptr<float>(y);
+            for (int x = 0; x < darkness.cols; ++x)
+                if (r[x])
+                    s[x] = print.score(w[x], d[x], c[x]);
+        }
+    });
+    return score;
 }
 
 struct PrintHues {
@@ -1406,13 +1582,12 @@ struct StrokeMeasurements {
     std::vector<int> index;
     std::vector<Stroke> strokes;
 };
-StrokeMeasurements measureStrokes(const StrokeLabels &stroke_labels, const StrokeShape &shape,
-                                  const cv::Mat &darkness, const cv::Mat &to_print,
-                                  const cv::Mat &edge, const MarkColor &color,
-                                  const PaperDiscoloration &discoloration,
-                                  const cv::Mat &deepest_along, const cv::Mat &outline_code,
-                                  const PrintRanks &ranks, double resolution,
-                                  const MarkCheckpoint &check) {
+StrokeMeasurements
+measureStrokes(const StrokeLabels &stroke_labels, const StrokeShape &shape, const cv::Mat &darkness,
+               const cv::Mat &to_print, const cv::Mat &edge, const MarkColor &color,
+               const PaperDiscoloration &discoloration, const cv::Mat &deepest_along,
+               const cv::Mat &outline_code, const PrintRanks &ranks, const cv::Mat &score,
+               const cv::Mat &contrast, double resolution, const MarkCheckpoint &check) {
     const auto &labels = stroke_labels.labels;
     const int count = stroke_labels.count;
     const cv::Size size = labels.size();
@@ -1472,6 +1647,9 @@ StrokeMeasurements measureStrokes(const StrokeLabels &stroke_labels, const Strok
             countOutline(stroke.outline, outline_code, x, y);
             if (r[x]) {
                 ++stroke.length;
+                stroke.scores.push_back(score.at<float>(y, x));
+                stroke.halves.push_back(w[x]);
+                stroke.contrasts.push_back(contrast.at<float>(y, x));
                 stroke.darkness.push_back(d[x]);
                 stroke.rank.push_back(ranks.rank(w[x], d[x], x, y));
                 stroke.blue += hb[x];
@@ -1625,6 +1803,7 @@ MarkLayers separateMarks(const cv::Mat &bgr, const cv::Mat &page, const PageResu
     check();
     cv::Mat line_numbers = staffLines(fit, size);
     cv::Mat lines = (line_numbers > 0) & marks;
+    const cv::Mat ruled = verticalRules(bgr, fit, resolution) & marks & ~unlike;
     cv::Mat near_outline;
     cv::bitwise_and(outline_code, cv::Scalar(kNear), near_outline);
     cv::Mat graphite = graphiteMarks(marks, unlike, vivid, line_numbers, cores, near_outline,
@@ -1633,10 +1812,42 @@ MarkLayers separateMarks(const cv::Mat &bgr, const cv::Mat &page, const PageResu
     line_numbers.release();
     near_outline.release();
     vivid.release();
+    graphite &= ~ruled;
     cores &= ~graphite;
-    cv::Mat seeds = cores | lines;
+    const double unit = std::max(1., resolution);
+    cv::Mat edge = edgeStrength(raw);
+    const cv::Mat crisp = ridgeCrispness(shape, edge, darkness, unit, check);
+    cv::Mat print_pixels;
+    {
+        cv::Mat solid = cores & (shape.half_width >= static_cast<float>(2 * unit));
+        std::vector<double> widths;
+        for (int y = 0; y < size.height; y += 2) {
+            const auto *r = shape.ridge.ptr<std::uint8_t>(y), *l = lines.ptr<std::uint8_t>(y);
+            const auto *w = shape.half_width.ptr<float>(y);
+            for (int x = 0; x < size.width; ++x)
+                if (r[x] && l[x])
+                    widths.push_back(w[x]);
+        }
+        const double line_half =
+            widths.size() >= 50 ? clampedRankQuantileOrNaN(std::move(widths), .5) : 0.;
+        print_pixels = solid | (lines & (shape.half_width <= static_cast<float>(1.4 * line_half)));
+    }
+    const auto print_reference = printReference(shape, print_pixels, darkness, crisp, unit, check);
+    print_pixels.release();
+    const cv::Mat score = printScore(shape, darkness, crisp, print_reference);
+    cv::Mat soft;
+    {
+        const float least = static_cast<float>(-1.5);
+        cv::Mat firm;
+        detail::dilate(shape.ridge & (score < least), soft, disc(2 * resolution));
+        detail::dilate(shape.ridge & (score >= least), firm, disc(2 * resolution));
+        soft &= ~firm;
+    }
+    cv::Mat seeds = (cores & ~soft) | lines | ruled;
     cv::Mat certain = reconstruct(
-        (marks & ~unlike & ~graphite & (darkness >= static_cast<float>(.6 * ink))) | lines, seeds);
+        (marks & ~unlike & ~graphite & ~soft & (darkness >= static_cast<float>(.6 * ink))) | lines |
+            ruled,
+        seeds);
     cores.release();
     lines.release();
     seeds.release();
@@ -1657,14 +1868,56 @@ MarkLayers separateMarks(const cv::Mat &bgr, const cv::Mat &page, const PageResu
     detail::dilate(stroke_rank, stroke_rank, disc(2 * resolution));
 
     const float grow_rank = static_cast<float>(.02 + .08 * (1 - caution));
-    cv::Mat printed =
-        reconstruct((marks & ~unlike & ~graphite & (stroke_rank >= grow_rank)) | certain, certain);
+    cv::Mat printed = reconstruct(
+        (marks & ~unlike & ~graphite & ~soft & (stroke_rank >= grow_rank)) | certain, certain);
     stroke_rank.release();
     certain.release();
     {
         cv::Mat near;
         detail::dilate(printed, near, disc(2.5 * resolution));
         printed |= near & marks & ~unlike & ~graphite;
+        printed |= enclosed(marks & ~unlike & ~graphite & ~printed, printed);
+    }
+    const auto print_levels = printReference(shape, printed, darkness, crisp, unit, check).peak;
+    double pen = 3 * resolution;
+    {
+        std::vector<double> widths;
+        for (int y = 0; y < size.height; y += 2) {
+            const auto *r = shape.ridge.ptr<std::uint8_t>(y), *p = printed.ptr<std::uint8_t>(y);
+            const auto *w = shape.half_width.ptr<float>(y);
+            for (int x = 0; x < size.width; x += 2)
+                if (r[x] && p[x])
+                    widths.push_back(2 * w[x]);
+        }
+        if (widths.size() > 100)
+            pen = clampedRankQuantileOrNaN(std::move(widths), .5);
+    }
+    std::vector<FoundStamp> stamps;
+    cv::Mat stamp_ink = cv::Mat::zeros(size, CV_8U);
+    if (!ink_hue.is_null()) {
+        std::vector<double> crisps(print_reference.crisp.begin(), print_reference.crisp.end());
+        cv::Mat beside;
+        detail::dilate(printed, beside, disc(2 * resolution));
+        StampEvidence evidence{bgr,
+                               marks & ~beside,
+                               darkness,
+                               colour_darkness,
+                               hue_blue,
+                               hue_green,
+                               edge,
+                               ink_hue.at("blue").get<double>(),
+                               ink_hue.at("green").get<double>(),
+                               (4 + 4 * caution) * ink_hue.at("spread").get<double>(),
+                               pen,
+                               print_reference.known ? clampedRankQuantileOrNaN(crisps, .5) : .3};
+        stamps = findStamps(evidence);
+        for (const auto &stamp : stamps)
+            stamp_ink(stamp.box) |= stamp.mask;
+        detail::dilate(stamp_ink, stamp_ink, cv::Mat::ones(3, 3, CV_8U));
+        stamp_ink &= marks & ~printed;
+        printed &= ~stamp_ink;
+        unlike &= ~stamp_ink;
+        marks &= ~stamp_ink;
     }
     const auto hues = printHues(shape.ridge, printed, color, check);
 
@@ -1673,13 +1926,10 @@ MarkLayers separateMarks(const cv::Mat &bgr, const cv::Mat &page, const PageResu
     cv::distanceTransform(not_printed, to_print, cv::DIST_L2, 5);
     not_printed.release();
     check();
-    cv::Mat gx, gy, edge;
-    cv::Sobel(raw, gx, CV_32F, 1, 0, 3, 1. / 8);
-    cv::Sobel(raw, gy, CV_32F, 0, 1, 3, 1. / 8);
     raw.release();
-    cv::magnitude(gx, gy, edge);
-    gx.release();
-    gy.release();
+    cv::Mat contrast;
+    detail::morphologyEx(darkness, contrast, cv::MORPH_OPEN, disc(6 * resolution));
+    contrast = darkness - contrast;
     const auto &[block, discoloured_blue, discoloured_green] = discoloration;
     const cv::Mat discoloured_along = discoloured_blue * tint_blue + discoloured_green * tint_green;
     cv::Mat deepest_along;
@@ -1687,7 +1937,7 @@ MarkLayers separateMarks(const cv::Mat &bgr, const cv::Mat &page, const PageResu
     check();
     auto [index, strokes] =
         measureStrokes(stroke_labels, shape, darkness, to_print, edge, color, discoloration,
-                       deepest_along, outline_code, ranks, resolution, check);
+                       deepest_along, outline_code, ranks, score, contrast, resolution, check);
     to_print.release();
     edge.release();
     shape.half_width.release();
@@ -1695,15 +1945,27 @@ MarkLayers separateMarks(const cv::Mat &bgr, const cv::Mat &page, const PageResu
     shape.ridge.release();
     shape.half.release();
     outline_code.release();
-    const StrokeReference reference{caution,          resolution,        sigma,
-                                    typical_noise,    page_size,         ranks.width_unit,
-                                    ranks.lowest,     hues.blue,         hues.green,
-                                    hues.spread,      tint_blue,         tint_green,
-                                    discoloured_blue, discoloured_green, discoloured_along};
+    const StrokeReference reference{caution,
+                                    resolution,
+                                    sigma,
+                                    typical_noise,
+                                    page_size,
+                                    ranks.width_unit,
+                                    ranks.lowest,
+                                    hues.blue,
+                                    hues.green,
+                                    hues.spread,
+                                    tint_blue,
+                                    tint_green,
+                                    discoloured_blue,
+                                    discoloured_green,
+                                    discoloured_along,
+                                    print_levels,
+                                    pen};
     auto classification = classifyStrokes(strokes, index, stroke_labels.neutral_count,
                                           stroke_labels.grey_start, reference, check);
-    auto &[verdict, handwritten_strokes, by_colour, by_graphite, doubtful_strokes, discoloured,
-           stroke_report, ambiguous_strokes] = classification;
+    auto &[verdict, sure, handwritten_strokes, by_colour, by_graphite, doubtful_strokes,
+           discoloured, coloured_print, stroke_report, ambiguous_strokes] = classification;
     cv::Mat &labels = stroke_labels.labels;
     cv::Mat ambiguous_print(size, CV_8U, cv::Scalar(0));
     check();
@@ -1721,7 +1983,9 @@ MarkLayers separateMarks(const cv::Mat &bgr, const cv::Mat &page, const PageResu
             }
         });
     std::vector<Stroke>().swap(strokes);
-    cv::Mat handwriting = assembleMarkMasks(labels, verdict, printed, resolution, check);
+    cv::Mat confidence;
+    cv::Mat handwriting = assembleMarkMasks(labels, verdict, classification.sure, printed,
+                                            confidence, resolution, check);
 
     if (!edge_branch_marks.empty() && !ink_hue.is_null())
         printed |= edgeBranchPrint(edge_branch_marks, darkness, color, ink_hue, core_darkness,
@@ -1741,6 +2005,16 @@ MarkLayers separateMarks(const cv::Mat &bgr, const cv::Mat &page, const PageResu
                             {"discoloured_paper_strokes", discoloured},
                             {"handwriting", stroke_report}};
     diagnostics["marks"]["ambiguous_print_pixels"] = cv::countNonZero(ambiguous_print);
-    return {printed, handwriting, appearance ? encodedColour(paper) : cv::Mat(), ambiguous_print};
+    diagnostics["marks"]["stamps"] = stamps.size();
+    diagnostics["marks"]["coloured_print"] = classification.coloured_print;
+    handwriting &= ~stamp_ink & ~ruled;
+    printed &= ~stamp_ink;
+    confidence.setTo(255, printed & (confidence == 0));
+    for (const auto &stamp : stamps)
+        confidence(stamp.box).setTo(cv::saturate_cast<std::uint8_t>(255 * stamp.confidence),
+                                    stamp_ink(stamp.box));
+    return {printed,          handwriting, appearance ? encodedColour(paper) : cv::Mat(),
+            ambiguous_print,  stamp_ink,   std::move(confidence),
+            std::move(stamps)};
 }
 } // namespace dewarper::detail

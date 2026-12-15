@@ -191,7 +191,7 @@ void keptPyramid(const fs::path &folder) {
     setPixelMemoryBudget(std::size_t(2) << 30);
     const auto retained = [] { return detail::CacheMemory::instance().retainedBytes(); };
     AnalysisOptions options;
-    options.auto_correction = false;
+    options.correction = Correction::None;
     options.orientation = 0;
     auto document = openDocument(path, options);
     releasePixels(document);

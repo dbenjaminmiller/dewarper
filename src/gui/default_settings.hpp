@@ -155,6 +155,17 @@ inline void upgradeOrientationDefault() {
     settingsChanged();
 }
 
+inline void upgradeContentDefault() {
+    namespace settings = default_settings_detail;
+    auto *config = wxConfigBase::Get();
+    if (config->ReadLong(settings::key("Music"), 0) != kUncorrectedContent)
+        return;
+    if (!config->HasEntry(settings::key("Correction")))
+        config->Write(settings::key("Correction"), static_cast<long>(Correction::None));
+    config->Write(settings::key("Music"), 0L);
+    settingsChanged();
+}
+
 inline AnalysisOptions loadDefaultAnalysis() {
     return cachedSetting([] {
         namespace settings = default_settings_detail;
@@ -162,7 +173,8 @@ inline AnalysisOptions loadDefaultAnalysis() {
         const auto pages = settings::choice("PageCount", 2);
         if (pages)
             options.page_count = static_cast<int>(pages);
-        setContentChoice(options, static_cast<int>(settings::choice("Music", 3)));
+        setCorrectionChoice(options, static_cast<int>(settings::choice("Correction", 2)));
+        setContentChoice(options, static_cast<int>(settings::choice("Music", 2)));
         options.crinkled = settings::automaticBoolean("Crinkled");
         setOrientationChoice(options, static_cast<int>(settings::choice("Orientation", 4)));
         const auto size =
@@ -195,9 +207,11 @@ inline RenderOptions loadDefaultRendering() {
     });
 }
 
-inline constexpr int kNoAutoCorrectionChoice = 3;
+inline wxArrayString correctionChoices() {
+    return textChoices({_("Full"), _("Perspective Only"), _("None")});
+}
 inline wxArrayString contentChoices() {
-    return textChoices({_("Automatic"), _("Music"), _("Non-Music"), _("No Auto-Correction")});
+    return textChoices({_("Automatic"), _("Music"), _("Non-Music")});
 }
 
 inline wxArrayString orientationChoices() {
@@ -475,16 +489,19 @@ inline DefaultSettingsActions appendDefaultSettingsControls(wxWindow *parent, wx
     auto *pages =
         add_choice("PageCount", _("&Page configuration"),
                    textChoices({_("Automatic"), _("One page"), _("Two facing pages (automatic)")}));
+    auto *correction = add_choice("Correction", _("Co&rrection type"), correctionChoices());
     auto *content = add_choice("Music", _("Co&ntent type"), contentChoices());
     auto *crinkles = add_choice("Crinkled", _("Crin&kle correction"),
                                 textChoices({_("Automatic"), _("Crinkled"), _("Non-Crinkled")}));
-    const auto enable_analysis = [pages, content, crinkles] {
-        const bool automatic = content->GetSelection() != kNoAutoCorrectionChoice;
-        pages->Enable(automatic);
-        crinkles->Enable(automatic);
+    const auto enable_analysis = [pages, correction, content, crinkles] {
+        AnalysisOptions chosen;
+        setCorrectionChoice(chosen, correction->GetSelection());
+        pages->Enable(corrects(chosen));
+        content->Enable(corrects(chosen));
+        crinkles->Enable(chosen.correction == Correction::Full);
     };
     enable_analysis();
-    content->Bind(wxEVT_CHOICE, [enable_analysis](wxCommandEvent &event) {
+    correction->Bind(wxEVT_CHOICE, [enable_analysis](wxCommandEvent &event) {
         enable_analysis();
         event.Skip();
     });

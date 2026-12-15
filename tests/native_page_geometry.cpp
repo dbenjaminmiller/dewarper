@@ -1,6 +1,7 @@
 #include "../src/geometry_math.hpp"
 #include "../src/page_visibility.hpp"
 #include "dewarper/page_geometry.hpp"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -194,6 +195,66 @@ void checkSlightRelief() {
             "a slight relief that the staves show was left out of the fit (held-out spread " +
                 std::to_string(relief.value("base_validation_rms_px", 0.)) + " pixels)");
 }
+
+void checkCurlAtStaffEnds() {
+    PageModel truth(geometry_math::rotationFromVector({.05, -.03, .01}), {.01, -.01, 1.}, 1050.,
+                    {755., 1005.}, .2, .1, 1050., .2);
+    truth.music_bounds = {-.45, -.7, .45, .7};
+    truth.height_bounds = std::array<double, 4>{-.45, -.75, .55, .75};
+    truth.height_grid = cv::Mat(4, 41, CV_64F);
+    truth.offset_grid = cv::Mat(4, 41, CV_64FC2);
+    const double depth = .006, reach = .04;
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 41; ++x) {
+            const double fall = std::exp(-x * .025 / reach), deep = depth * y / 3.;
+            truth.height_grid.at<double>(y, x) = deep * fall;
+            truth.offset_grid.at<cv::Vec2d>(y, x) = {deep * deep / (4 * reach) * fall * fall, 0.};
+        }
+    truth.rebuild();
+    std::vector<StaffTrace> staves;
+    for (int g = 0; g < 12; ++g) {
+        StaffTrace staff;
+        const double centre = -.66 + 1.32 * g / 11.;
+        for (int c = 0; c <= 90; ++c) {
+            std::array<double, 5> lines;
+            double x = 0.;
+            for (int line = 0; line < 5; ++line) {
+                const auto point =
+                    truth.forward(cv::Point2d(-.45 + .01 * c, centre + (line - 2) * .012));
+                lines[line] = point.y;
+                x += point.x / 5;
+            }
+            staff.x.push_back(x);
+            staff.y.push_back(lines);
+        }
+        staff.left = truth.forward(cv::Point2d(-.45, centre));
+        staff.right = truth.forward(cv::Point2d(.45, centre));
+        staff.confidence = 1.;
+        staves.push_back(staff);
+    }
+    const auto bent = [&](const PageModel &fit) {
+        double worst = 0.;
+        for (const auto &staff : staves)
+            for (int line = 0; line < 5; ++line) {
+                std::vector<double> level;
+                for (std::size_t c = 30; c <= 60; ++c)
+                    level.push_back(fit.inverse(cv::Point2d(staff.x[c], staff.y[c][line])).y);
+                std::nth_element(level.begin(), level.begin() + 15, level.end());
+                worst = std::max(
+                    worst,
+                    std::abs(fit.inverse(cv::Point2d(staff.x[0], staff.y[0][line])).y - level[15]) *
+                        fit.pixel_scale);
+            }
+        return worst;
+    };
+    const double coarse = bent(fitPage(staves, photograph)),
+                 detailed = bent(fitPage(staves, photograph, std::nullopt, std::nullopt,
+                                         std::nullopt, {}, 12., true));
+    require(coarse > 1.5 && detailed < .8,
+            "staves curling over their last twentieth end " + std::to_string(coarse) +
+                " px off their lines, and " + std::to_string(detailed) +
+                " px with the detailed relief");
+}
 } // namespace
 
 int main() {
@@ -203,6 +264,7 @@ int main() {
         checkBoundsNoted();
         checkShortAndIndentedSystems();
         checkSlightRelief();
+        checkCurlAtStaffEnds();
         return 0;
     } catch (const std::exception &error) {
         std::cerr << "page geometry: " << error.what() << '\n';

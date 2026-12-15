@@ -695,13 +695,33 @@ void orientationDefault(const fs::path &root) {
                 "an alpha's orientation default was not kept");
     }
 }
+void contentDefault(const fs::path &root) {
+    wxFileConfig config("Dewarper-check", "",
+                        wxString::FromUTF8((root / "content.ini").u8string().c_str()), "",
+                        wxCONFIG_USE_LOCAL_FILE);
+    const TestSettingsConfig settings(config);
+    const auto key = default_settings_detail::key;
+    config.Write(key("Music"), static_cast<long>(kUncorrectedContent));
+    upgradeContentDefault();
+    auto analysis = loadDefaultAnalysis();
+    require(analysis.correction == Correction::None && !analysis.music &&
+                config.ReadLong(key("Music"), -1) == 0,
+            "a Content default of No Auto-Correction did not become Correction type None");
+    config.Write(key("Music"), 1L);
+    config.Write(key("Correction"), 1L);
+    settingsChanged();
+    upgradeContentDefault();
+    analysis = loadDefaultAnalysis();
+    require(analysis.correction == Correction::Perspective && analysis.music == true,
+            "a Correction type default of Perspective Only was not kept");
+}
 void resetDefaults(const fs::path &root) {
     wxFileConfig config("Dewarper-check", "",
                         wxString::FromUTF8((root / "defaults.ini").u8string().c_str()), "",
                         wxCONFIG_USE_LOCAL_FILE);
     const TestSettingsConfig settings(config);
     const auto key = default_settings_detail::key;
-    for (const auto *name : {"PageCount", "Music", "Crinkled"})
+    for (const auto *name : {"PageCount", "Correction", "Music", "Crinkled"})
         config.Write(key(name), 2L);
     config.Write(key("Orientation"), 4L);
     config.Write(key("AnalysisSize"), 1200L);
@@ -740,8 +760,9 @@ void resetDefaults(const fs::path &root) {
     require(!config.HasGroup("/Defaults"), "reset retained Defaults entries or groups");
     const auto analysis = loadDefaultAnalysis();
     const auto rendering = loadDefaultRendering();
-    require(!analysis.page_count && !analysis.music && !analysis.crinkled &&
-                !analysis.orientation && analysis.analysis_size == AnalysisOptions{}.analysis_size,
+    require(!analysis.page_count && analysis.correction == Correction::Full && !analysis.music &&
+                !analysis.crinkled && !analysis.orientation &&
+                analysis.analysis_size == AnalysisOptions{}.analysis_size,
             "reset did not restore factory import defaults");
     require(rendering.height == 1 && rendering.scale == 1 && !rendering.width &&
                 rendering.crop.empty() && rendering.extra_crop_margin == 0 &&
@@ -947,6 +968,7 @@ int main(int argc, char **argv) {
         coalescedRecovery();
         settingsFlush(root);
         orientationDefault(root);
+        contentDefault(root);
         resetDefaults(root);
         bitmapAccounting();
         framePreviewAccounting();

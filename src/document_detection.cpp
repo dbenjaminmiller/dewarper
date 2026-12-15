@@ -430,14 +430,19 @@ std::vector<Points> splitPrintedLine(const Points &points, int axis) {
     return segments;
 }
 
-cv::Mat textComponentStatistics(const cv::Mat &contrast, const cv::Mat &mask, int image_width) {
-    cv::Mat ink, safe, labels, stats, centroids;
+cv::Mat textInk(const cv::Mat &contrast, const cv::Mat &mask, int image_width) {
+    cv::Mat ink, safe;
     double threshold = std::max(13., quantile(valuesUnderMask(contrast, mask), .96) * .55);
     cv::compare(contrast, threshold, ink, cv::CMP_GT);
     int radius = std::max(3, roundedPixel(image_width * .012)) | 1;
     detail::erode(mask, safe, cv::Mat::ones(radius, radius, CV_8U));
     ink.setTo(0, safe == 0);
-    cv::connectedComponentsWithStats(ink, labels, stats, centroids);
+    return ink;
+}
+cv::Mat textComponentStatistics(const cv::Mat &contrast, const cv::Mat &mask, int image_width) {
+    cv::Mat labels, stats, centroids;
+    cv::connectedComponentsWithStats(textInk(contrast, mask, image_width), labels, stats,
+                                     centroids);
     return stats;
 }
 std::vector<cv::Rect2d> glyphBoxes(const cv::Mat &stats, cv::Size size, bool include_small_glyphs) {
@@ -586,6 +591,35 @@ std::optional<TextRow> segmentBaseline(const std::vector<cv::Rect2d> &group, int
         return TextRow{keep, points};
     return std::nullopt;
 }
+std::vector<cv::Rect2d> stackedGlyphs(const std::vector<cv::Rect2d> &group) {
+    std::vector<cv::Rect2d> stacked;
+    for (const auto &box : group) {
+        if (!stacked.empty()) {
+            auto &last = stacked.back();
+            const double shared =
+                std::min(last.x + last.width, box.x + box.width) - std::max(last.x, box.x);
+            if (shared > .5 * std::min(last.width, box.width)) {
+                last |= box;
+                continue;
+            }
+        }
+        stacked.push_back(box);
+    }
+    return stacked;
+}
+std::vector<cv::Rect2d> onDensestRows(std::vector<cv::Rect2d> group, const cv::Mat &ink) {
+    for (auto &box : group) {
+        const auto area = cv::Rect(box) & cv::Rect({}, ink.size());
+        if (area.empty())
+            continue;
+        cv::Mat counts;
+        cv::reduce(ink(area) / 255, counts, 1, cv::REDUCE_SUM, CV_32S);
+        cv::Point densest;
+        cv::minMaxLoc(counts, nullptr, nullptr, nullptr, &densest);
+        box.y = area.y + densest.y - box.height + 1;
+    }
+    return group;
+}
 void addSupportedSmallTypeRows(const std::vector<Points> &small_rows,
                                const std::vector<Points> &small_extents, int image_height,
                                std::vector<Points> &baselines, std::vector<Points> *line_extents) {
@@ -632,11 +666,10 @@ void addSupportedSmallTypeRows(const std::vector<Points> &small_rows,
             line_extents->push_back(small_extents[i]);
     }
 }
-std::vector<Points> textBaselines(const cv::Mat &gray, const cv::Mat &mask,
-                                  std::vector<Points> *line_extents = nullptr,
-                                  bool include_small_glyphs = false,
-                                  const cv::Mat &prepared_contrast = {},
-                                  const cv::Mat &prepared_statistics = {}) {
+std::vector<Points>
+textBaselines(const cv::Mat &gray, const cv::Mat &mask, std::vector<Points> *line_extents = nullptr,
+              bool include_small_glyphs = false, const cv::Mat &prepared_contrast = {},
+              const cv::Mat &prepared_statistics = {}, TextScript script = TextScript::Latin) {
     int h = gray.rows, w = gray.cols;
     const auto contrast =
         prepared_contrast.empty() ? detail::textContrast(gray) : prepared_contrast;
@@ -645,9 +678,23 @@ std::vector<Points> textBaselines(const cv::Mat &gray, const cv::Mat &mask,
     const auto boxes = glyphBoxes(stats, gray.size(), include_small_glyphs);
     const auto ordered = outermostBoxes(boxes, h);
     std::vector<TextRow> rows;
-    for (const auto &group : textRowSegments(ordered, h))
-        if (auto row = segmentBaseline(group, w, include_small_glyphs))
+    cv::Mat ink;
+    for (const auto &group : textRowSegments(ordered, h)) {
+        auto row = segmentBaseline(group, w, include_small_glyphs);
+        if (!row && (script == TextScript::Han || script == TextScript::Japanese ||
+                     script == TextScript::Hangul)) {
+            const auto stacked = stackedGlyphs(group);
+            if (stacked.size() < group.size())
+                row = segmentBaseline(stacked, w, include_small_glyphs);
+        }
+        if (!row && script == TextScript::Arabic) {
+            if (ink.empty())
+                ink = textInk(contrast, mask, w);
+            row = segmentBaseline(onDensestRows(group, ink), w, include_small_glyphs);
+        }
+        if (row)
             rows.push_back(std::move(*row));
+    }
     const auto higher = [](const Points &a, const Points &b) {
         return median(pointCoordinates(a, 1)) < median(pointCoordinates(b, 1));
     };
@@ -665,7 +712,7 @@ std::vector<Points> textBaselines(const cv::Mat &gray, const cv::Mat &mask,
         return baselines;
     if (h * .0035 > 5.) {
         std::vector<Points> small_extents;
-        auto small_rows = textBaselines(gray, mask, &small_extents, true, contrast, stats);
+        auto small_rows = textBaselines(gray, mask, &small_extents, true, contrast, stats, script);
         addSupportedSmallTypeRows(small_rows, small_extents, h, baselines, line_extents);
     }
     std::sort(baselines.begin(), baselines.end(), higher);
@@ -742,11 +789,12 @@ bool rowsOnDarkStock(const cv::Mat &gray, const std::vector<Points> &rows) {
     }
     return !backgrounds.empty() && median(backgrounds) <= 160.;
 }
-DocumentTextAnalysis analyzeDocumentText(const cv::Mat &gray) {
+DocumentTextAnalysis analyzeDocumentText(const cv::Mat &gray,
+                                         TextScript script = TextScript::Latin) {
     auto [mask, boundary] = pageMask(gray);
     DocumentTextAnalysis result{gray, mask, boundary, false, {}, {}, detail::textContrast(gray)};
     const auto native_contrast = result.contrast;
-    result.rows = textBaselines(gray, mask, &result.extents, false, native_contrast);
+    result.rows = textBaselines(gray, mask, &result.extents, false, native_contrast, {}, script);
     int best_score = coherentTextRowCount(result.rows, gray.size());
     if (hasCoherentTextLayout(result.rows, gray.size()))
         return result;
@@ -759,7 +807,7 @@ DocumentTextAnalysis analyzeDocumentText(const cv::Mat &gray) {
         for (const auto &[candidate_mask, observed] : std::vector<std::pair<cv::Mat, bool>>{
                  {dark_mask, dark_boundary}, {full_mask, false}}) {
             std::vector<Points> extents;
-            auto rows = textBaselines(image, candidate_mask, &extents, false, contrast);
+            auto rows = textBaselines(image, candidate_mask, &extents, false, contrast, {}, script);
             const int score = coherentTextRowCount(rows, gray.size());
             if (light_ink && !rowsOnDarkStock(gray, rows))
                 continue;
@@ -1464,10 +1512,10 @@ struct DocumentObservations {
 };
 
 DocumentObservations gatherObservations(const cv::Mat &gray, const Edges &fold_edges,
-                                        const detail::FitCheckpoints &check) {
+                                        const detail::FitCheckpoints &check, TextScript script) {
     const int image_width = gray.cols;
     DocumentObservations observed;
-    observed.analysis = analyzeDocumentText(gray);
+    observed.analysis = analyzeDocumentText(gray, script);
     const auto &analysis = observed.analysis;
     auto &physical_edges = observed.physical_edges;
     auto &text = observed.text;
@@ -2377,11 +2425,12 @@ void requireGray(const cv::Mat &gray) {
 } // namespace
 
 static DocumentFit fitDocumentWithFolds(const cv::Mat &gray, std::optional<bool> crinkled,
-                                        const Edges &fold_edges, const FitCheckpoint &checkpoint) {
+                                        const Edges &fold_edges, const FitCheckpoint &checkpoint,
+                                        TextScript script) {
     const detail::FitCheckpoints check(checkpoint);
     check();
     requireGray(gray);
-    const auto observed = gatherObservations(gray, fold_edges, check);
+    const auto observed = gatherObservations(gray, fold_edges, check, script);
     check();
     const auto reference = chooseReference(observed, fold_edges, gray);
     const CameraObservations camera(observed, reference, gray.size());
@@ -2396,8 +2445,8 @@ static DocumentFit fitDocumentWithFolds(const cv::Mat &gray, std::optional<bool>
 }
 
 DocumentFit fitDocument(const cv::Mat &gray, std::optional<bool> crinkled,
-                        const FitCheckpoint &checkpoint) {
-    return fitDocumentWithFolds(gray, crinkled, {}, checkpoint);
+                        const FitCheckpoint &checkpoint, TextScript script) {
+    return fitDocumentWithFolds(gray, crinkled, {}, checkpoint, script);
 }
 
 namespace {
@@ -2453,7 +2502,8 @@ void translatePoints(Points &points, cv::Point2d offset) {
 } // namespace
 
 DocumentFit fitDocumentRegion(const cv::Mat &gray, const cv::Rect &region,
-                              std::optional<bool> crinkled, const FitCheckpoint &checkpoint) {
+                              std::optional<bool> crinkled, const FitCheckpoint &checkpoint,
+                              TextScript script) {
     if (checkpoint)
         checkpoint();
     if (region.empty() || (region & cv::Rect({}, gray.size())) != region)
@@ -2485,7 +2535,7 @@ DocumentFit fitDocumentRegion(const cv::Mat &gray, const cv::Rect &region,
     const cv::Point2d offset(observed_region.x, observed_region.y);
     for (auto &[side, points] : folds)
         translatePoints(points, -offset);
-    auto result = fitDocumentWithFolds(gray(observed_region), crinkled, folds, checkpoint);
+    auto result = fitDocumentWithFolds(gray(observed_region), crinkled, folds, checkpoint, script);
     auto &[model, evidence] = result;
     model.principal += offset;
     model.rebuild();
@@ -2507,7 +2557,8 @@ DocumentFit fitDocumentRegion(const cv::Mat &gray, const cv::Rect &region,
 std::vector<DocumentFit> fitDocumentPages(const cv::Mat &gray, std::optional<int> page_count,
                                           std::optional<bool> crinkled,
                                           const FitCheckpoint &checkpoint,
-                                          const DocumentRegionFallback &fallback) {
+                                          const DocumentRegionFallback &fallback,
+                                          TextScript script) {
     if (checkpoint)
         checkpoint();
     if (page_count && *page_count != 1 && *page_count != 2)
@@ -2521,7 +2572,8 @@ std::vector<DocumentFit> fitDocumentPages(const cv::Mat &gray, std::optional<int
         std::size_t supported = 0;
         for (std::size_t index = 0; index < regions.size(); ++index) {
             try {
-                candidates[index] = fitDocumentRegion(gray, regions[index], crinkled, checkpoint);
+                candidates[index] =
+                    fitDocumentRegion(gray, regions[index], crinkled, checkpoint, script);
                 ++supported;
             } catch (const InsufficientDocumentGeometry &) {
                 if (!insufficient)
@@ -2558,7 +2610,7 @@ std::vector<DocumentFit> fitDocumentPages(const cv::Mat &gray, std::optional<int
     if (page_count == 2)
         throw InsufficientDocumentGeometry(
             "could not identify two reliable document page rectangles");
-    return {fitDocument(gray, crinkled, checkpoint)};
+    return {fitDocument(gray, crinkled, checkpoint, script)};
 }
 
 std::vector<std::vector<cv::Point2d>> detectTextRows(const cv::Mat &gray) {

@@ -2,6 +2,7 @@
 #include "render_cache.hpp"
 #include "layer_crop.hpp"
 #include "crop_arbiter.hpp"
+#include "dewarper/flat_page.hpp"
 #include "dewarper/page_folds.hpp"
 #include "dewarper/layer_separation.hpp"
 #include "dewarper/page_regions.hpp"
@@ -28,6 +29,7 @@
 #include <iterator>
 #include <limits>
 #include <mutex>
+#include <numeric>
 #include <type_traits>
 #include <utility>
 
@@ -98,13 +100,15 @@ bool flatterPage(const PageModel &model, const PageModel &candidate,
                  const std::vector<StaffTrace> &staves, const std::vector<NonMusicLine> &lines,
                  cv::Size image_size, json &diagnostics);
 constexpr double kSteepBendRate = 12., kGentleBendRate = 3., kAskewSlope = .008;
-constexpr double kAgreeingLines = 2., kStaffTolerance = .15;
+constexpr double kAgreeingLines = 2., kStaffTolerance = .15, kEndTolerance = .3;
 double lineAgreement(const PageModel &model, const PageModel &candidate,
                      const std::vector<NonMusicLine> &lines, cv::Size image_size);
 double staffDeparture(const PageModel &model, const std::vector<StaffTrace> &staves);
+std::vector<double> endDepartures(const PageModel &model, const std::vector<StaffTrace> &staves);
 std::pair<PageModel, std::vector<NonMusicLine>>
 musicFit(const cv::Mat &gray, const std::vector<StaffTrace> &staves, const AnalysisOptions &options,
-         const PipelineCallbacks &callbacks, const std::vector<StaffTrace> &facing) {
+         const PipelineCallbacks &callbacks, const std::vector<StaffTrace> &facing,
+         bool detailed = false, std::optional<double> lens = std::nullopt) {
     const FitCheckpoint checkpoint = [&] { checkCancelled(callbacks); };
     std::vector<std::vector<cv::Point2d>> rules;
     json observations = json::array();
@@ -121,17 +125,17 @@ musicFit(const cv::Mat &gray, const std::vector<StaffTrace> &staves, const Analy
     const auto level_rows = levelRows(lines);
     const auto conformed = [&](double bend_rate_limit) {
         auto model = fitPage(staves, gray.size(), options.crinkled, std::nullopt, std::nullopt,
-                             checkpoint, bend_rate_limit);
+                             checkpoint, bend_rate_limit, detailed, lens);
         if (options.crinkled == false)
             return model;
         if (!rules.empty())
             model = refinePageWithRules(model, staves, rules, gray.size(), options.crinkled,
-                                        checkpoint, level_rows);
+                                        checkpoint, level_rows, detailed);
         model.diagnostics["vertical_rules"] = observations;
         if (!model.diagnostics.value("/vertical_rule_refinement/selected"_json_pointer, false) &&
             !model.diagnostics.value("planar_visibility_recovery", false))
             model = refinePageWithTextRows(model, staves, level_rows, gray.size(), options.crinkled,
-                                           checkpoint);
+                                           checkpoint, detailed);
         return model;
     };
     auto model = conformed(kSteepBendRate);
@@ -172,19 +176,32 @@ std::optional<std::vector<StaffTrace>> firstTraced(std::vector<StaffTrace> stave
     }
     return any ? std::optional(std::move(staves)) : std::nullopt;
 }
+std::vector<StaffTrace> tracedToEnds(std::vector<StaffTrace> staves) {
+    for (auto &staff : staves) {
+        auto reach = std::exchange(staff.reach, {});
+        for (std::size_t i = 0; i < reach.x.size(); ++i) {
+            const auto at = std::lower_bound(staff.x.begin(), staff.x.end(), reach.x[i]);
+            staff.y.insert(staff.y.begin() + (at - staff.x.begin()), reach.y[i]);
+            staff.x.insert(at, reach.x[i]);
+        }
+    }
+    return staves;
+}
 PageResult fitMusicPage(const cv::Mat &gray, std::vector<StaffTrace> staves,
                         const AnalysisOptions &options, const PipelineCallbacks &callbacks,
-                        const std::vector<StaffTrace> &facing = {}) {
+                        const std::vector<StaffTrace> &facing = {},
+                        std::optional<double> lens = std::nullopt) {
     progress(callbacks, pluralMessage("Fitting one 3D page surface from %zu staves…",
                                       "Fitting one 3D page surface from %zu staves…", staves.size(),
                                       staves.size()));
     auto traced = firstTraced(staves);
-    auto [model, lines] = musicFit(gray, traced ? *traced : staves, options, callbacks, facing);
+    auto [model, lines] =
+        musicFit(gray, traced ? *traced : staves, options, callbacks, facing, false, lens);
     if (traced) {
         json choice;
         std::optional<PageModel> followed;
         try {
-            followed = musicFit(gray, staves, options, callbacks, facing).first;
+            followed = musicFit(gray, staves, options, callbacks, facing, false, lens).first;
         } catch (const Error &error) {
             choice["failure"] = error.message().english();
         }
@@ -206,8 +223,57 @@ PageResult fitMusicPage(const cv::Mat &gray, std::vector<StaffTrace> staves,
         choice["selected"] = selected;
         model.diagnostics["followed_lines"] = std::move(choice);
     }
-    for (auto &staff : staves)
+    if (options.crinkled != false &&
+        std::any_of(staves.begin(), staves.end(),
+                    [](const StaffTrace &staff) { return !staff.reach.x.empty(); })) {
+        auto reaching = tracedToEnds(staves);
+        const auto before = endDepartures(model, reaching);
+        const double ends_before =
+            std::accumulate(before.begin(), before.end(), 0.) / before.size();
+        json choice = {{"end_departure_px", ends_before}};
+        std::optional<PageModel> detailed;
+        if (ends_before > kEndTolerance)
+            try {
+                detailed = musicFit(gray, staves, options, callbacks, facing, true, lens).first;
+            } catch (const Error &error) {
+                choice["failure"] = error.message().english();
+            }
+        bool selected =
+            detailed && !detailed->diagnostics.value("planar_visibility_recovery", false);
+        if (selected) {
+            const auto after = endDepartures(*detailed, reaching);
+            const double agreement = lineAgreement(model, *detailed, lines, gray.size()),
+                         page_before = staffDeparture(model, reaching),
+                         page_after = staffDeparture(*detailed, reaching),
+                         ends_after =
+                             std::accumulate(after.begin(), after.end(), 0.) / after.size();
+            double excess = 0.;
+            for (std::size_t end = 0; end < before.size(); ++end)
+                excess = std::max(excess, after[end] - std::max(before[end], ends_before));
+            choice.update({{"off_staff_gain", agreement},
+                           {"detailed_end_departure_px", ends_after},
+                           {"worst_end_excess_px", excess},
+                           {"staff_departure", page_before},
+                           {"detailed_staff_departure", page_after}});
+            selected = ends_before - ends_after > kEndTolerance &&
+                       ends_after < (1. - kStaffTolerance) * ends_before &&
+                       excess <= kEndTolerance && page_after <= page_before &&
+                       agreement > -kAgreeingLines;
+            if (selected) {
+                if (const auto followed = model.diagnostics.find("followed_lines");
+                    followed != model.diagnostics.end())
+                    detailed->diagnostics["followed_lines"] = *followed;
+                model = std::move(*detailed);
+                staves = std::move(reaching);
+            }
+        }
+        choice["selected"] = selected;
+        model.diagnostics["traced_ends"] = std::move(choice);
+    }
+    for (auto &staff : staves) {
         staff.lost_left = staff.lost_right = std::nullopt;
+        staff.reach = {};
+    }
     model.diagnostics["mode"] = "music";
     return {std::move(staves), std::move(model), std::nullopt, {}, std::nullopt, std::nullopt};
 }
@@ -264,14 +330,15 @@ bool framedMusicInset(const DocumentEvidence &evidence, const std::vector<StaffT
 class DocumentAlternative {
   public:
     DocumentAlternative(const cv::Mat &gray, std::optional<cv::Rect> region,
-                        std::optional<bool> crinkled, FitCheckpoint checkpoint)
-        : gray_(gray), region_(region), crinkled_(crinkled), checkpoint_(std::move(checkpoint)) {}
+                        std::optional<bool> crinkled, TextScript script, FitCheckpoint checkpoint)
+        : gray_(gray), region_(region), crinkled_(crinkled), script_(script),
+          checkpoint_(std::move(checkpoint)) {}
     const DocumentFit *get() {
         if (!attempted_) {
             attempted_ = true;
             try {
-                fit_ = region_ ? fitDocumentRegion(gray_, *region_, crinkled_, checkpoint_)
-                               : fitDocument(gray_, crinkled_, checkpoint_);
+                fit_ = region_ ? fitDocumentRegion(gray_, *region_, crinkled_, checkpoint_, script_)
+                               : fitDocument(gray_, crinkled_, checkpoint_, script_);
             } catch (const OperationCancelled &) {
                 throw;
             } catch (const std::runtime_error &) {
@@ -287,6 +354,7 @@ class DocumentAlternative {
     const cv::Mat &gray_;
     std::optional<cv::Rect> region_;
     std::optional<bool> crinkled_;
+    TextScript script_;
     FitCheckpoint checkpoint_;
     bool attempted_ = false;
     std::optional<DocumentFit> fit_;
@@ -486,6 +554,39 @@ double staffDeparture(const PageModel &model, const std::vector<StaffTrace> &sta
             music.add(model, staffLine(staff, line));
     return music.value();
 }
+std::vector<double> endDepartures(const PageModel &model, const std::vector<StaffTrace> &staves) {
+    std::vector<double> ends;
+    for (const auto &staff : staves) {
+        std::array<double, 2> sum{};
+        std::array<std::size_t, 2> count{};
+        for (int line = 0; line < 5; ++line) {
+            std::vector<cv::Point2d> flat;
+            for (const auto &point : model.inverse(staffLine(staff, line)))
+                if (finite(point))
+                    flat.push_back(point);
+            if (flat.size() < 8)
+                continue;
+            const auto [left, right] = std::minmax_element(
+                flat.begin(), flat.end(), [](const auto &a, const auto &b) { return a.x < b.x; });
+            const double middle = (left->x + right->x) / 2, length = right->x - left->x;
+            std::vector<double> level;
+            for (const auto &point : flat)
+                if (std::abs(point.x - middle) < .3 * length)
+                    level.push_back(point.y);
+            if (level.empty())
+                continue;
+            const double height = sortedInterpolatedQuantileOrZero(level, .5);
+            for (const auto &point : flat)
+                if (std::abs(point.x - middle) > .4 * length) {
+                    sum[point.x > middle] += std::abs(point.y - height);
+                    ++count[point.x > middle];
+                }
+        }
+        for (const int side : {0, 1})
+            ends.push_back(count[side] ? sum[side] / count[side] * model.pixel_scale : 0.);
+    }
+    return ends;
+}
 class Trend {
   public:
     explicit Trend(const std::vector<cv::Point2d> &points) {
@@ -602,24 +703,26 @@ double pageDeparture(const PageModel &model, const std::vector<StaffTrace> &stav
 }
 
 PageResult fitPageWithStaves(const cv::Mat &gray, std::vector<StaffTrace> staves,
-                             const AnalysisOptions &options, const PipelineCallbacks &callbacks,
-                             std::optional<cv::Rect> region = std::nullopt) {
+                             const AnalysisOptions &options, TextScript script,
+                             const PipelineCallbacks &callbacks,
+                             std::optional<cv::Rect> region = std::nullopt,
+                             std::optional<double> lens = std::nullopt) {
     if (options.music == true || staves.empty())
-        return fitMusicPage(gray, std::move(staves), options, callbacks);
-    DocumentAlternative document(gray, region, options.crinkled,
+        return fitMusicPage(gray, std::move(staves), options, callbacks, {}, lens);
+    DocumentAlternative document(gray, region, options.crinkled, script,
                                  [&] { checkCancelled(callbacks); });
     if (auto inset = fitDocumentAroundMusicInset(gray, staves, document, region))
         return std::move(*inset);
     const auto content = measureMixedContent(gray, staves, region);
     if (content.textShare() < kMixedPageTextShare)
-        return fitMusicPage(gray, std::move(staves), options, callbacks);
+        return fitMusicPage(gray, std::move(staves), options, callbacks, {}, lens);
     PageResult music;
     {
         std::mutex callback_mutex;
         const auto shared = serializedCallbacks(callbacks, callback_mutex);
         parallelTasks(2, [&](int task) {
             if (task == 0)
-                music = fitMusicPage(gray, staves, options, shared);
+                music = fitMusicPage(gray, staves, options, shared, {}, lens);
             else
                 document.get();
         });
@@ -708,8 +811,9 @@ std::vector<PageFold> seenFrom(std::vector<PageFold> folds, cv::Point corner) {
 }
 
 PageResult analyzePageRegion(const cv::Mat &gray, const cv::Rect &region,
-                             const AnalysisOptions &options, const PipelineCallbacks &callbacks,
-                             const std::vector<PageFold> &folds, int blank_beside = 0) {
+                             const AnalysisOptions &options, TextScript script,
+                             const PipelineCallbacks &callbacks, const std::vector<PageFold> &folds,
+                             int blank_beside = 0) {
     const auto page_assessment = assessContent(gray(region));
     PageResult result;
     bool fitted = false;
@@ -738,8 +842,13 @@ PageResult analyzePageRegion(const cv::Mat &gray, const cv::Rect &region,
                 for (auto *lost : {&staff.lost_left, &staff.lost_right})
                     if (*lost)
                         (*lost)->end += cv::Point2d(around.x, around.y);
+                for (double &x : staff.reach.x)
+                    x += around.x;
+                for (auto &row : staff.reach.y)
+                    for (double &y : row)
+                        y += around.y;
             }
-            result = fitPageWithStaves(gray, std::move(staves), options, callbacks, region);
+            result = fitPageWithStaves(gray, std::move(staves), options, script, callbacks, region);
             fitted = true;
         } catch (const NoMusicDetected &) {
             if (options.music == true)
@@ -753,8 +862,8 @@ PageResult analyzePageRegion(const cv::Mat &gray, const cv::Rect &region,
     if (!fitted) {
         progress(callbacks, Message("Estimating document geometry for one side of the spread…"));
         try {
-            auto [model, evidence] = fitDocumentRegion(gray, region, options.crinkled,
-                                                       [&] { checkCancelled(callbacks); });
+            auto [model, evidence] = fitDocumentRegion(
+                gray, region, options.crinkled, [&] { checkCancelled(callbacks); }, script);
             result = {{}, std::move(model), std::move(evidence), {}, std::nullopt, std::nullopt};
         } catch (const InsufficientDocumentGeometry &) {
             result = unwarpedFit(gray.size());
@@ -894,10 +1003,11 @@ Canvas croppedWithin(Canvas crop, const Canvas &uncropped) {
 }
 
 PageResult analyzedWithoutMusic(const cv::Mat &gray, const cv::Rect &region,
-                                AnalysisOptions options, const NoMusicDetected &missing,
+                                AnalysisOptions options, TextScript script,
+                                const NoMusicDetected &missing,
                                 const PipelineCallbacks &callbacks) {
     options.music = false;
-    auto page = analyzePageRegion(gray, region, options, callbacks, {});
+    auto page = analyzePageRegion(gray, region, options, script, callbacks, {});
     page.model.diagnostics["music_not_found"] = missing.message().english();
     return page;
 }
@@ -933,10 +1043,12 @@ std::optional<std::vector<PageResult>> fitSpreadRegions(const Document &document
     const auto shared = serializedCallbacks(callbacks, callback_mutex);
     parallelTasks(static_cast<int>(regions.size()), [&](int side) {
         try {
-            pages[side] = analyzePageRegion(gray, regions[side], options, shared, folds);
+            pages[side] = analyzePageRegion(gray, regions[side], options, document.image.script,
+                                            shared, folds);
         } catch (const NoMusicDetected &missing) {
             without_staves[side] = std::current_exception();
-            pages[side] = analyzedWithoutMusic(gray, regions[side], options, missing, shared);
+            pages[side] = analyzedWithoutMusic(gray, regions[side], options, document.image.script,
+                                               missing, shared);
         }
         pages[side].model.diagnostics["page_side"] = side == 0 ? "left" : "right";
     });
@@ -953,6 +1065,77 @@ void recordRegion(json &diagnostics, const cv::Rect &region, std::size_t side) {
     diagnostics["page_side"] = side == 0 ? "left" : "right";
 }
 
+AnalysisOptions fittingOptions(AnalysisOptions options) {
+    if (flattens(options))
+        options.crinkled = false;
+    return options;
+}
+
+std::vector<NonMusicLine> evidenceLines(const DocumentEvidence &evidence) {
+    using Kind = NonMusicLine::Kind;
+    std::vector<NonMusicLine> lines;
+    for (const auto &row : evidence.text_baselines)
+        lines.push_back({Kind::text, false, true, 1., row});
+    for (const auto &line : evidence.reference_lines)
+        lines.push_back({Kind::rule, line.orientation == 0, true, 1., line.points});
+    const bool paper = evidence.reference_boundary == "paper edges";
+    const auto vertical = [](const std::string &side) { return side == "left" || side == "right"; };
+    for (const auto &[side, points] : evidence.page_edges)
+        lines.push_back({paper ? Kind::paper_edge : Kind::frame, vertical(side), true,
+                         paper ? .5 : 1., points});
+    if (!paper)
+        for (const auto &[side, points] : evidence.physical_page_edges)
+            lines.push_back({Kind::paper_edge, vertical(side), true, .5, points});
+    return lines;
+}
+
+FlatPageEvidence flatPageEvidence(const Document &document, const PageResult &page) {
+    FlatPageEvidence evidence{page.staves, {}, {}};
+    if (page.staves.empty()) {
+        if (page.evidence)
+            evidence.lines = evidenceLines(*page.evidence);
+    } else {
+        auto music = page.staves;
+        for (const auto &other : document.pages)
+            if (&other != &page)
+                music.insert(music.end(), other.staves.begin(), other.staves.end());
+        evidence.lines = nonMusicLines(document.gray, music);
+        for (auto &rule : detectVerticalRules(document.gray, page.staves))
+            evidence.lines.push_back(
+                {NonMusicLine::Kind::rule, true, true, 1., std::move(rule.points)});
+        std::vector<double> spacings;
+        for (const auto &staff : page.staves)
+            spacings.push_back(staff.spacing());
+        evidence.marks = detectRoundMarks(document.gray, upperMedianOrZero(spacings));
+    }
+    const auto region = page.model.diagnostics.find("source_region");
+    if (region == page.model.diagnostics.end() || !region->is_array() || region->size() != 4)
+        return evidence;
+    const cv::Rect2d bounds((*region)[0].get<double>(), (*region)[1].get<double>(),
+                            (*region)[2].get<double>() - (*region)[0].get<double>(),
+                            (*region)[3].get<double>() - (*region)[1].get<double>());
+    const auto outside = [&](const std::vector<cv::Point2d> &points) {
+        const auto inside = std::count_if(points.begin(), points.end(), [&](cv::Point2d point) {
+            return bounds.contains(point);
+        });
+        return static_cast<std::size_t>(inside) * 5 < points.size() * 4;
+    };
+    evidence.lines.erase(
+        std::remove_if(evidence.lines.begin(), evidence.lines.end(),
+                       [&](const NonMusicLine &line) { return outside(line.points); }),
+        evidence.lines.end());
+    evidence.marks.erase(std::remove_if(evidence.marks.begin(), evidence.marks.end(), outside),
+                         evidence.marks.end());
+    return evidence;
+}
+
+void finishFit(const Document &document, PageResult &page, const AnalysisOptions &options) {
+    if (flattens(options) && page.model.diagnostics.value("mode", "") != "passthrough")
+        page.model = fitFlatPage(page.model, flatPageEvidence(document, page), document.gray.size(),
+                                 focalPrior(document), options.correction == Correction::Rotation);
+    page.controls = initialControls(page);
+}
+
 PageResult fitBesideBoundary(const Document &document, std::size_t side,
                              const AnalysisOptions &options, const PipelineCallbacks &callbacks) {
     const auto size = document.gray.size();
@@ -960,8 +1143,8 @@ PageResult fitBesideBoundary(const Document &document, std::size_t side,
     const auto region = regionBeside(boundary, size);
     constexpr int least_readable = 64;
     PageResult page;
-    if (!options.auto_correction || std::min(region.width, region.height) < least_readable) {
-        page = options.auto_correction ? unwarpedFit(size) : uncorrectedFit(size);
+    if (!corrects(options) || std::min(region.width, region.height) < least_readable) {
+        page = corrects(options) ? unwarpedFit(size) : uncorrectedFit(size);
         setRegionReference(page.model, region);
     } else {
         const auto gray = withoutFacingPage(document.gray, boundary);
@@ -974,9 +1157,11 @@ PageResult fitBesideBoundary(const Document &document, std::size_t side,
                     ends.push_back(std::move(end));
             }
         try {
-            page = analyzePageRegion(gray, region, options, callbacks, ends, gray.cols / 20);
+            page = analyzePageRegion(gray, region, options, document.image.script, callbacks, ends,
+                                     gray.cols / 20);
         } catch (const NoMusicDetected &missing) {
-            page = analyzedWithoutMusic(gray, region, options, missing, callbacks);
+            page = analyzedWithoutMusic(gray, region, options, document.image.script, missing,
+                                        callbacks);
         }
     }
     recordRegion(page.model.diagnostics, region, side);
@@ -1188,7 +1373,7 @@ std::optional<PageResult> familyFit(const Document &document, std::size_t page,
     std::nth_element(columns.begin(), middle, columns.end());
     if (!(*middle >= region.x && *middle < region.br().x))
         return std::nullopt;
-    auto fit = fitMusicPage(gray, std::move(family), options, callbacks);
+    auto fit = fitMusicPage(gray, std::move(family), options, callbacks, {}, focalPrior(document));
     fit.model.diagnostics["source_region"] = {region.x, region.y, region.br().x, region.br().y};
     return fit;
 }
@@ -1274,10 +1459,11 @@ Document openDocument(InputImage image, const std::filesystem::path &source,
             callbacks.warning(*unloaded);
     return analysed;
 }
-Document reanalyzeDocument(const Document &source, const AnalysisOptions &options,
+Document reanalyzeDocument(const Document &source, const AnalysisOptions &requested,
                            const PipelineCallbacks &callbacks) {
     using namespace detail;
     checkCancelled(callbacks);
+    const auto options = fittingOptions(requested);
     if (options.page_count && *options.page_count != 1 && *options.page_count != 2)
         throw std::invalid_argument("page count must be automatic, one or two");
     Document document;
@@ -1291,7 +1477,7 @@ Document reanalyzeDocument(const Document &source, const AnalysisOptions &option
     } else {
         document.image = sourceImage(source);
     }
-    document.options = options;
+    document.options = requested;
     checkCancelled(callbacks);
     prepareAnalysis(document);
     const auto &gray = document.gray;
@@ -1311,8 +1497,8 @@ Document reanalyzeDocument(const Document &source, const AnalysisOptions &option
         }
         for (auto &page : fits) {
             page.model.diagnostics["input_quarter_turns"] = document.image.automatic_quarter_turns;
-            if (options.auto_correction)
-                page.controls = initialControls(page);
+            if (corrects(options))
+                finishFit(document, page, options);
         }
         checkCancelled(callbacks);
     };
@@ -1321,7 +1507,7 @@ Document reanalyzeDocument(const Document &source, const AnalysisOptions &option
     if (auto &boundary = document.options.boundary) {
         if (boundary->points.empty())
             boundary = boundaryAt(document, likelyBoundary(document));
-        assessment = options.auto_correction
+        assessment = corrects(options)
                          ? assessContent(gray)
                          : json{{"action", "passthrough"}, {"reason", kNoAutoCorrection}};
         std::vector<PageResult> pages(2);
@@ -1333,7 +1519,7 @@ Document reanalyzeDocument(const Document &source, const AnalysisOptions &option
         finish();
         return document;
     }
-    if (!options.auto_correction) {
+    if (!corrects(options)) {
         assessment = {{"action", "passthrough"}, {"reason", kNoAutoCorrection}};
         fits.push_back(uncorrectedFit(gray.size()));
         fits.back().model.diagnostics["input_quarter_turns"] =
@@ -1370,8 +1556,9 @@ Document reanalyzeDocument(const Document &source, const AnalysisOptions &option
             if (spread) {
                 fits = std::move(*spread);
             } else if (pages.size() == 1) {
-                fits.push_back(
-                    fitPageWithStaves(gray, std::move(pages.front()), options, callbacks));
+                fits.push_back(fitPageWithStaves(gray, std::move(pages.front()), options,
+                                                 document.image.script, callbacks, std::nullopt,
+                                                 focalPrior(document)));
             } else {
                 const auto division =
                     side_by_side ? familiesDivision(document, pages[0], pages[1]) : std::nullopt;
@@ -1388,7 +1575,7 @@ Document reanalyzeDocument(const Document &source, const AnalysisOptions &option
                 parallelTasks(static_cast<int>(pages.size()), [&](int index) {
                     try {
                         fits[index] = fitMusicPage(gray, std::move(pages[index]), options, shared,
-                                                   facing[index]);
+                                                   facing[index], focalPrior(document));
                     } catch (const Error &error) {
                         failures[index] = std::current_exception();
                         fits[index] = unwarpedFit(gray.size());
@@ -1436,7 +1623,7 @@ Document reanalyzeDocument(const Document &source, const AnalysisOptions &option
             };
             auto documents = fitDocumentPages(
                 gray, options.page_count, options.crinkled, [&] { checkCancelled(callbacks); },
-                preserve_region);
+                preserve_region, document.image.script);
             for (auto &[model, evidence] : documents) {
                 std::optional<DocumentEvidence> observations;
                 if (model.diagnostics.value("mode", "") != "passthrough")
@@ -3013,7 +3200,8 @@ std::optional<Canvas> unrotatedPlan(const Document &document, std::size_t page,
                                     detail::PreparedRenderPage &prepared,
                                     const PipelineCallbacks &callbacks, bool asked) {
     using namespace detail;
-    const auto inputs = planInputs(options);
+    auto inputs = planInputs(options);
+    inputs.height *= document.pages.at(page).model.height_scale;
     return cachedPlan(
         prepared, planKey(document, page, inputs), asked, [&]() -> std::optional<Canvas> {
             const auto combined = combinedOptions(document, inputs);
@@ -3394,7 +3582,7 @@ std::vector<ExportedPage> exportPages(const Document &document,
             {"pages", page_options.page_count ? json(*page_options.page_count) : json(nullptr)},
             {"music", page_options.music ? json(*page_options.music) : json(nullptr)},
             {"crinkled", page_options.crinkled ? json(*page_options.crinkled) : json(nullptr)},
-            {"auto_correction", page_options.auto_correction}};
+            {"correction", correctionName(page_options.correction)}};
         const bool cropped = !canvas.crop.is_null();
         projection.diagnostics["output_kind"] =
             page_options.diagnostic ? (cropped ? "annotated_dewarped" : "annotated_source")
@@ -3660,7 +3848,7 @@ void applyOwnAnalysis(ProjectImage &image, const AnalysisOptions &base,
     for (std::size_t page = 0; page < image.document->pages.size(); ++page) {
         const auto own = image.page_analysis[page];
         if (own.music != base.music || own.crinkled != base.crinkled ||
-            own.analysis_size != base.analysis_size || own.auto_correction != base.auto_correction)
+            own.analysis_size != base.analysis_size || own.correction != base.correction)
             reanalyzeProjectPage(image, page, own, callbacks);
     }
     image.document = std::make_shared<Document>(*image.document);
@@ -3724,20 +3912,19 @@ bool correctsWholeImage(const ProjectImage &image, std::size_t page,
     const auto &document = *image.document;
     if (options.orientation != document.options.orientation)
         return true;
-    return document.pages.size() == 1 &&
-           (!options.auto_correction || !document.options.auto_correction);
+    return document.pages.size() == 1 && (!corrects(options) || !corrects(document.options));
 }
 
 void reanalyzeProjectPage(ProjectImage &image, std::size_t page, const AnalysisOptions &options,
                           const PipelineCallbacks &callbacks) {
     validateProjectImage(image, page);
     const bool spread = image.document->pages.size() == 2;
-    if (!spread && !options.auto_correction) {
+    if (!spread && !corrects(options)) {
         detail::checkCancelled(callbacks);
         uncorrectImage(image, page, options, callbacks);
         return;
     }
-    if (!spread && !image.document->options.auto_correction) {
+    if (!spread && !corrects(image.document->options)) {
         detail::checkCancelled(callbacks);
         correctImageAgain(image, options, callbacks);
         return;
@@ -3774,7 +3961,7 @@ void reanalyzeProjectPage(ProjectImage &image, std::size_t page, const AnalysisO
         image = std::move(replacement);
         return;
     }
-    if (!options.auto_correction) {
+    if (!corrects(options)) {
         detail::checkCancelled(callbacks);
         uncorrectPage(image, page, options, callbacks);
         return;
@@ -3790,6 +3977,7 @@ void reanalyzeProjectPage(ProjectImage &image, std::size_t page, const AnalysisO
         return;
     }
     const auto &old = image.document->pages[page];
+    const auto fitting = detail::fittingOptions(options);
     Document analyzed;
     std::optional<std::pair<cv::Rect, nlohmann::json>> located;
     if (spread) {
@@ -3803,9 +3991,9 @@ void reanalyzeProjectPage(ProjectImage &image, std::size_t page, const AnalysisO
     }
     if (forced.boundary) {
         auto &refitted = analyzed.pages[page];
-        refitted = detail::fitBesideBoundary(analyzed, page, options, callbacks);
+        refitted = detail::fitBesideBoundary(analyzed, page, fitting, callbacks);
         refitted.model.diagnostics["input_quarter_turns"] = analyzed.image.automatic_quarter_turns;
-        refitted.controls = detail::initialControls(refitted);
+        detail::finishFit(analyzed, refitted, options);
     } else if (located) {
         const auto &region = located->first;
         const auto &divided = located->second;
@@ -3814,19 +4002,19 @@ void reanalyzeProjectPage(ProjectImage &image, std::size_t page, const AnalysisO
         const bool families = division != divided.end() && *division == detail::kStaffFamilies;
         std::optional<PageResult> family;
         if (families && options.music != false)
-            family = detail::familyFit(analyzed, page, region, options, callbacks);
+            family = detail::familyFit(analyzed, page, region, fitting, callbacks);
         if (family) {
             refitted = std::move(*family);
         } else {
             try {
                 refitted = detail::analyzePageRegion(
-                    analyzed.gray, region, options, callbacks,
+                    analyzed.gray, region, fitting, analyzed.image.script, callbacks,
                     detail::pageEnds(analyzed, page == 0 ? region.br().x : region.x));
             } catch (const NoMusicDetected &missing) {
                 if (image.document->pages[1 - page].staves.empty())
                     throw;
-                refitted = detail::analyzedWithoutMusic(analyzed.gray, region, options, missing,
-                                                        callbacks);
+                refitted = detail::analyzedWithoutMusic(analyzed.gray, region, fitting,
+                                                        analyzed.image.script, missing, callbacks);
             }
         }
         refitted.model.diagnostics["page_side"] = page == 0 ? "left" : "right";
@@ -3836,7 +4024,7 @@ void reanalyzeProjectPage(ProjectImage &image, std::size_t page, const AnalysisO
             given != old.model.diagnostics.end())
             refitted.model.diagnostics["facing_region"] = *given;
         refitted.model.diagnostics["input_quarter_turns"] = analyzed.image.automatic_quarter_turns;
-        refitted.controls = detail::initialControls(refitted);
+        detail::finishFit(analyzed, refitted, options);
     } else {
         analyzed = reanalyzeDocument(*image.document, forced, callbacks);
     }
@@ -3873,7 +4061,7 @@ void switchImagePageMode(ProjectImage &image, std::optional<int> count,
     initializePageSettings(replacement);
     AnalysisOptions chosen;
     chosen.page_count = count;
-    if (image.document->pages.size() == 1 && !image.document->options.auto_correction) {
+    if (image.document->pages.size() == 1 && !corrects(image.document->options)) {
         choosePages(replacement, chosen);
         image = std::move(replacement);
         return;

@@ -309,13 +309,15 @@ Message Message::about(std::string subject) const {
 }
 
 std::string Message::line() const {
-    if (subject_.empty())
+    if (subject_.empty() || text_.find(subject_) != std::string::npos)
         return text_;
     return Message("%s: %s", subject_, verbatim(text_)).text();
 }
 
 std::string Message::englishLine() const {
-    return subject_.empty() ? english_ : subject_ + ": " + english_;
+    return subject_.empty() || english_.find(subject_) != std::string::npos
+               ? english_
+               : subject_ + ": " + english_;
 }
 
 std::string translate(const char *msgid) {

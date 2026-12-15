@@ -1445,6 +1445,67 @@ void followLines(const cv::Mat &signal, StaffTrace &staff, bool left, int step,
     }
 }
 
+bool cleanLine(const Vec &profile, double y, double gap) {
+    const double ink = profileAt(profile, y) * .35;
+    for (const double away : {.3, .5})
+        if (profileAt(profile, y - away * gap) > ink || profileAt(profile, y + away * gap) > ink)
+            return false;
+    return true;
+}
+
+void traceToEnd(const cv::Mat &signal, StaffTrace &staff, bool left, int step) {
+    const auto &end = left ? staff.left : staff.right;
+    const int direction = left ? -1 : 1, stride = std::max(3, step / 6);
+    const size_t count = std::min<size_t>(8, staff.x.size());
+    if (!end || count < 4)
+        return;
+    const size_t begin = left ? 0 : staff.x.size() - count;
+    double x = left ? staff.x.front() : staff.x.back();
+    Vec fitX(staff.x.begin() + begin, staff.x.begin() + begin + count);
+    for (double &value : fitX)
+        value = (value - x) / 100;
+    Lines row, slopes;
+    for (int k = 0; k < 5; ++k) {
+        Vec y;
+        for (size_t i = begin; i < begin + count; ++i)
+            y.push_back(staff.y[i][k]);
+        if (std::count_if(y.begin(), y.end(), [](double v) { return std::isfinite(v); }) < 3)
+            return;
+        const Vec fit = robustPolynomial(fitX, y, 2);
+        row[k] = fit[0];
+        slopes[k] = fit.size() > 1 ? fit[1] / 100 : 0.;
+    }
+    double slope = median(Vec(slopes.begin(), slopes.end()));
+    while (direction * (end->x - x) > stride + 2) {
+        x += direction * stride;
+        Lines expected, measured;
+        for (int k = 0; k < 5; ++k)
+            expected[k] = row[k] + slope * direction * stride;
+        const double gap = (expected[4] - expected[0]) / 4, radius = std::max(1.5, gap * .2);
+        if (!(gap > 2))
+            break;
+        const auto profile = localInkProfile(signal, x, slope, std::max(1, stride / 3),
+                                             expected[0] - gap, expected[4] + gap, radius, true);
+        Vec shifts;
+        for (int k = 0; k < 5; ++k) {
+            measured[k] = measuredInkCenter(profile, expected[k], radius);
+            if (std::isfinite(measured[k]) && cleanLine(profile, measured[k], gap))
+                shifts.push_back(measured[k] - expected[k]);
+            else
+                measured[k] = NaN;
+        }
+        row = expected;
+        if (shifts.size() < 2 || range(shifts) > std::max(1., gap * .08))
+            continue;
+        const double shift = median(shifts);
+        for (int k = 0; k < 5; ++k)
+            row[k] = std::isfinite(measured[k]) ? measured[k] : expected[k] + shift;
+        slope += shift / (direction * stride) / 2;
+        staff.reach.x.push_back(x);
+        staff.reach.y.push_back(measured);
+    }
+}
+
 std::vector<bool> nonOverlappingStaffAliases(const Tracks &tracks) {
     std::vector<bool> keep(tracks.size(), true);
     for (size_t i = 0; i < tracks.size(); ++i) {
@@ -1807,6 +1868,7 @@ std::vector<StaffTrace> measureFamily(Tracks tracks, const cv::Mat &signal, int 
                         StaffTrace::Lost{*lost, staff.x.size() - traced};
                     end = measureStaffEndpoint(signal, staff, left, step, folds);
                 }
+                traceToEnd(signal, staff, left, step);
             }
             out.push_back(std::move(staff));
         }

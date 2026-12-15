@@ -1,4 +1,5 @@
 #pragma once
+#include "dewarper/orientation.hpp"
 #include "dewarper/page_geometry.hpp"
 #include <opencv2/core.hpp>
 #include <nlohmann/json.hpp>
@@ -29,16 +30,19 @@ struct DocumentEvidence {
 };
 using DocumentFit = std::pair<PageModel, DocumentEvidence>;
 DocumentFit fitDocument(const cv::Mat &gray, std::optional<bool> crinkled = std::nullopt,
-                        const FitCheckpoint &checkpoint = {});
+                        const FitCheckpoint &checkpoint = {},
+                        TextScript script = TextScript::Latin);
 DocumentFit fitDocumentRegion(const cv::Mat &gray, const cv::Rect &region,
                               std::optional<bool> crinkled = std::nullopt,
-                              const FitCheckpoint &checkpoint = {});
+                              const FitCheckpoint &checkpoint = {},
+                              TextScript script = TextScript::Latin);
 using DocumentRegionFallback = std::function<PageModel(const cv::Rect &)>;
 std::vector<DocumentFit> fitDocumentPages(const cv::Mat &gray,
                                           std::optional<int> page_count = std::nullopt,
                                           std::optional<bool> crinkled = std::nullopt,
                                           const FitCheckpoint &checkpoint = {},
-                                          const DocumentRegionFallback &fallback = {});
+                                          const DocumentRegionFallback &fallback = {},
+                                          TextScript script = TextScript::Latin);
 std::vector<std::vector<cv::Point2d>> detectTextRows(const cv::Mat &gray);
 struct NonMusicLine {
     enum class Kind { text, rule, frame, paper_edge };

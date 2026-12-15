@@ -122,7 +122,7 @@ void checkDivision(const Spreads &spreads) {
             "a boundary at the photograph's edge is not two pages");
 
     auto uncorrected = dividedAt(at(.49, .49));
-    uncorrected.auto_correction = false;
+    uncorrected.correction = Correction::None;
     const auto plain = openDocument(spreads.music, uncorrected);
     requireDivided(plain, "No Auto-Correction");
     require(detail::withoutAutoCorrection(plain.pages[0]) &&
@@ -330,7 +330,7 @@ void checkSaving(const Spreads &spreads) {
     const auto path = folder / "divided.dewarper";
     saveProject(path, project);
     const auto json = readProjectJson(path);
-    require(json.at("version") == 5 &&
+    require(json.at("version") == 6 &&
                 !json.at("images")[1].at("document").at("analysis").contains("page_boundary"),
             "an automatic pair saved a boundary");
     const auto reopened = loadProject(path);

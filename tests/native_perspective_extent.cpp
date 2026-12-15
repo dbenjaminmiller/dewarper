@@ -684,6 +684,52 @@ void checkFailedGentleRefit(const fs::path &photograph) {
     }
 }
 
+double staffLengthInPitches(const fs::path &photograph) {
+    const auto page = openedAt(photograph, 5000).pages.at(0);
+    std::vector<double> lengths, heights, pitches;
+    for (const auto &staff : page.staves) {
+        if (staff.left && staff.right)
+            lengths.push_back(page.model.inverse(*staff.right).x -
+                              page.model.inverse(*staff.left).x);
+        const auto middle = staff.x.size() / 2;
+        heights.push_back(page.model.inverse({staff.x.at(middle), staff.y.at(middle)[2]}).y);
+    }
+    for (std::size_t staff = 1; staff < heights.size(); ++staff)
+        pitches.push_back(heights[staff] - heights[staff - 1]);
+    if (lengths.size() < 3 || pitches.size() < 3)
+        throw std::runtime_error("too few staves were measured on " + photograph.u8string());
+    const auto median = [](std::vector<double> values) {
+        std::nth_element(values.begin(), values.begin() + values.size() / 2, values.end());
+        return values[values.size() / 2];
+    };
+    return median(lengths) / (median(pitches) * page.model.height_scale);
+}
+void checkRuledProportions() {
+    for (const int pair : {0, 2}) {
+        const auto curled = manifestPhotograph("ruled-leaves", pair),
+                   flat = manifestPhotograph("ruled-leaves", pair + 1);
+        if (!curled || !flat)
+            return;
+        const double ratio = staffLengthInPitches(*curled) / staffLengthInPitches(*flat);
+        if (std::abs(ratio - 1.) > .05)
+            throw std::runtime_error("the staves of " + curled->u8string() + " are " +
+                                     std::to_string(ratio) +
+                                     " times as long for their pitch as on " + flat->u8string() +
+                                     ", a leaf of the same ruled paper");
+    }
+}
+
+void checkPastedSlipHeight() {
+    const auto photograph = manifestPhotograph("pasted-slip");
+    if (!photograph)
+        return;
+    const double height = openedAt(*photograph, 5000).pages.at(0).model.height_scale;
+    if (!(height > 1.05 && height < 1.12))
+        throw std::runtime_error("the page of " + photograph->u8string() + " is made " +
+                                 std::to_string(height) +
+                                 " times as tall, not by what its staves' rectangle shows");
+}
+
 void checkCurlAtStaffEnds() {
     const auto photograph = manifestPhotograph("curl-at-staff-ends");
     if (!photograph)
@@ -845,6 +891,56 @@ void checkFollowedLinesWeighed() {
                                      photograph->u8string() + " at analysis size " +
                                      std::to_string(size));
     }
+}
+
+void checkStaffEndsAtBinding() {
+    const auto photograph = manifestPhotograph("staff-ends-at-binding");
+    if (!photograph)
+        return;
+    const auto document = openedAt(*photograph, 5000);
+    const auto &page = document.pages.at(0);
+    double worst = 0.;
+    for (const auto &staff : page.staves) {
+        if (!staff.left || !staff.right)
+            continue;
+        const double short_of_end =
+            std::max(staff.x.front() - staff.left->x, staff.right->x - staff.x.back());
+        if (short_of_end > staff.spacing())
+            throw std::runtime_error("a staff of " + photograph->u8string() +
+                                     " is traced only to " + std::to_string(short_of_end) +
+                                     " px from its end");
+        std::vector<cv::Point2d> line;
+        for (std::size_t column = 0; column < staff.x.size(); ++column)
+            if (std::isfinite(staff.y[column][2]))
+                line.emplace_back(staff.x[column], staff.y[column][2]);
+        if (line.size() < 20)
+            continue;
+        const auto flat = page.model.inverse(line);
+        const double first = line.front().x, width = line.back().x - first;
+        std::vector<double> middle;
+        std::array<std::vector<double>, 2> ends;
+        for (std::size_t i = 0; i < line.size(); ++i) {
+            const double along = (line[i].x - first) / width;
+            if (along > .2 && along < .8)
+                middle.push_back(flat[i].y);
+            else if (along < .05 || along > .95)
+                ends[along > .5].push_back(flat[i].y);
+        }
+        std::sort(middle.begin(), middle.end());
+        const double level = middle[middle.size() / 2];
+        for (const auto &end : ends) {
+            if (end.empty())
+                continue;
+            double sum = 0.;
+            for (const double y : end)
+                sum += std::abs(y - level);
+            worst = std::max(worst, sum / end.size() * page.model.pixel_scale);
+        }
+    }
+    if (worst > 2.5)
+        throw std::runtime_error("a staff's end at the binding of " + photograph->u8string() +
+                                 " departs " + std::to_string(worst) +
+                                 " px from its line at analysis size 5000");
 }
 
 void checkMixedPageText() {
@@ -1014,7 +1110,7 @@ void checkUncorrectedScanContent() {
             return;
         for (const int size : {5000, 3000, 4500, 2000}) {
             AnalysisOptions options;
-            options.auto_correction = false;
+            options.correction = Correction::None;
             options.analysis_size = size;
             const auto document = openDocument(*scan, options);
             RenderOptions content;
@@ -1101,6 +1197,8 @@ int main(int argc, char **argv) {
                  [] { checkBarlinesWithText(); },
                  [] { checkGentleBend(); },
                  [] { checkCurlAtStaffEnds(); },
+                 [] { checkRuledProportions(); },
+                 [] { checkPastedSlipHeight(); },
                  [] { checkCurlBesideText(); },
                  [] { checkStraightTitle(); },
                  [] { checkDocumentLeaves(); },
@@ -1109,7 +1207,8 @@ int main(int argc, char **argv) {
                  [] { checkPagesMeetInTheirGutter(); },
                  [] { checkStripBesidePage(); },
                  [] { checkLinesIntoFold(); },
-                 [] { checkFollowedLinesWeighed(); }})
+                 [] { checkFollowedLinesWeighed(); },
+                 [] { checkStaffEndsAtBinding(); }})
             try {
                 check();
             } catch (const std::exception &error) {

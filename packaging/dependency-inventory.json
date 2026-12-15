@@ -413,7 +413,7 @@
         "resources/ocr/COPYING"
       ],
       "runtime_libraries": [
-        "eng.traineddata embedded in both executables"
+        "eng, heb, ara, chi_tra, jpn, kor, ell and rus traineddata in Contents/Resources/models in Dewarper.app"
       ]
     },
     {

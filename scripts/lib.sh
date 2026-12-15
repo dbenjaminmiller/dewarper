@@ -163,7 +163,7 @@ dw_configure_mac() {
         ! grep -qxF "DEWARPER_DEV_SDK:PATH=$DW_MAC_SDK" "$build/CMakeCache.txt"; then
         fresh=(--fresh)
     fi
-    dw_run python3 "$source/packaging/macos/system-pkgconfig.py" "$build/system-sdk"
+    dw_run python3 "$DW_SRC/packaging/macos/system-pkgconfig.py" "$build/system-sdk"
     export PKG_CONFIG_PATH="$build/system-sdk/lib/pkgconfig:$DW_MAC_SDK/lib/pkgconfig"
     export PKG_CONFIG_LIBDIR=$PKG_CONFIG_PATH
     local args=("${fresh[@]}" -S "$source" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release

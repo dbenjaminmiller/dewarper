@@ -2,12 +2,75 @@
   "project": "tesseract-ocr/tessdata_fast",
   "release": "4.1.0",
   "tag_object": "a8ba5063ab8013372a20e300da0c97ee46b92b07",
-  "model": "eng.traineddata",
-  "source_url": "https://github.com/tesseract-ocr/tessdata_fast/raw/4.1.0/eng.traineddata",
-  "sha256": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2",
+  "commit": "65727574dfcd264acbb0c3e07860e4e9e9b22185",
   "license": "Apache-2.0",
   "license_url": "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/LICENSE",
   "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
   "modified": false,
-  "commit": "65727574dfcd264acbb0c3e07860e4e9e9b22185"
+  "models": [
+    {
+      "model": "eng.traineddata",
+      "script": "Latin",
+      "source_url": "https://github.com/tesseract-ocr/tessdata_fast/raw/4.1.0/eng.traineddata",
+      "bytes": 4113088,
+      "git_blob": "bbef4675053b5b468cdb477053e28b1c698ba08e",
+      "sha256": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
+    },
+    {
+      "model": "heb.traineddata",
+      "script": "Hebrew",
+      "source_url": "https://github.com/tesseract-ocr/tessdata_fast/raw/4.1.0/heb.traineddata",
+      "bytes": 961404,
+      "git_blob": "7356caf3cddc9c867fe6727e17726727b8284608",
+      "sha256": "11f9e43ab227f786352a50f75c94c2e9906f1baba86d93276da19da7ce0904db"
+    },
+    {
+      "model": "ara.traineddata",
+      "script": "Arabic",
+      "source_url": "https://github.com/tesseract-ocr/tessdata_fast/raw/4.1.0/ara.traineddata",
+      "bytes": 1432056,
+      "git_blob": "c8d129c67821c1592cac46836686b057ecc203dc",
+      "sha256": "e3206d3dc87fd50c24a0fb9f01838615911d25168f4e64415244b67d2bb3e729"
+    },
+    {
+      "model": "chi_tra.traineddata",
+      "script": "Han (traditional and simplified Chinese)",
+      "source_url": "https://github.com/tesseract-ocr/tessdata_fast/raw/4.1.0/chi_tra.traineddata",
+      "bytes": 2366642,
+      "git_blob": "1955cd8b8d076b898616e9c2c1ace65b43105356",
+      "sha256": "529c5b5797d64b126065cd55f2bb4c7fd7b15790798091b1ff259941a829330b"
+    },
+    {
+      "model": "jpn.traineddata",
+      "script": "Japanese (kana and kanji)",
+      "source_url": "https://github.com/tesseract-ocr/tessdata_fast/raw/4.1.0/jpn.traineddata",
+      "bytes": 2471260,
+      "git_blob": "c4178f89991bde90b7fdc647e3e1901868423bd0",
+      "sha256": "1f5de9236d2e85f5fdf4b3c500f2d4926f8d9449f28f5394472d9e8d83b91b4d"
+    },
+    {
+      "model": "kor.traineddata",
+      "script": "Hangul",
+      "source_url": "https://github.com/tesseract-ocr/tessdata_fast/raw/4.1.0/kor.traineddata",
+      "bytes": 1677415,
+      "git_blob": "60986d44497689f3abace0b148199476d93292e1",
+      "sha256": "6b85e11d9bbf07863b97b3523b1b112844c43e713df8b66418a081fd1060b3b2"
+    },
+    {
+      "model": "ell.traineddata",
+      "script": "Greek",
+      "source_url": "https://github.com/tesseract-ocr/tessdata_fast/raw/4.1.0/ell.traineddata",
+      "bytes": 1419514,
+      "git_blob": "ed98ae1a88d84414da316e6eeab3232f2c68639b",
+      "sha256": "4fba8a0b461038d51f1c20d043d4f2ac38c4e778f1b90830847f7bd8fa3ba726"
+    },
+    {
+      "model": "rus.traineddata",
+      "script": "Cyrillic",
+      "source_url": "https://github.com/tesseract-ocr/tessdata_fast/raw/4.1.0/rus.traineddata",
+      "bytes": 3861738,
+      "git_blob": "b146cb2263acbc6383f8e92ea0ce759537687bb8",
+      "sha256": "e16e5e036cce1d9ec2b00063cf8b54472625b9e14d893a169e2b0dedeb4df225"
+    }
+  ]
 }

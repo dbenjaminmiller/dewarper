@@ -32,7 +32,7 @@ import updater_sources
 
 
 COMPONENTS = [
-    ("Tesseract orientation model tessdata_fast 4.1.0", ROOT / "resources/ocr", ["COPYING", "readme.md", "provenance.json"], []),
+    ("Tesseract orientation models tessdata_fast 4.1.0", ROOT / "resources/ocr", ["COPYING", "readme.md", "provenance.json"], []),
     ("Tesseract 5.5.3", SOURCES / "tesseract", ["LICENSE", "AUTHORS"], []),
     ("Leptonica 1.85.0", SOURCES / "leptonica", ["leptonica-license.txt"], []),
     (

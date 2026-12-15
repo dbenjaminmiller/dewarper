@@ -136,9 +136,9 @@ inline std::uint64_t newCorrectionId() {
 
 inline const std::array<const char *, copy_setting::Count> &copiedSettingNames() {
     static const std::array<const char *, copy_setting::Count> names{
-        "page_mode",   "content",      "crinkles",     "analysis_size",
-        "orientation", "crop_mode",    "crop_margin",  "crop_background",
-        "rotation",    "output_scale", "height_ratio", "output_width"};
+        "page_mode",    "correction",   "content",     "crinkles",        "analysis_size",
+        "orientation",  "crop_mode",    "crop_margin", "crop_background", "rotation",
+        "output_scale", "height_ratio", "output_width"};
     return names;
 }
 
@@ -200,8 +200,10 @@ inline std::optional<PendingCorrection> pendingCorrectionFromJson(const nlohmann
             if (found != names.end())
                 copy->copied[static_cast<std::size_t>(found - names.begin())] = true;
         }
-        const auto analysis = settingsFromJson(entry.value("analysis", nlohmann::json::object()));
-        copy->analysis = draftAnalysis(analysis);
+        const auto saved_analysis = entry.value("analysis", nlohmann::json::object());
+        if (copy->copied[copy_setting::Music] && !saved_analysis.contains("correction"))
+            copy->copied[copy_setting::CorrectionType] = true;
+        copy->analysis = draftAnalysis(settingsFromJson(saved_analysis));
         copy->crop_mode = savedCropMode(entry.value("crop_mode", 0));
         copy->rendering.extra_crop_margin = entry.value("crop_margin", 0);
         copy->rendering.crop_background =

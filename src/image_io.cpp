@@ -46,6 +46,8 @@
 #include <cerrno>
 #include <cstdio>
 #include <fstream>
+#include <locale>
+#include <sstream>
 #include <algorithm>
 #include <memory>
 #include <mutex>
@@ -495,6 +497,44 @@ bool magickFoundDamage(MagickWand *wand) {
 #endif
     return false;
 }
+std::optional<double> exifNumber(MagickWand *wand, const char *name) {
+    const std::unique_ptr<char, decltype(&MagickRelinquishMemory)> text(
+        MagickGetImageProperty(wand, name), MagickRelinquishMemory);
+    if (!text)
+        return std::nullopt;
+    std::istringstream input(text.get());
+    input.imbue(std::locale::classic());
+    double numerator = 0, denominator = 1;
+    char slash = 0;
+    if (!(input >> numerator) || (input >> slash && (slash != '/' || !(input >> denominator))))
+        return std::nullopt;
+    const double value = numerator / denominator;
+    return std::isfinite(value) && value > 0 ? std::optional(value) : std::nullopt;
+}
+std::optional<double> exifFocalLength(MagickWand *wand) {
+    const double width = MagickGetImageWidth(wand), height = MagickGetImageHeight(wand),
+                 diagonal = std::sqrt(width * width + height * height);
+    double scale = 1;
+    if (const auto recorded_width = exifNumber(wand, "exif:PixelXDimension"),
+        recorded_height = exifNumber(wand, "exif:PixelYDimension");
+        recorded_width && recorded_height) {
+        const bool turned = (width > height) != (*recorded_width > *recorded_height);
+        scale = width / (turned ? *recorded_height : *recorded_width);
+        if (std::abs(height / (turned ? *recorded_width : *recorded_height) / scale - 1) > .01)
+            return std::nullopt;
+    }
+    std::optional<double> focal;
+    const auto millimetres = exifNumber(wand, "exif:FocalLength"),
+               resolution = exifNumber(wand, "exif:FocalPlaneXResolution");
+    const auto unit = exifNumber(wand, "exif:FocalPlaneResolutionUnit").value_or(2);
+    if (millimetres && resolution && (unit == 2 || unit == 3 || unit == 4))
+        focal = *millimetres * *resolution / (unit == 2 ? 25.4 : unit == 3 ? 10. : 1.) * scale;
+    else if (const auto equivalent = exifNumber(wand, "exif:FocalLengthIn35mmFilm"))
+        focal = *equivalent * diagonal / std::sqrt(36. * 36. + 24. * 24.);
+    if (focal && *focal > .3 * diagonal && *focal < 6 * diagonal)
+        return focal;
+    return std::nullopt;
+}
 bool jpegWithoutEnd(const std::vector<unsigned char> &bytes) {
     return bytes.size() >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8 &&
            !(bytes[bytes.size() - 2] == 0xFF && bytes.back() == 0xD9);
@@ -927,8 +967,13 @@ InputImage readImage(const std::filesystem::path &path, std::size_t source_frame
         if (orientation >= 5 && orientation <= 8)
             std::swap(result.metadata.x_dpi, result.metadata.y_dpi);
         check();
-        result.automatic_quarter_turns =
-            quarter_turns ? *quarter_turns : detectQuarterTurn(result.bgr);
+        if (quarter_turns) {
+            result.automatic_quarter_turns = *quarter_turns;
+        } else {
+            const auto found = detectOrientation(result.bgr);
+            result.automatic_quarter_turns = found.quarter_turns;
+            result.script = found.script;
+        }
         applyQuarterTurn(result.bgr, result.automatic_quarter_turns);
         if (result.automatic_quarter_turns % 2 != 0)
             std::swap(result.metadata.x_dpi, result.metadata.y_dpi);
@@ -963,6 +1008,7 @@ InputImage readImage(const std::filesystem::path &path, std::size_t source_frame
     check();
     checkedImageSize(MagickGetImageWidth(wand.get()), MagickGetImageHeight(wand.get()));
     orientation = static_cast<int>(MagickGetImageOrientation(wand.get()));
+    result.metadata.focal_length = exifFocalLength(wand.get());
     double x_resolution = 0, y_resolution = 0;
     MagickGetImageResolution(wand.get(), &x_resolution, &y_resolution);
     const auto units = MagickGetImageUnits(wand.get());

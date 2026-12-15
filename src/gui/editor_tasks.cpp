@@ -122,10 +122,10 @@ void applyCopiedSettings(engine::ProjectImage &image, std::size_t target, const 
         const auto copied = fields_for(page);
         const auto previous = image.analysisOptions(page);
         auto options = previous;
-        if (copied[Music]) {
+        if (copied[CorrectionType])
+            options.correction = copy.analysis.correction;
+        if (copied[Music])
             options.music = copy.analysis.music;
-            options.auto_correction = copy.analysis.auto_correction;
-        }
         if (copied[Crinkles])
             options.crinkled = copy.analysis.crinkled;
         if (copied[AnalysisSize])
@@ -134,8 +134,7 @@ void applyCopiedSettings(engine::ProjectImage &image, std::size_t target, const 
             options.orientation = copy.analysis.orientation;
         const bool orientation_changed = options.orientation != previous.orientation;
         result.orientation_changed = result.orientation_changed || orientation_changed;
-        if (options.music == previous.music &&
-            options.auto_correction == previous.auto_correction &&
+        if (options.music == previous.music && options.correction == previous.correction &&
             options.crinkled == previous.crinkled && !orientation_changed &&
             options.analysis_size == previous.analysis_size)
             continue;
@@ -145,7 +144,7 @@ void applyCopiedSettings(engine::ProjectImage &image, std::size_t target, const 
         engine::reanalyzeProjectPage(image, page, options, callbacks);
         if (result.whole_image)
             break;
-        if (!orientation_changed && options.auto_correction == previous.auto_correction)
+        if (!orientation_changed && engine::corrects(options) == engine::corrects(previous))
             restoreCustomCrop(*image.document, page, crop);
     }
     if (result.whole_image) {
@@ -752,8 +751,8 @@ void EditorFrame::startTask(std::uint64_t id) {
         }
         for (auto &fields : allowed)
             for (const auto field :
-                 {copy_setting::PageMode, copy_setting::Music, copy_setting::Crinkles,
-                  copy_setting::AnalysisSize, copy_setting::Orientation})
+                 {copy_setting::PageMode, copy_setting::CorrectionType, copy_setting::Music,
+                  copy_setting::Crinkles, copy_setting::AnalysisSize, copy_setting::Orientation})
                 fields[field] = true;
         std::map<EditorState::DraftKey, SettingsDraft> started_drafts;
         for (const auto &[draft_key, draft] : document_->state.drafts)
@@ -1039,6 +1038,9 @@ void mergeCorrection(EditorState &state, engine::ProjectImage &image, SettingsCo
         const auto &copied = fields->second;
         const auto &options = image.analysisOptions(page);
         const auto &rendering = image.renderOptions(page);
+        if (copied[CorrectionType])
+            mergeCopiedDraftField(draft.correction, old_draft.correction,
+                                  engine::correctionChoice(options));
         if (copied[Music])
             mergeCopiedDraftField(draft.music, old_draft.music, engine::contentChoice(options));
         if (copied[Crinkles])
@@ -1361,6 +1363,7 @@ void EditorFrame::applySettingsToImages() {
     using namespace copy_setting;
     std::vector<std::pair<Setting, wxString>> offered{
         {PageMode, _("Page configuration mode (whole image)")},
+        {CorrectionType, _("Correction type")},
         {Music, _("Content type")},
         {Crinkles, _("Crinkle correction")},
         {AnalysisSize, _("Maximum analysis dimension")},

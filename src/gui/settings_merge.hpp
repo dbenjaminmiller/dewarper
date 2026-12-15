@@ -8,6 +8,7 @@ namespace dewarper::gui {
 namespace copy_setting {
 enum Setting {
     PageMode,
+    CorrectionType,
     Music,
     Crinkles,
     AnalysisSize,
@@ -27,7 +28,7 @@ using Fields = std::array<bool, Count>;
 inline bool sameAnalysisSettings(const AnalysisOptions &a, const AnalysisOptions &b) {
     const auto settings = [](const AnalysisOptions &options) {
         return std::tie(options.page_count, options.boundary, options.music, options.crinkled,
-                        options.analysis_size, options.orientation, options.auto_correction);
+                        options.analysis_size, options.orientation, options.correction);
     };
     return settings(a) == settings(b);
 }
@@ -73,9 +74,9 @@ inline copy_setting::Fields unchangedCopyFields(const ProjectImage &before, std:
     Fields fields{};
     fields[PageMode] = samePagesChoice(before.document->options, now.document->options) &&
                        old_draft.pages == draft.pages;
-    fields[Music] = old_analysis.music == analysis.music &&
-                    old_analysis.auto_correction == analysis.auto_correction &&
-                    old_draft.music == draft.music;
+    fields[CorrectionType] =
+        old_analysis.correction == analysis.correction && old_draft.correction == draft.correction;
+    fields[Music] = old_analysis.music == analysis.music && old_draft.music == draft.music;
     fields[Crinkles] =
         old_analysis.crinkled == analysis.crinkled && old_draft.crinkles == draft.crinkles;
     fields[AnalysisSize] = old_analysis.analysis_size == analysis.analysis_size &&

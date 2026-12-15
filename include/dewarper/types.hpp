@@ -17,6 +17,11 @@ struct StaffTrace {
         std::size_t followed = 0;
     };
     std::optional<Lost> lost_left, lost_right;
+    struct Reach {
+        std::vector<double> x;
+        std::vector<std::array<double, 5>> y;
+    };
+    Reach reach;
     double spacing() const {
         std::vector<double> gaps;
         for (const auto &row : y)

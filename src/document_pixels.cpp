@@ -84,6 +84,7 @@ struct PixelStore {
     fs::path path;
     std::size_t frame = 0;
     int quarter_turns = 0;
+    TextScript script = TextScript::Latin;
     cv::Size source_size;
     double analysis_scale = 1.;
     std::optional<std::size_t> frame_count;
@@ -374,6 +375,7 @@ void decode(PixelStore &store) {
         return std::move(*decoded);
     });
     analysisImages(image.bgr, store.analysis_scale, store.analysis, store.gray);
+    image.script = store.script;
     store.image = std::move(image);
     store.frame_count.reset();
     store.residency->setBytes(loadedBytes(store));
@@ -446,6 +448,7 @@ std::shared_ptr<PixelStore> lazyPixelStore(const LazySource &source) {
     store->path = source.path;
     store->frame = source.frame;
     store->quarter_turns = source.quarter_turns;
+    store->script = source.script;
     store->source_size = source.size;
     store->analysis_scale = source.analysis_scale;
     store->fingerprints = source.fingerprints;
@@ -521,6 +524,12 @@ cv::Size analysisSize(const Document &document) {
         return detail::scaledAnalysisSize(document.pixel_store->source_size,
                                           document.pixel_store->analysis_scale);
     return document.analysis_bgr.empty() ? document.gray.size() : document.analysis_bgr.size();
+}
+std::optional<double> focalPrior(const Document &document) {
+    const auto &focal = document.image.metadata.focal_length;
+    if (!focal)
+        return std::nullopt;
+    return *focal * document.analysis_scale;
 }
 std::optional<std::string> correctedFromFingerprint(const Document &document) {
     if (auto fingerprints = detail::sourceFingerprints(document))
@@ -612,6 +621,7 @@ void releasePixels(Document &document) {
     store->path = document.source_path;
     store->frame = document.source_frame;
     store->quarter_turns = document.image.automatic_quarter_turns;
+    store->script = document.image.script;
     store->source_size = source_size;
     store->analysis_scale = document.analysis_scale;
     store->fingerprints = std::move(fingerprints);

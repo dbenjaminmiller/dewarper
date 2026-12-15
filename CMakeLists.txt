@@ -106,13 +106,19 @@ else()
   find_package(Tesseract CONFIG REQUIRED)
   set(DEWARPER_TESSERACT_TARGET Tesseract::libtesseract)
 endif()
-set(DEWARPER_ORIENTATION_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/resources/ocr/eng.traineddata")
-add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/orientation_model.cpp"
-  COMMAND ${CMAKE_COMMAND} -DINPUT=${DEWARPER_ORIENTATION_MODEL}
-    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/orientation_model.cpp
-    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedOrientationModel.cmake"
-  DEPENDS "${DEWARPER_ORIENTATION_MODEL}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedOrientationModel.cmake"
-  VERBATIM)
+set(DEWARPER_ORIENTATION_MODELS)
+set(DEWARPER_ORIENTATION_MODEL_SOURCES)
+foreach(language eng heb ara chi_tra jpn kor ell rus)
+  set(model "${CMAKE_CURRENT_SOURCE_DIR}/resources/ocr/${language}.traineddata")
+  set(embedded "${CMAKE_CURRENT_BINARY_DIR}/orientation_model_${language}.cpp")
+  add_custom_command(OUTPUT "${embedded}"
+    COMMAND ${CMAKE_COMMAND} -DINPUT=${model} -DOUTPUT=${embedded} -DNAME=${language}.traineddata
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedOrientationModel.cmake"
+    DEPENDS "${model}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedOrientationModel.cmake"
+    VERBATIM)
+  list(APPEND DEWARPER_ORIENTATION_MODELS "${model}")
+  list(APPEND DEWARPER_ORIENTATION_MODEL_SOURCES "${embedded}")
+endforeach()
 
 include(cmake/DawnOnnxRuntime.cmake)
 include(cmake/Models.cmake)
@@ -185,16 +191,19 @@ add_library(dewarper_core ${DEWARPER_CORE_LIBRARY_TYPE}
   src/page_boundary.cpp
   src/paper_detection.cpp
   src/layer_separation.cpp
+  src/leaf_outline.cpp
   src/page_geometry.cpp
+  src/flat_page.cpp
   src/numerics.cpp
   src/parallel.cpp
   src/parallel_morphology.cpp
   src/image_io.cpp
   src/orientation.cpp
-  "${CMAKE_CURRENT_BINARY_DIR}/orientation_model.cpp"
+  src/model_data.cpp
   src/pipeline.cpp
   src/document_pixels.cpp
   src/render_cache.cpp src/cache_digest.cpp src/layer_crop.cpp src/layer_marks.cpp
+  src/staff_redraw.cpp src/layer_stamps.cpp
   src/model_tensors.cpp src/crop_models.cpp src/crop_evidence.cpp src/crop_arbiter.cpp
   src/content_occlusion.cpp
   src/project_batch.cpp
@@ -272,7 +281,7 @@ if(DEWARPER_GPU)
   target_sources(dewarper_core PRIVATE $<TARGET_OBJECTS:dewarper_dawn>)
 endif()
 if(DEWARPER_ML_ONNXRUNTIME)
-  target_sources(dewarper_core PRIVATE src/model_data.cpp src/model_runtime_ort.cpp)
+  target_sources(dewarper_core PRIVATE src/model_runtime_ort.cpp)
   set_property(SOURCE src/model_runtime_ort.cpp APPEND PROPERTY COMPILE_DEFINITIONS
     DEWARPER_ML=1 DEWARPER_MODELS_DIR="${DEWARPER_MODELS_DIR}")
 elseif(DEWARPER_ML)
@@ -307,10 +316,47 @@ if(WIN32)
   target_link_libraries(dewarper_preview_cache PUBLIC shell32)
 endif()
 
-add_executable(autodewarp src/main.cpp src/cli_options.cpp)
-add_executable(autodewarp-batch src/batch_main.cpp src/cli_options.cpp)
 target_compile_definitions(dewarper_core PRIVATE
   DEWARPER_RELEASE_VERSION="${DEWARPER_RELEASE_VERSION}")
+if(UNIX AND NOT APPLE)
+  file(RELATIVE_PATH data_from_programs
+    "${CMAKE_INSTALL_FULL_BINDIR}" "${CMAKE_INSTALL_FULL_DATADIR}/dewarper")
+  set_source_files_properties(src/image_io.cpp PROPERTIES
+    COMPILE_DEFINITIONS DEWARPER_DATA_FROM_PROGRAMS="${data_from_programs}")
+endif()
+
+set_property(SOURCE src/orientation.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+  DEWARPER_ORIENTATION_MODELS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/resources/ocr")
+add_library(dewarper_orientation_models OBJECT EXCLUDE_FROM_ALL
+  ${DEWARPER_ORIENTATION_MODEL_SOURCES})
+target_include_directories(dewarper_orientation_models PRIVATE src)
+set(DEWARPER_CARRIED_MODELS ${DEWARPER_ORIENTATION_MODELS})
+set(DEWARPER_EMBEDDED_MODELS $<TARGET_OBJECTS:dewarper_orientation_models>)
+if(DEWARPER_ML_ONNXRUNTIME AND DEWARPER_MODEL_FILES)
+  add_library(dewarper_models OBJECT EXCLUDE_FROM_ALL
+    "${CMAKE_CURRENT_BINARY_DIR}/models_embedded.cpp")
+  target_include_directories(dewarper_models PRIVATE src)
+  list(APPEND DEWARPER_CARRIED_MODELS ${DEWARPER_MODEL_FILES})
+  list(APPEND DEWARPER_EMBEDDED_MODELS $<TARGET_OBJECTS:dewarper_models>)
+endif()
+function(dewarper_carry_models target)
+  cmake_parse_arguments(carry "ALWAYS" "" "" ${ARGN})
+  get_target_property(bundle ${target} MACOSX_BUNDLE)
+  if(APPLE AND bundle)
+    set_source_files_properties(${DEWARPER_CARRIED_MODELS} PROPERTIES
+      MACOSX_PACKAGE_LOCATION Resources/models)
+    target_sources(${target} PRIVATE ${DEWARPER_CARRIED_MODELS})
+  elseif(DEWARPER_EMBED_MODELS OR carry_ALWAYS)
+    target_sources(${target} PRIVATE ${DEWARPER_EMBEDDED_MODELS})
+  endif()
+endfunction()
+
+if(NOT CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+  return()
+endif()
+
+add_executable(autodewarp src/main.cpp src/cli_options.cpp)
+add_executable(autodewarp-batch src/batch_main.cpp src/cli_options.cpp)
 foreach(program autodewarp autodewarp-batch)
   target_link_libraries(${program} PRIVATE dewarper_core)
   if(DEWARPER_ACKNOWLEDGMENTS_HEADER)
@@ -338,36 +384,11 @@ if(UNIX AND NOT APPLE)
     INPUT ${DEWARPER_MAGICK_POLICY})
   install(FILES ${DEWARPER_MAGICK_POLICY}
     DESTINATION "${CMAKE_INSTALL_DATADIR}/dewarper/ImageMagick/config")
-  file(RELATIVE_PATH data_from_programs
-    "${CMAKE_INSTALL_FULL_BINDIR}" "${CMAKE_INSTALL_FULL_DATADIR}/dewarper")
-  set_source_files_properties(src/image_io.cpp PROPERTIES
-    COMPILE_DEFINITIONS DEWARPER_DATA_FROM_PROGRAMS="${data_from_programs}")
 endif()
-
-if(DEWARPER_ML_ONNXRUNTIME AND DEWARPER_MODEL_FILES)
-  add_library(dewarper_models OBJECT EXCLUDE_FROM_ALL
-    "${CMAKE_CURRENT_BINARY_DIR}/models_embedded.cpp")
-  target_include_directories(dewarper_models PRIVATE src)
-endif()
-function(dewarper_carry_models target)
-  cmake_parse_arguments(carry "ALWAYS" "" "" ${ARGN})
-  if(NOT DEWARPER_ML_ONNXRUNTIME OR NOT DEWARPER_MODEL_FILES)
-    return()
-  endif()
-  get_target_property(bundle ${target} MACOSX_BUNDLE)
-  if(APPLE AND bundle)
-    set_source_files_properties(${DEWARPER_MODEL_FILES} PROPERTIES
-      MACOSX_PACKAGE_LOCATION Resources/models)
-    target_sources(${target} PRIVATE ${DEWARPER_MODEL_FILES})
-  elseif(DEWARPER_EMBED_MODELS OR carry_ALWAYS)
-    target_sources(${target} PRIVATE $<TARGET_OBJECTS:dewarper_models>)
-  endif()
-endfunction()
 dewarper_carry_models(autodewarp)
 dewarper_carry_models(autodewarp-batch)
-if(UNIX AND NOT APPLE AND DEWARPER_ML_ONNXRUNTIME AND DEWARPER_MODEL_FILES
-   AND NOT DEWARPER_EMBED_MODELS)
-  install(FILES ${DEWARPER_MODEL_FILES} DESTINATION "${CMAKE_INSTALL_DATADIR}/dewarper/models")
+if(UNIX AND NOT APPLE AND NOT DEWARPER_EMBED_MODELS)
+  install(FILES ${DEWARPER_CARRIED_MODELS} DESTINATION "${CMAKE_INSTALL_DATADIR}/dewarper/models")
 endif()
 
 if(DEWARPER_BUILD_GUI)
@@ -555,6 +576,7 @@ if(BUILD_TESTING AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
   dewarper_add_check(dewarper-staff-check tests/native_staff_detection.cpp TEST staff-detection)
   dewarper_add_check(dewarper-page-regions-check tests/native_page_regions.cpp TEST page-regions)
   dewarper_add_check(dewarper-orientation-check tests/native_orientation.cpp TEST orientation)
+  target_sources(dewarper-orientation-check PRIVATE $<TARGET_OBJECTS:dewarper_orientation_models>)
   dewarper_add_check(dewarper-document-alignment-check tests/native_document_alignment.cpp
     TEST document-alignment)
   dewarper_add_check(dewarper-document-margins-check tests/native_document_margins.cpp
@@ -629,12 +651,21 @@ if(BUILD_TESTING AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
   dewarper_add_check(dewarper-guide-check tests/native_guides.cpp TEST guides SCRATCH)
   dewarper_add_check(dewarper-no-auto-correction-check tests/native_no_auto_correction.cpp
     TEST no-auto-correction SCRATCH)
+  dewarper_add_check(dewarper-correction-type-check tests/native_correction_type.cpp
+    TEST correction-type SCRATCH)
   dewarper_add_check(dewarper-perspective-extent-check tests/native_perspective_extent.cpp
     TEST perspective-extent SCRATCH)
   set_tests_properties(perspective-extent PROPERTIES TIMEOUT 3600)
   target_compile_definitions(dewarper-perspective-extent-check PRIVATE
     DEWARPER_REAL_IMAGES="${CMAKE_CURRENT_SOURCE_DIR}/tests/real_images.json")
   dewarper_add_check(dewarper-layers-check tests/native_layers.cpp TEST layers SCRATCH)
+  dewarper_add_check(dewarper-staff-redraw-check tests/native_staff_redraw.cpp
+    TEST staff-redraw SCRATCH)
+  dewarper_add_check(dewarper-leaf-outline-check tests/native_leaf_outline.cpp
+    TEST leaf-outline SCRATCH)
+  set_tests_properties(leaf-outline PROPERTIES TIMEOUT 1800)
+  target_compile_definitions(dewarper-leaf-outline-check PRIVATE
+    DEWARPER_REAL_IMAGES="${CMAKE_CURRENT_SOURCE_DIR}/tests/real_images.json")
   dewarper_add_check(dewarper-page-folds-check tests/native_page_folds.cpp TEST page-folds SCRATCH)
   dewarper_add_check(dewarper-page-boundary-check tests/native_page_boundary.cpp
     TEST page-boundary SCRATCH)

@@ -24,14 +24,45 @@ std::shared_ptr<DocumentRenderCache> makeDocumentRenderCache();
 struct PixelStore;
 } // namespace detail
 
+enum class Correction { Full, Perspective, None, Rotation };
+
 struct AnalysisOptions {
     std::optional<int> page_count;
     std::optional<PageBoundary> boundary;
     std::optional<bool> music, crinkled;
     int analysis_size = 5000;
     std::optional<int> orientation; // counterclockwise quarter turns, -1 to 2
-    bool auto_correction = true;
+    Correction correction = Correction::Full;
 };
+inline bool corrects(const AnalysisOptions &options) {
+    return options.correction != Correction::None;
+}
+inline bool flattens(const AnalysisOptions &options) {
+    return options.correction == Correction::Perspective ||
+           options.correction == Correction::Rotation;
+}
+inline int correctionChoice(const AnalysisOptions &options) {
+    return static_cast<int>(options.correction);
+}
+inline void setCorrectionChoice(AnalysisOptions &options, int choice) {
+    options.correction = choice == 1   ? Correction::Perspective
+                         : choice == 2 ? Correction::None
+                         : choice == 3 ? Correction::Rotation
+                                       : Correction::Full;
+}
+inline const char *correctionName(Correction correction) {
+    return correction == Correction::Perspective ? "perspective"
+           : correction == Correction::None      ? "none"
+           : correction == Correction::Rotation  ? "rotation"
+                                                 : "full";
+}
+inline std::optional<Correction> namedCorrection(std::string_view name) {
+    for (const auto correction :
+         {Correction::Full, Correction::Perspective, Correction::None, Correction::Rotation})
+        if (name == correctionName(correction))
+            return correction;
+    return std::nullopt;
+}
 // 0 automatic, 1 one page, 2 facing, 3 facing (manual)
 inline constexpr int kManualPages = 3;
 inline int pagesChoice(const AnalysisOptions &options) {
@@ -58,12 +89,12 @@ inline void setOrientationChoice(AnalysisOptions &options, int choice) {
     options.orientation = choice ? std::optional<int>(turns[choice - 1]) : std::nullopt;
 }
 inline int contentChoice(const AnalysisOptions &options) {
-    if (!options.auto_correction)
-        return 3;
     return options.music ? (*options.music ? 1 : 2) : 0;
 }
+inline constexpr int kUncorrectedContent = 3;
 inline void setContentChoice(AnalysisOptions &options, int choice) {
-    options.auto_correction = choice != 3;
+    if (choice == kUncorrectedContent)
+        options.correction = Correction::None;
     options.music = choice == 1   ? std::optional<bool>(true)
                     : choice == 2 ? std::optional<bool>(false)
                                   : std::nullopt;
@@ -175,6 +206,7 @@ cv::Mat analysisPixels(const Document &document);
 cv::Mat grayPixels(const Document &document);
 cv::Size sourceSize(const Document &document);
 cv::Size analysisSize(const Document &document);
+std::optional<double> focalPrior(const Document &document);
 cv::Mat analysisPixelsIfLoaded(const Document &document);
 std::optional<std::string> correctedFromFingerprint(const Document &document);
 std::string fileContentsFingerprint(const std::filesystem::path &path);

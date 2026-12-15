@@ -603,6 +603,56 @@ void sourceVerificationReceipts(const fs::path &folder) {
             "source change while reading its receipt was not detected");
 }
 
+void plansAcrossReopening(const fs::path &folder) {
+    cv::Mat image(900, 700, CV_8UC3, cv::Scalar(60, 70, 80));
+    cv::rectangle(image, {70, 50}, {630, 850}, cv::Scalar(210, 225, 235), cv::FILLED);
+    for (int row = 0; row < 14; ++row)
+        cv::putText(image, "REOPENED " + std::to_string(row), {110, 120 + row * 50},
+                    cv::FONT_HERSHEY_SIMPLEX, .7, cv::Scalar::all(30), 2, cv::LINE_AA);
+    const auto source = folder / "reopened-plans.bmp";
+    cv::imwrite(source.string(), image);
+    AnalysisOptions analysis;
+    analysis.page_count = 1;
+    analysis.music = false;
+    analysis.crinkled = false;
+    PreviewDiskStore names;
+    const auto path = folder / ("reopened-" + names.sessionIdentity() + ".dewarper");
+    Project made;
+    made.images.emplace_back(std::make_shared<Document>(openDocument(source, analysis)));
+    saveProject(path, made);
+    RenderOptions loose;
+    loose.crop = "loose";
+    const auto reopen = [&] {
+        auto context = std::make_shared<PreviewContext>();
+        context->setProject(path, true);
+        auto project = loadProject(path, {}, {}, {}, ProjectGeometryValidation::OnUse);
+        return std::make_pair(context, project.images.at(0).document);
+    };
+
+    const auto [first, planned_document] = reopen();
+    const auto planned = planCanvas(*planned_document, 0, loose).report();
+    first->keepPlan(planned_document, 0, loose, {});
+
+    const auto [second, reopened] = reopen();
+    const auto hashes = source_hashes.load();
+    second->keepPlan(reopened, 0, loose, {});
+    require(savedPlan(*reopened, 0, loose) && planCanvas(*reopened, 0, loose).report() == planned &&
+                analysisPixelsIfLoaded(*reopened).empty() && source_hashes == hashes,
+            "a reopened project did not restore its saved plan without reading its source");
+
+    changeSourcePreservingMtime(source);
+    const auto [third, changed] = reopen();
+    third->keepPlan(changed, 0, loose, {});
+    bool refused = false;
+    try {
+        (void)planCanvas(*changed, 0, loose);
+    } catch (const Error &) {
+        refused = true;
+    }
+    require(!savedPlan(*changed, 0, loose) && refused && source_hashes == hashes + 1,
+            "a source changed under the same size and time kept its saved plan");
+}
+
 void sourceAccessHintParsing(const fs::path &folder) {
     require(
         sourceAccessHints(
@@ -1021,6 +1071,7 @@ int main(int argc, char **argv) {
         identities(folder);
         sourceVerificationReceipts(folder);
         sharedSourceVerification(folder);
+        plansAcrossReopening(folder);
         sourceAccessHintParsing(folder);
         sourceAccessPreflight(folder);
         persistenceAndFallback(folder);

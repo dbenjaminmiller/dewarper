@@ -264,7 +264,7 @@ void checkIndependentPages(const Spread &spread, const AnalysisOptions &options,
         const auto &x = a.analysisOptions(page), &y = b.analysisOptions(page);
         const auto &r = a.renderOptions(page), &s = b.renderOptions(page);
         return x.music == y.music && x.crinkled == y.crinkled &&
-               x.analysis_size == y.analysis_size && x.auto_correction == y.auto_correction &&
+               x.analysis_size == y.analysis_size && x.correction == y.correction &&
                x.orientation == y.orientation && r.crop == s.crop &&
                r.extra_crop_margin == s.extra_crop_margin && r.quarter_turns == s.quarter_turns &&
                r.scale == s.scale && r.height == s.height && r.width == s.width &&
@@ -300,11 +300,10 @@ void checkIndependentPages(const Spread &spread, const AnalysisOptions &options,
     require(plan(*state.document) == planned, what + ": Non-Music changed the other page's crop");
     state = change(state, "Music", analysed([](AnalysisOptions &o) { o.music = true; }));
     state = change(state, "No Auto-Correction",
-                   analysed([](AnalysisOptions &o) { o.auto_correction = false; }));
+                   analysed([](AnalysisOptions &o) { o.correction = Correction::None; }));
     require(state.document->pages.size() == 2 &&
                 detail::withoutAutoCorrection(state.document->pages[changed]) &&
-                !state.analysisOptions(changed).auto_correction &&
-                state.analysisOptions(other).auto_correction,
+                !corrects(state.analysisOptions(changed)) && corrects(state.analysisOptions(other)),
             what + ": No Auto-Correction was not the page's alone");
     require(plan(*state.document) == planned,
             what + ": No Auto-Correction changed the other page's crop");
@@ -319,7 +318,7 @@ void checkIndependentPages(const Spread &spread, const AnalysisOptions &options,
                 what + ": a project saved and opened again changed the other page");
     }
     state = change(state, "Automatic after No Auto-Correction", analysed([](AnalysisOptions &o) {
-                       o.auto_correction = true;
+                       o.correction = Correction::Full;
                        o.music = std::nullopt;
                    }));
     require(!detail::withoutAutoCorrection(state.document->pages[changed]),

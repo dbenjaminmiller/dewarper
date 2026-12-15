@@ -151,7 +151,8 @@ component_libraries['nanosvg'] = ['SVG parser/rasterizer incorporated in wxWidge
 source_roots['core-math'] = project/'third_party/core-math'
 component_libraries['core-math'] = ['exp and tanh compiled into the programs (third_party/core-math)']
 source_roots['tesseract-model'] = project/'resources/ocr'
-component_libraries['tesseract-model'] = ['eng.traineddata embedded in both executables']
+component_libraries['tesseract-model'] = [
+    'eng, heb, ara, chi_tra, jpn, kor, ell and rus traineddata in Contents/Resources/models in Dewarper.app']
 components = []
 for name, source in sorted(source_roots.items()):
     candidates = [p for p in source.rglob('*') if p.is_file() and p.name.lower().startswith(

@@ -1,5 +1,6 @@
 #include "dewarper/orientation.hpp"
 #include "dewarper/staff_detection.hpp"
+#include "model_data.hpp"
 #include "parallel.hpp"
 #include <opencv2/imgproc.hpp>
 #include <tesseract/baseapi.h>
@@ -17,17 +18,21 @@
 #include <climits>
 #include <cmath>
 #include <cstddef>
+#include <filesystem>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <string>
+#include <utility>
 #include <vector>
 
+#ifndef DEWARPER_ORIENTATION_MODELS_DIR
+#define DEWARPER_ORIENTATION_MODELS_DIR ""
+#endif
+
 namespace dewarper {
-namespace detail {
-const unsigned char *orientationModelData();
-std::size_t orientationModelSize();
-} // namespace detail
 namespace {
 struct RowAlignment {
     int baseline_pairs = 0;
@@ -133,16 +138,75 @@ bool isLatinLetter(unsigned int codepoint) {
            (codepoint >= 0xfb00 && codepoint <= 0xfb06);
 }
 
+bool isHebrewLetter(unsigned int codepoint) { return codepoint >= 0x5d0 && codepoint <= 0x5ea; }
+
+bool isArabicLetter(unsigned int codepoint) {
+    return (codepoint >= 0x620 && codepoint <= 0x64a) || (codepoint >= 0x671 && codepoint <= 0x6d3);
+}
+
+bool isHanCharacter(unsigned int codepoint) {
+    return (codepoint >= 0x3400 && codepoint <= 0x4dbf) ||
+           (codepoint >= 0x4e00 && codepoint <= 0x9fff) ||
+           (codepoint >= 0xf900 && codepoint <= 0xfaff) ||
+           (codepoint >= 0x20000 && codepoint <= 0x2fa1f);
+}
+
+bool isJapaneseCharacter(unsigned int codepoint) {
+    return (codepoint >= 0x3041 && codepoint <= 0x30ff) || isHanCharacter(codepoint);
+}
+
+bool isHangulSyllable(unsigned int codepoint) { return codepoint >= 0xac00 && codepoint <= 0xd7a3; }
+
+bool isGreekLetter(unsigned int codepoint) {
+    return codepoint >= 0x386 && codepoint <= 0x3ff && codepoint != 0x387;
+}
+
+bool isCyrillicLetter(unsigned int codepoint) { return codepoint >= 0x400 && codepoint <= 0x4ff; }
+
+struct Script {
+    TextScript script;
+    const char *language;
+    bool (*letter)(unsigned int);
+    int shortest_word;
+};
+constexpr Script latin{TextScript::Latin, "eng", isLatinLetter, 3};
+constexpr Script other_scripts[] = {
+    {TextScript::Hebrew, "heb", isHebrewLetter, 2},
+    {TextScript::Arabic, "ara", isArabicLetter, 2},
+    {TextScript::Han, "chi_tra", isHanCharacter, 1},
+    {TextScript::Japanese, "jpn", isJapaneseCharacter, 1},
+    {TextScript::Hangul, "kor", isHangulSyllable, 1},
+    {TextScript::Greek, "ell", isGreekLetter, 3},
+    {TextScript::Cyrillic, "rus", isCyrillicLetter, 3},
+};
+constexpr std::pair<TextScript, const char *> script_names[] = {
+    {TextScript::Latin, "latin"},       {TextScript::Hebrew, "hebrew"},
+    {TextScript::Arabic, "arabic"},     {TextScript::Han, "han"},
+    {TextScript::Japanese, "japanese"}, {TextScript::Hangul, "hangul"},
+    {TextScript::Greek, "greek"},       {TextScript::Cyrillic, "cyrillic"},
+};
+
+std::filesystem::path modelFolder(const std::string &file) {
+    std::error_code error;
+    for (const auto &folder : {detail::models::carriedFolder(),
+                               std::filesystem::u8path(DEWARPER_ORIENTATION_MODELS_DIR)})
+        if (!folder.empty() && std::filesystem::is_regular_file(folder / file, error))
+            return folder;
+    return {};
+}
+
 struct RecognizedText {
     double score = 0.;
     int words = 0;
     int letters = 0;
+    int characters = 0;
 };
 
 class OrientationRecognizer {
   public:
-    OrientationRecognizer() {
-        const auto size = detail::orientationModelSize();
+    explicit OrientationRecognizer(const Script &script) : script_(script) {
+        const auto file = std::string(script.language) + ".traineddata";
+        const auto embedded = detail::models::embeddedModel(file);
 #if TESSERACT_MAJOR_VERSION < 5
         GenericVector<STRING> variables;
         GenericVector<STRING> values;
@@ -155,10 +219,16 @@ class OrientationRecognizer {
                                                  "load_unambig_dawg"};
         const std::vector<std::string> values{"0", "0", "0"};
 #endif
-        initialized_ = size > 0 && size <= static_cast<std::size_t>(INT_MAX) &&
-                       api_.Init(reinterpret_cast<const char *>(detail::orientationModelData()),
-                                 static_cast<int>(size), "eng", tesseract::OEM_LSTM_ONLY, nullptr,
-                                 0, &variables, &values, false, nullptr) == 0;
+        if (embedded.data)
+            initialized_ = embedded.size <= static_cast<std::size_t>(INT_MAX) &&
+                           api_.Init(reinterpret_cast<const char *>(embedded.data),
+                                     static_cast<int>(embedded.size), script.language,
+                                     tesseract::OEM_LSTM_ONLY, nullptr, 0, &variables, &values,
+                                     false, nullptr) == 0;
+        else if (const auto folder = modelFolder(file); !folder.empty())
+            initialized_ =
+                api_.Init(folder.u8string().c_str(), script.language, tesseract::OEM_LSTM_ONLY,
+                          nullptr, 0, &variables, &values, false) == 0;
         if (initialized_)
             api_.SetPageSegMode(tesseract::PSM_SPARSE_TEXT);
     }
@@ -189,9 +259,6 @@ class OrientationRecognizer {
         if (!iterator)
             return result;
         do {
-            const double confidence = iterator->Confidence(tesseract::RIL_WORD);
-            if (confidence < 80.)
-                continue;
             const std::unique_ptr<char[]> text(iterator->GetUTF8Text(tesseract::RIL_WORD));
             if (!text)
                 continue;
@@ -199,12 +266,14 @@ class OrientationRecognizer {
             const auto *character = reinterpret_cast<const unsigned char *>(text.get());
             while (*character) {
                 const unsigned int codepoint = nextCodepoint(character);
-                if (isLatinLetter(codepoint))
+                ++result.characters;
+                if (script_.letter(codepoint))
                     ++letters;
                 else if (codepoint >= '0' && codepoint <= '9')
                     ++digits;
             }
-            if (letters < 3 || digits > letters / 2)
+            const double confidence = iterator->Confidence(tesseract::RIL_WORD);
+            if (confidence < 80. || letters < script_.shortest_word || digits > letters / 2)
                 continue;
             const double reliability = (confidence - 60.) / 40.;
             result.score += std::min(letters, 12) * reliability;
@@ -215,6 +284,7 @@ class OrientationRecognizer {
     }
 
   private:
+    const Script &script_;
     tesseract::TessBaseAPI api_;
     bool initialized_ = false;
 };
@@ -243,7 +313,7 @@ class RecognizerPool {
             }
         }
         if (!recognizer)
-            recognizer = std::make_unique<OrientationRecognizer>();
+            recognizer = std::make_unique<OrientationRecognizer>(latin);
         const auto result = recognizer->recognize(gray);
         std::lock_guard<std::mutex> lock(mutex_);
         idle_.push_back(std::move(recognizer));
@@ -253,7 +323,7 @@ class RecognizerPool {
   private:
     RecognizerPool() {
         silenceLeptonica();
-        auto first = std::make_unique<OrientationRecognizer>();
+        auto first = std::make_unique<OrientationRecognizer>(latin);
         first->silenceReports();
         idle_.push_back(std::move(first));
         made_ = this;
@@ -271,6 +341,35 @@ class RecognizerPool {
     inline static std::atomic<RecognizerPool *> made_{nullptr};
 };
 
+cv::Mat turned(const cv::Mat &gray, int turn) {
+    if (turn == 0)
+        return gray;
+    cv::Mat result;
+    cv::rotate(gray, result,
+               turn == 1   ? cv::ROTATE_90_COUNTERCLOCKWISE
+               : turn == 2 ? cv::ROTATE_180
+                           : cv::ROTATE_90_CLOCKWISE);
+    return result;
+}
+
+int signedTurn(int turn) { return turn == 3 ? -1 : turn; }
+
+std::optional<int> confidentTurn(const std::array<RecognizedText, 4> &results) {
+    int best = 0;
+    for (int turn = 1; turn < 4; ++turn)
+        if (results[turn].score > results[best].score)
+            best = turn;
+    double runner_up = 0.;
+    for (int turn = 0; turn < 4; ++turn)
+        if (turn != best)
+            runner_up = std::max(runner_up, results[turn].score);
+    const auto &winner = results[best];
+    if (winner.words >= 2 && winner.letters >= 10 && winner.score >= 7. &&
+        winner.score > runner_up * 1.45 && winner.score - runner_up >= 4.)
+        return best;
+    return std::nullopt;
+}
+
 int recognizedOrientation(const cv::Mat &gray, int geometric_orientation, int preferred_axis,
                           bool require_preferred_axis = false, bool *read = nullptr,
                           std::array<RecognizedText, 4> *readings = nullptr) {
@@ -281,33 +380,13 @@ int recognizedOrientation(const cv::Mat &gray, int geometric_orientation, int pr
     results = {};
     const auto recognize_turns = [&](const std::vector<int> &turns) {
         detail::parallelChunks(static_cast<int>(turns.size()), 1, [&](int begin, int end) {
-            for (int i = begin; i < end; ++i) {
-                const int turn = turns[i];
-                cv::Mat candidate;
-                if (turn == 0)
-                    candidate = gray;
-                else
-                    cv::rotate(gray, candidate,
-                               turn == 1   ? cv::ROTATE_90_COUNTERCLOCKWISE
-                               : turn == 2 ? cv::ROTATE_180
-                                           : cv::ROTATE_90_CLOCKWISE);
-                results[turn] = RecognizerPool::instance().recognize(candidate);
-            }
+            for (int i = begin; i < end; ++i)
+                results[turns[i]] = RecognizerPool::instance().recognize(turned(gray, turns[i]));
         });
     };
     const auto confident_winner = [&]() -> std::optional<int> {
-        int best = 0;
-        for (int turn = 1; turn < 4; ++turn)
-            if (results[turn].score > results[best].score)
-                best = turn;
-        double runner_up = 0.;
-        for (int turn = 0; turn < 4; ++turn)
-            if (turn != best)
-                runner_up = std::max(runner_up, results[turn].score);
-        const auto &winner = results[best];
-        if (winner.words >= 2 && winner.letters >= 10 && winner.score >= 7. &&
-            winner.score > runner_up * 1.45 && winner.score - runner_up >= 4.)
-            return best == 3 ? -1 : best;
+        if (const auto winner = confidentTurn(results))
+            return signedTurn(*winner);
         return std::nullopt;
     };
     if (preferred_axis >= 0) {
@@ -343,11 +422,16 @@ class OrientationStaves {
   public:
     explicit OrientationStaves(const cv::Mat &image) : gray(image) {}
     const std::vector<StaffTrace> &traces() {
-        if (!detected_)
-            detected_ = detectStaves(gray);
+        if (!detected_) {
+            try {
+                detected_ = detectStaves(gray);
+            } catch (const std::exception &) {
+                detected_.emplace();
+            }
+        }
         return *detected_;
     }
-    const cv::Mat &gray;
+    const cv::Mat gray;
 
   private:
     std::optional<std::vector<StaffTrace>> detected_;
@@ -489,10 +573,7 @@ int systemsOpenLeft(const StaffEnds &ends) {
     return 0;
 }
 
-int sidewaysScoreTurn(const cv::Mat &gray, bool clear_staves) {
-    cv::Mat turned;
-    cv::rotate(gray, turned, cv::ROTATE_90_COUNTERCLOCKWISE);
-    OrientationStaves turned_music(turned);
+int sidewaysScoreTurn(const cv::Mat &gray, OrientationStaves &turned_music, bool clear_staves) {
     if (substantialStaffEvidence(turned_music) == 0.)
         return 0;
     if (const int read = recognizedOrientation(gray, 0, 1, true); read % 2)
@@ -514,6 +595,61 @@ bool readsUpsideDown(const std::array<RecognizedText, 4> &readings) {
            readings[2].score > 2. * readings[0].score;
 }
 
+bool wellRead(const RecognizedText &reading) { return reading.letters >= .4 * reading.characters; }
+
+using ScriptReadings = std::array<std::array<RecognizedText, 4>, std::size(other_scripts)>;
+
+bool readsNoScript(const ScriptReadings &results, int axis) {
+    bool text = false;
+    for (const auto &readings : results)
+        for (const int turn : {axis, axis + 2}) {
+            const auto &reading = readings[turn];
+            // Vertical CJK read upright yields few letters among few characters.
+            if (reading.letters >= 10 ||
+                (reading.letters >= 5 && reading.letters * 8 >= reading.characters))
+                return false;
+            text = text || reading.characters >= 30;
+        }
+    return text;
+}
+
+std::optional<PageOrientation> otherScriptOrientation(const cv::Mat &gray, int axis,
+                                                      const std::array<RecognizedText, 4> &latin) {
+    double strongest = 0.;
+    for (const auto &reading : latin)
+        strongest = std::max(strongest, reading.score);
+    ScriptReadings results{};
+    const auto read_axis = [&](int turn_axis) -> std::optional<PageOrientation> {
+        const auto read = [&](const cv::Mat &upright, const cv::Mat &inverted) {
+            detail::parallelChunks(
+                static_cast<int>(std::size(other_scripts)), 1, [&](int begin, int end) {
+                    for (int i = begin; i < end; ++i) {
+                        OrientationRecognizer recognizer(other_scripts[i]);
+                        results[i][turn_axis] = recognizer.recognize(upright);
+                        results[i][turn_axis + 2] = recognizer.recognize(inverted);
+                    }
+                });
+        };
+        const cv::Mat upright = turned(gray, turn_axis), inverted = turned(gray, turn_axis + 2);
+        const cv::Rect band(0, upright.rows * 2 / 5, upright.cols, upright.rows / 5);
+        read(upright(band), inverted(band));
+        if (readsNoScript(results, turn_axis))
+            return std::nullopt;
+        read(upright, inverted);
+        std::optional<PageOrientation> chosen;
+        for (std::size_t i = 0; i < std::size(other_scripts); ++i)
+            if (const auto turn = confidentTurn(results[i]);
+                turn && wellRead(results[i][*turn]) && results[i][*turn].score > strongest) {
+                strongest = results[i][*turn].score;
+                chosen = PageOrientation{signedTurn(*turn), other_scripts[i].script};
+            }
+        return chosen;
+    };
+    if (const auto turn = read_axis(std::max(axis, 0)); turn || axis >= 0)
+        return turn;
+    return read_axis(1);
+}
+
 bool manyUprightLines(const cv::Mat &gray) {
     cv::Mat small, ink, lines;
     const double scale = std::min(1., 1000. / std::max(gray.cols, gray.rows));
@@ -530,7 +666,12 @@ bool manyUprightLines(const cv::Mat &gray) {
     return count >= 15;
 }
 
-int geometricOrientation(const cv::Mat &gray, int &preferred_axis) {
+bool withoutMusic(OrientationStaves &native, OrientationStaves &turned) {
+    return !manyUprightLines(native.gray) && !manyUprightLines(turned.gray) &&
+           native.traces().empty() && turned.traces().empty();
+}
+
+int geometricOrientation(const cv::Mat &gray, int &preferred_axis, int &aligned_glyphs) {
     auto glyphs = glyphBounds(gray);
     const auto native_glyphs = sortedGlyphs(glyphs);
     const auto native = measureRows(native_glyphs);
@@ -538,6 +679,7 @@ int geometricOrientation(const cv::Mat &gray, int &preferred_axis) {
         glyph = {glyph.y, gray.cols - glyph.x - glyph.width, glyph.height, glyph.width};
     const auto sideways_glyphs = sortedGlyphs(glyphs);
     const auto sideways = measureRows(sideways_glyphs);
+    aligned_glyphs = std::max(native.aligned_glyphs, sideways.aligned_glyphs);
     if (native.axis_pairs > std::max(1, sideways.axis_pairs) * 3 && native.aligned_glyphs >= 18)
         preferred_axis = 0;
     else if (sideways.axis_pairs > std::max(1, native.axis_pairs) * 3 &&
@@ -579,12 +721,12 @@ cv::Mat shrunkTo(const cv::Mat &image, double longest) {
 }
 } // namespace
 
-int detectQuarterTurn(const cv::Mat &image) {
+PageOrientation detectOrientation(const cv::Mat &image) {
     if (image.empty() || image.cols < 64 || image.rows < 64)
-        return 0;
+        return {};
     const cv::Mat preview = shrunkTo(image, 2200.);
     if (preview.empty())
-        return 0;
+        return {};
     cv::Mat gray;
     if (preview.channels() == 1)
         gray = preview;
@@ -593,42 +735,62 @@ int detectQuarterTurn(const cv::Mat &image) {
     double minimum = 0., maximum = 0.;
     cv::minMaxLoc(gray, &minimum, &maximum);
     if (maximum - minimum < 8.)
-        return 0;
+        return {};
     const cv::Mat geometry_preview = shrunkTo(gray, 1600.);
     if (geometry_preview.empty())
-        return 0;
-    int preferred_axis = -1;
-    const int geometric_orientation = geometricOrientation(geometry_preview, preferred_axis);
+        return {};
+    int preferred_axis = -1, aligned_glyphs = 0;
+    const int geometric_orientation =
+        geometricOrientation(geometry_preview, preferred_axis, aligned_glyphs);
     bool read = false;
     std::array<RecognizedText, 4> readings;
     int candidate =
         recognizedOrientation(gray, geometric_orientation, preferred_axis, false, &read, &readings);
-    OrientationStaves native_music(gray);
+    OrientationStaves native_music(gray), turned_music(turned(gray, 1));
     std::optional<double> native_staves;
     if (candidate % 2) {
         native_staves = substantialStaffEvidence(native_music);
         if (*native_staves > 0.) {
-            cv::Mat turned;
-            cv::rotate(gray, turned, cv::ROTATE_90_COUNTERCLOCKWISE);
-            OrientationStaves turned_music(turned);
             if (*native_staves > substantialStaffEvidence(turned_music) * 3.)
                 candidate = recognizedOrientation(gray, 0, 0, true, &read, &readings);
         } else if (!read) {
-            if (const int turn = sidewaysScoreTurn(gray, true))
+            if (const int turn = sidewaysScoreTurn(gray, turned_music, true))
                 candidate = turn;
         }
     } else if ((preferred_axis != 0 || manyUprightLines(gray)) &&
                substantialStaffEvidence(native_music) == 0.) {
-        if (const int turn = sidewaysScoreTurn(gray, false))
-            return turn;
+        if (const int turn = sidewaysScoreTurn(gray, turned_music, false))
+            return {turn};
     }
     if (candidate == 0 && !read && readsUpsideDown(readings)) {
         if (!native_staves)
             native_staves = substantialStaffEvidence(native_music);
         if (*native_staves > 0. && systemsUpsideDown(staffEnds(native_music)))
-            return 2;
+            return {2};
     }
-    return candidate;
+    if (!(read && wellRead(readings[(candidate + 4) % 4])) && aligned_glyphs >= 60 &&
+        withoutMusic(native_music, turned_music)) {
+        const int axis = preferred_axis >= 0 ? preferred_axis : read ? (candidate + 4) % 2 : -1;
+        if (const auto other = otherScriptOrientation(gray, axis, readings))
+            return *other;
+    }
+    return {candidate};
+}
+
+int detectQuarterTurn(const cv::Mat &image) { return detectOrientation(image).quarter_turns; }
+
+const char *scriptName(TextScript script) {
+    for (const auto &[named, name] : script_names)
+        if (named == script)
+            return name;
+    return "latin";
+}
+
+std::optional<TextScript> namedScript(std::string_view name) {
+    for (const auto &[script, named] : script_names)
+        if (name == named)
+            return script;
+    return std::nullopt;
 }
 
 void applyQuarterTurn(cv::Mat &image, int quarter_turns) {

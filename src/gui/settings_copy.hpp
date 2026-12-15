@@ -14,6 +14,8 @@ inline bool copyPendingSettings(const Project &project, PendingImage &pending,
             draft.pages = source.pages;
             draft.boundary = source.boundary;
         }
+        if (fields[CorrectionType])
+            draft.correction = source.correction;
         if (fields[Music])
             draft.music = source.music;
         if (fields[Crinkles])
@@ -23,8 +25,8 @@ inline bool copyPendingSettings(const Project &project, PendingImage &pending,
         if (fields[Orientation])
             draft.orientation = source.orientation;
     };
-    const bool analysis_copied = fields[PageMode] || fields[Music] || fields[Crinkles] ||
-                                 fields[AnalysisSize] || fields[Orientation];
+    const bool analysis_copied = fields[PageMode] || fields[CorrectionType] || fields[Music] ||
+                                 fields[Crinkles] || fields[AnalysisSize] || fields[Orientation];
     const bool size_copied = fields[OutputScale] || fields[HeightRatio] || fields[OutputWidth];
     if (analysis_copied || size_copied) {
         if (!pending.draft)

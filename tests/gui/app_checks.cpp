@@ -809,6 +809,7 @@ class CorrectnessSelfTest final : public wxEvtHandler {
     bool qualityEventSettled() const {
         return std::chrono::steady_clock::now() - quality_posted_ > std::chrono::milliseconds(200);
     }
+    static constexpr int kPerspectiveOnly = 1, kNoCorrection = 2;
     static bool uncorrectedPage(const engine::PageResult &page) {
         const auto &diagnostics = page.model.diagnostics;
         const auto reason = diagnostics.find("reason");
@@ -851,7 +852,7 @@ class CorrectnessSelfTest final : public wxEvtHandler {
             }
         cv::imwrite(path.string(), pixels);
         engine::AnalysisOptions options;
-        options.auto_correction = false;
+        options.correction = engine::Correction::None;
         options.orientation = 0;
         return std::make_shared<engine::Document>(engine::openDocument(path, options));
     }
@@ -1145,7 +1146,7 @@ class CorrectnessSelfTest final : public wxEvtHandler {
         const auto prepared = frame_->prepared_page_previews_.find(key);
         check(change + " leaves the other page's settings as they were",
               analysis.music == kept.analysis.music &&
-                  analysis.auto_correction == kept.analysis.auto_correction &&
+                  analysis.correction == kept.analysis.correction &&
                   analysis.crinkled == kept.analysis.crinkled &&
                   analysis.analysis_size == kept.analysis.analysis_size &&
                   dewarper::gui::sameRendering(image.renderOptions(kept.page), kept.rendering));
@@ -4342,7 +4343,7 @@ class CorrectnessSelfTest final : public wxEvtHandler {
                  const auto pending = saved.value("gui_state", nlohmann::json::object())
                                           .value("pending_corrections", nlohmann::json::array());
                  check("a project saved while its page's correction is pending keeps it",
-                       saved.value("version", 0) == 5 && pending.size() == 1 &&
+                       saved.value("version", 0) == 6 && pending.size() == 1 &&
                            pending[0].value("source", std::string()) ==
                                image.first.generic_u8string() &&
                            pending[0].value("import", false));
@@ -4732,6 +4733,13 @@ class CorrectnessSelfTest final : public wxEvtHandler {
                                        return warning.subject == "no-picture.png" &&
                                               warning.text == reason;
                                    }));
+                 check("its warning, naming its path, does not name it again",
+                       reason.Contains("no-picture.png") &&
+                           std::any_of(frame_->warnings_.begin(), frame_->warnings_.end(),
+                                       [&](const ShownWarning &warning) {
+                                           return warning.subject == "no-picture.png" &&
+                                                  warning.line() == reason;
+                                       }));
                  frame_->tasks_.clear();
                  frame_->failed_imports_.clear();
              }});
@@ -4785,6 +4793,99 @@ class CorrectnessSelfTest final : public wxEvtHandler {
                        state.pending_images.empty() && state.images.size() == 1 &&
                            state.images[0].document == corrected);
              }});
+        const auto changedWording = [](const std::string &name) {
+            return displayText(
+                engine::Message("%s has changed since it was corrected; remove it and add it again",
+                                name)
+                    .text());
+        };
+        const auto changedPhoto = [this, changedWording](const std::string &name) {
+            return std::any_of(
+                changed_photos_->warnings_.begin(), changed_photos_->warnings_.end(),
+                [&](const ShownWarning &warning) {
+                    return warning.image && warning.image->source.first.filename() == name &&
+                           warning.image->page == std::optional<std::size_t>(0) &&
+                           warning.subject == wxString::FromUTF8(name) &&
+                           warning.english ==
+                               name + " has changed since it was corrected; remove it and add "
+                                      "it again" &&
+                           warning.line() == changedWording(name);
+                });
+        };
+        steps_.push_back(
+            {"a project whose photos changed, that of its first page too", [] {},
+             [this] { return idle(); },
+             [this] {
+                 const auto photo = [this](const std::string &name, int shade) {
+                     const auto file = folder_ / name;
+                     cv::imwrite(file.string(), cv::Mat(320, 240, CV_8UC3, cv::Scalar::all(shade)));
+                     return file;
+                 };
+                 engine::AnalysisOptions options;
+                 options.page_count = 1;
+                 options.orientation = 0;
+                 engine::Project project;
+                 for (const auto &[name, shade] :
+                      {std::pair{"changed-a.png", 240}, std::pair{"changed-b.png", 235}})
+                     project.images.emplace_back(std::make_shared<engine::Document>(
+                         engine::openDocument(photo(name, shade), options)));
+                 const auto file = folder_ / "changed-photos.dewarper";
+                 engine::saveProject(file, project);
+                 photo("changed-a.png", 200);
+                 photo("changed-b.png", 195);
+                 changed_photos_ = openedFrom(displayPath(file));
+                 check("a window opens for the project", changed_photos_.get() != nullptr);
+             }});
+        steps_.push_back(
+            {"a project whose photos changed opens, on a page that says so", [] {},
+             [this, changedPhoto] {
+                 return !changed_photos_ ||
+                        (!changed_photos_->loadingProject() && idle() &&
+                         (changed_photos_->document_->state.images.empty() ||
+                          (changedPhoto("changed-a.png") && changedPhoto("changed-b.png"))));
+             },
+             [this, changedPhoto, changedWording] {
+                 check("the project's window stays", changed_photos_.get() != nullptr);
+                 std::printf("SELF-TEST NOTE: status: %s\n",
+                             changed_photos_->GetStatusBar()->GetStatusText().utf8_str().data());
+                 bool alerted = !changed_photos_->waiting_alerts_.empty();
+#ifdef __WXOSX__
+                 const auto alert = dewarper::gui::selfTestSheetText(changed_photos_.get());
+                 if (!alert.empty()) {
+                     std::printf("SELF-TEST NOTE: alert: %s\n", alert.c_str());
+                     dewarper::gui::selfTestSnapshotSheet(
+                         changed_photos_.get(), (folder_ / "changed-photos-alert.png").string());
+                     alerted = true;
+                 }
+#endif
+                 auto &state = changed_photos_->document_->state;
+                 check("a project opens though the photo of the page it opens on changed",
+                       state.images.size() == 2 && !alerted);
+                 const auto opening = sourceKey(*state.current().document);
+                 check("it opens on that page, showing no picture of it",
+                       opening.first.filename() == "changed-a.png" &&
+                           !changed_photos_->canvas_->hasImage());
+                 check("that page says its photo changed, as another such page does",
+                       changedPhoto("changed-a.png") && changedPhoto("changed-b.png"));
+                 const auto status = changed_photos_->GetStatusBar()->GetStatusText();
+                 check("the status bar names the photo once",
+                       status == changedWording("changed-a.png") ||
+                           status == changedWording("changed-b.png"));
+#ifdef __WXOSX__
+                 check("the project pictured",
+                       dewarper::gui::selfTestSnapshot(
+                           changed_photos_.get(), false,
+                           (folder_ / "changed-photos-window.png").string()));
+#endif
+                 changed_photos_->removeSources({opening});
+                 check("its image can be removed, and its warning with it",
+                       state.images.size() == 1 && !changedPhoto("changed-a.png") &&
+                           changedPhoto("changed-b.png"));
+                 changed_photos_->document_->discard_changes = true;
+                 changed_photos_->Close();
+             }});
+        steps_.push_back({"a project whose photos changed closes", [] {},
+                          [this] { return !changed_photos_ && idle(); }, [] {}});
         steps_.push_back(
             {"add images to a project of waiting images", [] {}, [this] { return idle(); },
              [this] {
@@ -5705,7 +5806,7 @@ class CorrectnessSelfTest final : public wxEvtHandler {
                           }});
         const auto uncorrected_file = folder_ / "no-auto-correction.png";
         steps_.push_back(
-            {"No Auto-Correction: chosen for a waiting image",
+            {"Correction type None: chosen for a waiting image",
              [this, uncorrected_file] {
                  cv::Mat pixels(900, 700, CV_8UC3, cv::Scalar(60, 70, 80));
                  const std::vector<cv::Point> page{{90, 70}, {620, 100}, {650, 840}, {60, 860}};
@@ -5719,15 +5820,15 @@ class CorrectnessSelfTest final : public wxEvtHandler {
                  choose(0);
                  auto *waiting = frame_->selectedPendingImage();
                  check("the waiting image is on display", waiting != nullptr);
-                 chooseItem(frame_->music_setting_, dewarper::gui::kNoAutoCorrectionChoice);
-                 check("No Auto-Correction grays out Page configuration and Crinkle correction, "
-                       "not Content type",
+                 chooseItem(frame_->correction_setting_, kNoCorrection);
+                 check("None grays out Page configuration, Content type and Crinkle correction",
                        !frame_->pages_setting_->IsThisEnabled() &&
                            !frame_->crinkle_setting_->IsThisEnabled() &&
-                           frame_->music_setting_->IsThisEnabled());
-                 check("the waiting image takes No Auto-Correction",
-                       waiting->applied_settings && waiting->applied_settings->music ==
-                                                        dewarper::gui::kNoAutoCorrectionChoice);
+                           !frame_->music_setting_->IsThisEnabled() &&
+                           frame_->correction_setting_->IsThisEnabled());
+                 check("the waiting image takes Correction type None",
+                       waiting->applied_settings &&
+                           waiting->applied_settings->correction == kNoCorrection);
              },
              [this] {
                  const auto &state = frame_->document_->state;
@@ -5736,9 +5837,9 @@ class CorrectnessSelfTest final : public wxEvtHandler {
              [this] {
                  const auto &image = frame_->document_->state.images[0];
                  const auto &document = *image.document;
-                 check("an image imported with No Auto-Correction is one page, as photographed",
-                       document.pages.size() == 1 && !document.options.auto_correction &&
-                           !image.analysisOptions(0).auto_correction &&
+                 check("an image imported with Correction type None is one page, as photographed",
+                       document.pages.size() == 1 && !engine::corrects(document.options) &&
+                           !engine::corrects(image.analysisOptions(0)) &&
                            uncorrectedPage(document.pages[0]));
                  check("its page has no correction to reset or clear",
                        engine::automaticControlPoints(document, 0) &&
@@ -5748,14 +5849,14 @@ class CorrectnessSelfTest final : public wxEvtHandler {
                      warned += warning.subject == "no-auto-correction.png";
                  check("its import warned of nothing", warned == 0);
                  choose(0);
-                 check("the Import tab shows No Auto-Correction, Page configuration and Crinkle "
+                 check("the Import tab shows None, Page configuration, Content type and Crinkle "
                        "correction grayed out",
-                       frame_->music_setting_->GetSelection() ==
-                               dewarper::gui::kNoAutoCorrectionChoice &&
+                       frame_->correction_setting_->GetSelection() == kNoCorrection &&
                            !frame_->pages_setting_->IsThisEnabled() &&
+                           !frame_->music_setting_->IsThisEnabled() &&
                            !frame_->crinkle_setting_->IsThisEnabled());
              }});
-        steps_.push_back({"No Auto-Correction: a perspective rectangle added",
+        steps_.push_back({"Correction type None: a perspective rectangle added",
                           [this] { frame_->showControlPoints(); },
                           [this] { return frame_->canvas_->showsControlPointPreview() && idle(); },
                           [this] {
@@ -5763,7 +5864,7 @@ class CorrectnessSelfTest final : public wxEvtHandler {
                               check("Add Perspective Rectangle applies at once", changing());
                           }});
         steps_.push_back(
-            {"No Auto-Correction: a corner of the rectangle moved", [] {},
+            {"Correction type None: a corner of the rectangle moved", [] {},
              [this] { return idle(); },
              [this] {
                  const auto &image = frame_->document_->state.current();
@@ -5777,81 +5878,82 @@ class CorrectnessSelfTest final : public wxEvtHandler {
                  check("moving a corner applies at once", changing());
              }});
         steps_.push_back(
-            {"No Auto-Correction: the page corrected by its rectangle", [] {},
+            {"Correction type None: the page corrected by its rectangle", [] {},
              [this] { return idle(); },
              [this] {
                  const auto &image = frame_->document_->state.current();
                  const auto &page = image.document->pages[image.page];
-                 check("a corner moved corrects a page with No Auto-Correction in perspective",
+                 check("a corner moved corrects a page with Correction type None in perspective",
                        page.keystone &&
                            engine::musicCornerCorrected(*image.document, image.page, 0) &&
                            !engine::controlPointsClearable(*image.document, image.page) &&
                            frame_->history_.undoAction() == _("Move Corner"));
-                 check("the page keeps No Auto-Correction",
-                       !image.document->options.auto_correction && uncorrectedPage(page));
-                 chooseItem(frame_->music_setting_, 0);
-                 check("Automatic applies at once, its correction pending",
+                 check("the page keeps Correction type None",
+                       !engine::corrects(image.document->options) && uncorrectedPage(page));
+                 chooseItem(frame_->correction_setting_, 0);
+                 check("Full applies at once, its correction pending",
                        !frame_->document_->state.corrections.empty() &&
-                           frame_->shownImportSettings().music == 0);
+                           frame_->shownImportSettings().correction == 0);
              }});
-        steps_.push_back({"No Auto-Correction: Automatic again corrects the page automatically",
-                          [] {}, [this] { return idle(); },
+        steps_.push_back({"Correction type None: Full again corrects the page automatically", [] {},
+                          [this] { return idle(); },
                           [this] {
                               const auto &image = frame_->document_->state.current();
                               const auto &page = image.document->pages[image.page];
-                              check("Automatic corrects the page automatically again",
-                                    image.document->options.auto_correction &&
-                                        image.analysisOptions(image.page).auto_correction &&
+                              check("Full corrects the page automatically again",
+                                    engine::corrects(image.document->options) &&
+                                        engine::corrects(image.analysisOptions(image.page)) &&
                                         !uncorrectedPage(page) && !page.keystone);
-                              check("Page configuration and Crinkle correction are available again",
+                              check("Page configuration, Content type and Crinkle correction are "
+                                    "available again",
                                     frame_->pages_setting_->IsThisEnabled() &&
+                                        frame_->music_setting_->IsThisEnabled() &&
                                         frame_->crinkle_setting_->IsThisEnabled());
                               check("the change is one undo step",
-                                    frame_->history_.undoAction() == _("Content Type Change"));
+                                    frame_->history_.undoAction() == _("Correction Type Change"));
                               frame_->stepHistory(false);
                           }});
         steps_.push_back(
-            {"No Auto-Correction: undo takes Automatic back", [] {}, [this] { return idle(); },
+            {"Correction type None: undo takes Full back", [] {}, [this] { return idle(); },
              [this] {
                  const auto &image = frame_->document_->state.current();
                  const auto &page = image.document->pages[image.page];
-                 check("an undo restores No Auto-Correction and the rectangle's correction",
-                       !image.document->options.auto_correction && uncorrectedPage(page) &&
+                 check("an undo restores Correction type None and the rectangle's correction",
+                       !engine::corrects(image.document->options) && uncorrectedPage(page) &&
                            page.keystone &&
-                           frame_->music_setting_->GetSelection() ==
-                               dewarper::gui::kNoAutoCorrectionChoice &&
+                           frame_->correction_setting_->GetSelection() == kNoCorrection &&
                            !frame_->pages_setting_->IsThisEnabled());
              }});
+        steps_.push_back({"Correction type None: chosen for a page of a spread", [] {},
+                          [this] { return idle(); },
+                          [this] {
+                              beginProject({photograph("no-auto-correction-spread.png", 2)});
+                              choose(1);
+                              check("the spread's second page is on display",
+                                    frame_->document_->state.current().page == 1);
+                              chooseItem(frame_->correction_setting_, kNoCorrection);
+                              check("None applies at once, its correction pending",
+                                    !frame_->document_->state.corrections.empty());
+                          }});
         steps_.push_back(
-            {"No Auto-Correction: chosen for a page of a spread", [] {}, [this] { return idle(); },
-             [this] {
-                 beginProject({photograph("no-auto-correction-spread.png", 2)});
-                 choose(1);
-                 check("the spread's second page is on display",
-                       frame_->document_->state.current().page == 1);
-                 chooseItem(frame_->music_setting_, dewarper::gui::kNoAutoCorrectionChoice);
-                 check("No Auto-Correction applies at once, its correction pending",
-                       !frame_->document_->state.corrections.empty());
-             }});
-        steps_.push_back(
-            {"No Auto-Correction: the page of the spread as photographed", [] {},
+            {"Correction type None: the page of the spread as photographed", [] {},
              [this] { return idle(); },
              [this] {
                  const auto &image = frame_->document_->state.current();
-                 check("a page of a spread given No Auto-Correction is that page's alone",
+                 check("a page of a spread given Correction type None is that page's alone",
                        image.document->pages.size() == 2 && image.page == 1 &&
                            uncorrectedPage(image.document->pages[1]) &&
                            !uncorrectedPage(image.document->pages[0]) &&
-                           image.analysisOptions(0).auto_correction);
+                           engine::corrects(image.analysisOptions(0)));
                  check("its Pages keeps two pages, grayed out",
                        frame_->pages_setting_->GetSelection() == 2 &&
                            !frame_->pages_setting_->IsThisEnabled());
-                 chooseItem(frame_->music_setting_, 0);
-                 check("Automatic applies at once, its correction pending",
+                 chooseItem(frame_->correction_setting_, 0);
+                 check("Full applies at once, its correction pending",
                        !frame_->document_->state.corrections.empty());
              }});
         steps_.push_back(
-            {"No Auto-Correction: Automatic corrects the page of the spread again", [] {},
+            {"Correction type None: Full corrects the page of the spread again", [] {},
              [this] { return idle(); },
              [this] {
                  const auto &image = frame_->document_->state.current();
@@ -5860,6 +5962,29 @@ class CorrectnessSelfTest final : public wxEvtHandler {
                            !uncorrectedPage(image.document->pages[0]) &&
                            !uncorrectedPage(image.document->pages[1]) &&
                            frame_->pages_setting_->IsThisEnabled());
+                 chooseItem(frame_->correction_setting_, kPerspectiveOnly);
+                 check("Perspective Only applies at once, its correction pending, Crinkle "
+                       "correction grayed out and Content type available",
+                       !frame_->document_->state.corrections.empty() &&
+                           frame_->shownImportSettings().correction == kPerspectiveOnly &&
+                           !frame_->crinkle_setting_->IsThisEnabled() &&
+                           frame_->music_setting_->IsThisEnabled() &&
+                           frame_->pages_setting_->IsThisEnabled());
+             }});
+        steps_.push_back(
+            {"Correction type Perspective Only: the page of the spread corrected as flat", [] {},
+             [this] { return idle(); },
+             [this] {
+                 const auto &image = frame_->document_->state.current();
+                 const auto &model = image.document->pages[1].model;
+                 check("a page given Perspective Only is corrected as a flat page, alone",
+                       image.document->pages.size() == 2 && image.page == 1 &&
+                           image.analysisOptions(1).correction == engine::Correction::Perspective &&
+                           image.analysisOptions(0).correction == engine::Correction::Full &&
+                           !uncorrectedPage(image.document->pages[1]) && model.curvature == 0 &&
+                           model.skew == 0 && model.height_grid.empty());
+                 check("the change is one undo step",
+                       frame_->history_.undoAction() == _("Correction Type Change"));
              }});
         steps_.push_back(
             {"Music on a spread: the page without staves", [] {}, [this] { return idle(); },
@@ -5911,8 +6036,8 @@ class CorrectnessSelfTest final : public wxEvtHandler {
         addOrientationSteps();
         addIndependentPageSteps();
         steps_.push_back(
-            {"No Auto-Correction: the Defaults gray out Page configuration and Crinkle correction",
-             [] {}, [this] { return idle(); },
+            {"Correction type: the Defaults gray out what each type does not use", [] {},
+             [this] { return idle(); },
              [this] {
                  wxDialog holder(nullptr, wxID_ANY, "Defaults");
                  auto *pane = new wxPanel(&holder);
@@ -5928,22 +6053,34 @@ class CorrectnessSelfTest final : public wxEvtHandler {
                      }
                  };
                  find(pane);
-                 check("the Defaults' Content lists No Auto-Correction last",
-                       choices.size() >= 3 && choices[1]->GetCount() == 4 &&
-                           choices[1]->GetString(dewarper::gui::kNoAutoCorrectionChoice) ==
-                               _("No Auto-Correction"));
-                 auto *pages = choices[0], *content = choices[1], *crinkles = choices[2];
-                 const int kept = content->GetSelection();
-                 chooseItem(content, dewarper::gui::kNoAutoCorrectionChoice);
-                 check("No Auto-Correction in the Defaults grays out Page configuration and "
+                 check("the Defaults list Correction type above Content type",
+                       choices.size() >= 4 && choices[1]->GetCount() == 3 &&
+                           choices[1]->GetString(0) == _("Full") &&
+                           choices[1]->GetString(kPerspectiveOnly) == _("Perspective Only") &&
+                           choices[1]->GetString(kNoCorrection) == _("None") &&
+                           choices[2]->GetCount() == 3);
+                 auto *pages = choices[0], *correction = choices[1], *content = choices[2],
+                      *crinkles = choices[3];
+                 const int kept = correction->GetSelection();
+                 chooseItem(correction, kNoCorrection);
+                 check("None in the Defaults grays out Page configuration, Content type and "
                        "Crinkle correction",
-                       !pages->IsThisEnabled() && !crinkles->IsThisEnabled() &&
-                           !dewarper::gui::loadDefaultAnalysis().auto_correction);
-                 chooseItem(content, 0);
-                 check("Automatic in the Defaults makes them available again",
-                       pages->IsThisEnabled() && crinkles->IsThisEnabled() &&
-                           dewarper::gui::loadDefaultAnalysis().auto_correction);
-                 chooseItem(content, kept);
+                       !pages->IsThisEnabled() && !content->IsThisEnabled() &&
+                           !crinkles->IsThisEnabled() &&
+                           !engine::corrects(dewarper::gui::loadDefaultAnalysis()));
+                 chooseItem(correction, kPerspectiveOnly);
+                 check("Perspective Only in the Defaults grays out Crinkle correction alone",
+                       pages->IsThisEnabled() && content->IsThisEnabled() &&
+                           !crinkles->IsThisEnabled() &&
+                           dewarper::gui::loadDefaultAnalysis().correction ==
+                               engine::Correction::Perspective);
+                 chooseItem(correction, 0);
+                 check("Full in the Defaults makes them available again",
+                       pages->IsThisEnabled() && content->IsThisEnabled() &&
+                           crinkles->IsThisEnabled() &&
+                           dewarper::gui::loadDefaultAnalysis().correction ==
+                               engine::Correction::Full);
+                 chooseItem(correction, kept);
              }});
         steps_.push_back(
             {"an analysis dimension applies once entered", [] {}, [this] { return idle(); },
@@ -7194,6 +7331,7 @@ class CorrectnessSelfTest final : public wxEvtHandler {
     std::optional<PreviewKey> returned_page_;
     std::shared_ptr<engine::Document> returned_document_;
     int folds_answered_ = 0;
+    wxWeakRef<EditorFrame> changed_photos_;
     wxWeakRef<EditorFrame> relative_;
     wxWeakRef<EditorFrame> twin_, restored_twin_;
     wxWeakRef<EditorFrame> closed_exports_;

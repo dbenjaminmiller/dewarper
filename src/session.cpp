@@ -283,6 +283,7 @@ json modelJson(const PageModel &model) {
             {"twist", model.twist},
             {"taper", model.taper},
             {"axis_tilt", model.axis_tilt},
+            {"height_scale", model.height_scale},
             {"music_bounds", model.music_bounds},
             {"height_grid", matrixJson(model.height_grid)},
             {"offset_grid", matrixJson(model.offset_grid)},
@@ -319,7 +320,9 @@ PageModel readModel(const json &value) {
         if (!std::isfinite(*target))
             throw Error("nonfinite session geometry");
     }
-    if (model.focal <= 0 || model.pixel_scale <= 0)
+    model.height_scale = value.value("height_scale", 1.);
+    if (model.focal <= 0 || model.pixel_scale <= 0 || !(model.height_scale > 0) ||
+        !std::isfinite(model.height_scale))
         throw Error("invalid session geometry scale");
     model.music_bounds = readBounds(value);
     model.height_grid = readMatrix(value.at("height_grid"), 1);
@@ -458,26 +461,36 @@ json analysisData(const AnalysisOptions &options) {
                  {"crinkled", optionalBool(options.crinkled)},
                  {"analysis_size", options.analysis_size},
                  {"orientation", orientationChoice(options)},
-                 {"auto_correction", options.auto_correction}};
+                 {"correction", correctionName(options.correction)}};
     if (options.boundary)
         data["page_boundary"] = detail::boundaryJson(*options.boundary);
     return data;
 }
-bool savedAutoCorrection(const json &data, bool fallback, bool strict = true) {
+Correction savedCorrection(const json &data, Correction fallback, bool strict = true) {
+    if (data.contains("correction")) {
+        const auto &value = data.at("correction");
+        const auto named =
+            value.is_string() ? namedCorrection(value.get<std::string>()) : std::nullopt;
+        if (named)
+            return *named;
+        if (strict)
+            throw Error("invalid saved correction type");
+        return fallback;
+    }
     if (data.contains("auto_correction")) {
         const auto &value = data.at("auto_correction");
         if (strict || value.is_boolean())
-            return value.get<bool>();
+            return value.get<bool>() ? Correction::Full : Correction::None;
         return fallback;
     }
-    return data.contains("music") || fallback;
+    return data.contains("music") ? Correction::Full : fallback;
 }
 AnalysisOptions readAnalysisData(const json &data, const AnalysisOptions &defaults) {
     AnalysisOptions options;
     options.page_count =
         data.contains("page_count") ? readInt(data.at("page_count")) : defaults.page_count;
     options.music = data.contains("music") ? readBool(data.at("music")) : defaults.music;
-    options.auto_correction = savedAutoCorrection(data, defaults.auto_correction);
+    options.correction = savedCorrection(data, defaults.correction);
     options.crinkled =
         data.contains("crinkled") ? readBool(data.at("crinkled")) : defaults.crinkled;
     options.analysis_size = data.value("analysis_size", defaults.analysis_size);
@@ -498,7 +511,7 @@ json savedLocation(const fs::path &absolute, const fs::path &project_path) {
              error || relative.empty() ? json(nullptr) : json(relative.generic_u8string())}};
 }
 
-constexpr int kSavedVersion = 5;
+constexpr int kSavedVersion = 6;
 
 json sessionData(const std::filesystem::path &path, const Document &document,
                  const RenderOptions &render, FingerprintCache &fingerprints) {
@@ -563,6 +576,8 @@ json sessionData(const std::filesystem::path &path, const Document &document,
                    {"listed_frames", document.source_listed_frames},
                    {"quarter_turns", document.image.automatic_quarter_turns},
                    {"size", {source_size.width, source_size.height}}});
+    if (document.image.script != TextScript::Latin)
+        source["script"] = scriptName(document.image.script);
     if (known && !known->content.empty())
         source.update({{"content_fingerprint_algorithm", detail::content_fingerprint_algorithm},
                        {"content_fingerprint", known->content}});
@@ -760,6 +775,9 @@ Document documentFromSession(const json &session, const std::filesystem::path &p
         throw Error("invalid saved source quarter turns");
     if (decoded && decoded->image.automatic_quarter_turns != quarter_turns)
         throw Error("cached page modes must share the same source orientation");
+    const auto script = namedScript(source.value("script", std::string("latin")));
+    if (!script)
+        throw Error("invalid saved source script");
     const auto saved_size = source.at("size").get<std::array<int, 2>>();
     const cv::Size size(saved_size[0], saved_size[1]);
     const auto &analysis = session.at("analysis");
@@ -768,6 +786,7 @@ Document documentFromSession(const json &session, const std::filesystem::path &p
         if (size.width < 1 || size.height < 1)
             throw Error("invalid saved source image size");
         document.image.automatic_quarter_turns = quarter_turns;
+        document.image.script = *script;
         const std::optional<std::size_t> frame_count =
             source.contains("frame_count")
                 ? std::optional<std::size_t>(source.at("frame_count").get<std::size_t>())
@@ -779,10 +798,11 @@ Document documentFromSession(const json &session, const std::filesystem::path &p
         else
             document.pixel_store = detail::lazyPixelStore(
                 {document.source_path, document.source_frame, quarter_turns, size,
-                 document.analysis_scale, saved_fingerprints, frame_count});
+                 document.analysis_scale, saved_fingerprints, frame_count, *script});
     } else {
         document.image = decoded ? sourceImage(*decoded)
                                  : readImage(source_path, document.source_frame, quarter_turns);
+        document.image.script = *script;
         document.source_frame_count = document.image.source_frame_count;
         if (source.contains("frame_count") &&
             source.at("frame_count").get<std::size_t>() != document.source_frame_count)
@@ -1414,8 +1434,7 @@ std::optional<json> waitingAgain(const json &data, const fs::path &path,
         };
         choice("music", analysis.music);
         choice("crinkled", analysis.crinkled);
-        analysis.auto_correction =
-            savedAutoCorrection(saved_analysis, defaults.analysis.auto_correction, false);
+        analysis.correction = savedCorrection(saved_analysis, defaults.analysis.correction, false);
         if (saved_analysis.contains("page_count")) {
             const auto &pages = saved_analysis.at("page_count");
             analysis.page_count = pages.is_number_integer() && pages.get<int>()

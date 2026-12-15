@@ -76,7 +76,9 @@ struct ShownWarning {
     std::string english;
     std::optional<WarnedImage> image;
     wxString line() const {
-        return subject.empty() ? text : wxString::Format(_("%s: %s"), subject, text);
+        return subject.empty() || text.Contains(subject)
+                   ? text
+                   : wxString::Format(_("%s: %s"), subject, text);
     }
     friend bool operator==(const ShownWarning &first, const ShownWarning &second) {
         return first.subject == second.subject && first.text == second.text &&
@@ -353,7 +355,7 @@ class EditorFrame final : public wxDocChildFrame, public dewarper::gui::CanvasCo
     void jobFailed(const WorkerResult &result, bool was_loading_project, bool was_unlisted_project,
                    bool was_reverting);
     bool replayEditsSince(const WorkerResult &result, EditorState previous);
-    void publishJobPreview(const WorkerResult &result);
+    void publishJobPreview(const WorkerResult &result, bool loaded);
     void revertToSavedNow();
     void correctWithSettings(const engine::ProjectImage &image,
                              const engine::AnalysisOptions &analysis,
@@ -690,6 +692,7 @@ class EditorFrame final : public wxDocChildFrame, public dewarper::gui::CanvasCo
     wxStaticText *rotation_label_ = nullptr;
     wxCheckBox *export_despite_warnings_ = nullptr;
     wxChoice *pages_setting_ = nullptr;
+    wxChoice *correction_setting_ = nullptr;
     wxChoice *music_setting_ = nullptr;
     wxStaticText *music_note_ = nullptr;
     wxChoice *crinkle_setting_ = nullptr;

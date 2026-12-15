@@ -6,6 +6,23 @@ import subprocess
 
 import cv2
 import numpy as np
+from PIL import Image, ImageDraw, ImageFont, features
+
+SCRIPT_PAGES = {
+    "hangul": (False, 16, [("/System/Library/Fonts/AppleSDGothicNeo.ttc", 0),
+                       ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 1),
+                       ("/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc", 1),
+                       ("C:/Windows/Fonts/malgun.ttf", 0)],
+               ["나 보기가 역겨워 가실 때에는", "말없이 고이 보내 드리우리다",
+                "영변에 약산 진달래꽃", "아름 따다 가실 길에 뿌리우리다",
+                "가시는 걸음 걸음 놓인 그 꽃을", "사뿐히 즈려밟고 가시옵소서"]),
+    "arabic": (True, 8, [("/System/Library/Fonts/GeezaPro.ttc", 0),
+                      ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 0),
+                      ("C:/Windows/Fonts/arial.ttf", 0)],
+               ["في البدء خلق الله السماوات والأرض", "وكانت الأرض خربة وخالية",
+                "وروح الله يرف على وجه المياه", "وقال الله ليكن نور فكان نور",
+                "ورأى الله النور أنه حسن", "وفصل الله بين النور والظلمة"]),
+}
 
 
 def probe(binary, image, output, request):
@@ -19,6 +36,37 @@ def probe(binary, image, output, request):
     result = json.loads(run.stdout)
     (output / 'result.json').write_text(json.dumps(result, indent=2))
     return result
+
+
+def script_rows(probe_binary, output, script):
+    rtl, least_rows, fonts, lines = SCRIPT_PAGES[script]
+    font = next((ImageFont.truetype(path, 34, index=index) for path, index in fonts
+                 if Path(path).is_file()), None)
+    if font is None or (rtl and not features.check("raqm")):
+        return None
+    page = Image.new('L', (1100, 1500), 235)
+    drawing = ImageDraw.Draw(page)
+    baselines = []
+    for index, line in enumerate(lines * 3):
+        y = 200 + index * 64
+        anchor, x, direction = ('rs', 960, 'rtl') if rtl else ('ls', 140, None)
+        left, _, right, _ = drawing.textbbox((x, y), line, font=font, anchor=anchor,
+                                             direction=direction)
+        drawing.text((x, y), line, font=font, fill=20, anchor=anchor, direction=direction)
+        baselines.append(np.column_stack((np.linspace(left + 4, right - 4, 41), np.full(41, y))))
+    transform = np.array([[1., .015, 0.], [.10, 1., 0.], [.00027, .000015, 1.]])
+    photo = cv2.warpPerspective(np.asarray(page), transform, page.size, borderValue=235)
+    points = cv2.perspectiveTransform(np.concatenate(baselines)[None], transform)[0]
+    result = probe(probe_binary, photo, output,
+                   {'fit': True, 'page_count': 1, 'crinkled': False, 'points': points.tolist(),
+                    'script': script})
+    model = result['pages'][0]
+    assert model['diagnostics']['text_line_count'] >= least_rows, model['diagnostics']
+    flat = np.asarray(model['flat_points']).reshape(len(baselines), -1, 2)
+    ranges = np.ptp(flat[:, :, 1], axis=1) * model['pixel_scale']
+    assert max(ranges) < 3., ranges.tolist()
+    return {'text_line_count': model['diagnostics']['text_line_count'],
+            'line_ranges_px': ranges.tolist()}
 
 
 def main():
@@ -197,7 +245,10 @@ def main():
         assert result['assessment']['action'] == 'analyze', result['assessment']
         assert result['pages'][0]['diagnostics']['text_line_count'] >= 5
         dark_results[name] = result['pages'][0]['diagnostics']
+    rows_by_script = {script: script_rows(args.probe, args.output / (script + '_rows'), script)
+                      for script in SCRIPT_PAGES}
     print(json.dumps({'text_reference_ranges_px': line_ranges.tolist(),
+                      'rows_by_script': rows_by_script,
                       'blank_with_gutter': blank_assessment,
                       'blank_with_fragmented_gutter': fragmented_assessment,
                       'sparse_mark_clusters': sparse_mark_results,

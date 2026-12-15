@@ -3,6 +3,17 @@
   <channel>
     <title>Dewarper</title>
     <item>
+      <title>Dewarper 1.1.0</title>
+      <pubDate>Tue, 15 Dec 2026 07:48:21 GMT</pubDate>
+      <sparkle:version>202612150514</sparkle:version>
+      <sparkle:shortVersionString>1.1.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>11.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/dbenjaminmiller/dewarper/releases/tag/v1.1.0</sparkle:fullReleaseNotesLink>
+      <description>&lt;ul&gt;&lt;li&gt;Added option for perspective-only correction.&lt;/li&gt;&lt;li&gt;Project reopening has been made quicker.&lt;/li&gt;&lt;li&gt;General algorithm improvements.&lt;/li&gt;&lt;/ul&gt;
+</description>
+      <enclosure type="application/octet-stream" url="https://github.com/dbenjaminmiller/dewarper/releases/download/v1.1.0/dewarper-1.1.0-macos-universal.zip" sparkle:edSignature="Q17QBSxdg64+2s4Jr9HvYTIkaiSOYhs0DP+URlxGEbcyKOsc8FAlF90sa4EB/ZZuvFhbWAdJwFOL+hkoC4ShCg==" length="166303577" />
+    </item>
+    <item>
       <title>Dewarper 1.0.1</title>
       <pubDate>Tue, 08 Dec 2026 22:32:24 GMT</pubDate>
       <sparkle:version>202612082227</sparkle:version>

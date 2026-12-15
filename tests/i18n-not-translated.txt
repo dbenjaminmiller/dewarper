@@ -10,6 +10,7 @@ src/gui/dewarper_app.cpp: 'Dewarper document'  # wxDocTemplate's document type n
 src/gui/dewarper_app.cpp: 'Dewarper view'  # wxDocTemplate's view type name, an identifier wxDocManager matches
 src/gui/dewarper_app.cpp: 'Previews'  # a folder's name
 src/gui/desktop_integration_linux.cpp: 'yelp help:dewarper'  # a command
+src/gui/default_settings.hpp: 'Correction'  # a config key
 src/gui/default_settings.hpp: 'Music'  # a config key
 src/gui/default_settings.hpp: 'Crinkled'  # a config key
 src/gui/default_settings.hpp: 'Orientation'  # a config key

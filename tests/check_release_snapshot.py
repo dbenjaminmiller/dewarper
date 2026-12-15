@@ -478,7 +478,7 @@ class ReleaseChecks(unittest.TestCase):
         write(imaging, 'ImageMagick and static codec notices')
         result = notices.collect(self.root / 'share', imaging)
         for phrase in ('wx license', 'zlib license', 'ImageMagick and static codec notices',
-                       'Ceres Solver', 'Eigen', 'Tesseract orientation model'):
+                       'Ceres Solver', 'Eigen', 'Tesseract orientation models'):
             self.assertIn(phrase, result)
         imaging.unlink()
         with self.assertRaisesRegex(RuntimeError, 'ImageMagickNotices'):

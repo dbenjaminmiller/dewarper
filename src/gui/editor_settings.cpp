@@ -56,6 +56,7 @@ wxString outputWidthText(const std::optional<int> &width) {
 SettingsDraft withImportSettings(SettingsDraft draft, const SettingsDraft &settings) {
     draft.pages = settings.pages;
     draft.boundary = settings.boundary;
+    draft.correction = settings.correction;
     draft.music = settings.music;
     draft.crinkles = settings.crinkles;
     draft.analysis_size = settings.analysis_size;
@@ -206,6 +207,7 @@ void EditorFrame::makeSettings(wxWindow *parent) {
         import_choice(_("&Page configuration"),
                       textChoices({_("Automatic"), _("One page"), _("Two facing pages (automatic)"),
                                    _("Two facing pages (manual)")}));
+    correction_setting_ = import_choice(_("&Correction type"), dewarper::gui::correctionChoices());
     music_setting_ = import_choice(_("C&ontent type"), dewarper::gui::contentChoices());
     music_note_ = new wxStaticText(
         settings_, wxID_ANY,
@@ -218,19 +220,20 @@ void EditorFrame::makeSettings(wxWindow *parent) {
     orientation_setting_ = import_choice(_("O&rientation"), dewarper::gui::orientationChoices());
     const auto changed = [this](wxChoice *control) {
         const auto shown = shownImportSettings();
-        return control->GetSelection() != (control == pages_setting_     ? shown.pages
-                                           : control == music_setting_   ? shown.music
-                                           : control == crinkle_setting_ ? shown.crinkles
-                                                                         : shown.orientation);
+        return control->GetSelection() != (control == pages_setting_        ? shown.pages
+                                           : control == correction_setting_ ? shown.correction
+                                           : control == music_setting_      ? shown.music
+                                           : control == crinkle_setting_    ? shown.crinkles
+                                                                            : shown.orientation);
     };
     pages_setting_->Bind(wxEVT_CHOICE, [this, changed](wxCommandEvent &) {
         if (!updating_settings_ && changed(pages_setting_))
             selectPageMode();
     });
-    for (auto *control :
-         std::array<wxChoice *, 3>{music_setting_, crinkle_setting_, orientation_setting_})
+    for (auto *control : std::array<wxChoice *, 4>{correction_setting_, music_setting_,
+                                                   crinkle_setting_, orientation_setting_})
         control->Bind(wxEVT_CHOICE, [this, control, changed](wxCommandEvent &event) {
-            if (control == music_setting_)
+            if (control == correction_setting_)
                 enableContentSettings();
             if (changed(control))
                 importSettingChanged(event.GetId());
@@ -564,7 +567,7 @@ void EditorFrame::makeSettings(wxWindow *parent) {
     const int scroll_width =
         std::max(0, wxSystemSettings::GetMetric(wxSYS_VSCROLL_X, settings_container_));
     for (wxWindow *control : std::initializer_list<wxWindow *>{
-             pages_setting_, music_setting_, crinkle_setting_, crop_setting_,
+             pages_setting_, correction_setting_, music_setting_, crinkle_setting_, crop_setting_,
              crop_background_setting_, export_destinations_[0], export_destinations_[1],
              export_destinations_[2]})
         minimum_width = std::max(minimum_width, control->GetBestSize().x + 2 * side +
@@ -597,6 +600,7 @@ void EditorFrame::makeSettings(wxWindow *parent) {
 SettingsDraft EditorFrame::settingsDraft() const {
     SettingsDraft draft;
     draft.pages = pages_setting_->GetSelection();
+    draft.correction = correction_setting_->GetSelection();
     draft.music = music_setting_->GetSelection();
     draft.crinkles = crinkle_setting_->GetSelection();
     draft.orientation = orientation_setting_->GetSelection();
@@ -626,10 +630,10 @@ SettingsDraft EditorFrame::shownImportSettings() const {
             continue;
         if (copy.copied[PageMode])
             engine::copyPagesChoice(analysis, copy.analysis);
-        if (copy.copied[Music]) {
+        if (copy.copied[CorrectionType])
+            analysis.correction = copy.analysis.correction;
+        if (copy.copied[Music])
             analysis.music = copy.analysis.music;
-            analysis.auto_correction = copy.analysis.auto_correction;
-        }
         if (copy.copied[Crinkles])
             analysis.crinkled = copy.analysis.crinkled;
         if (copy.copied[AnalysisSize])
@@ -643,6 +647,7 @@ SettingsDraft EditorFrame::shownImportSettings() const {
 void EditorFrame::showImportSettings(const SettingsDraft &draft) {
     analysis_size_typed_ = false;
     pages_setting_->SetSelection(draft.pages);
+    correction_setting_->SetSelection(draft.correction);
     music_setting_->SetSelection(draft.music);
     crinkle_setting_->SetSelection(draft.crinkles);
     enableContentSettings();
@@ -652,9 +657,12 @@ void EditorFrame::showImportSettings(const SettingsDraft &draft) {
 }
 
 void EditorFrame::enableContentSettings() {
-    const bool automatic = music_setting_->GetSelection() != dewarper::gui::kNoAutoCorrectionChoice;
+    engine::AnalysisOptions chosen;
+    engine::setCorrectionChoice(chosen, correction_setting_->GetSelection());
+    const bool automatic = engine::corrects(chosen);
     pages_setting_->Enable(automatic || pages_setting_->GetSelection() == engine::kManualPages);
-    crinkle_setting_->Enable(automatic);
+    music_setting_->Enable(automatic);
+    crinkle_setting_->Enable(chosen.correction == engine::Correction::Full);
 }
 
 void EditorFrame::showExportSize(const SettingsDraft &draft) {
@@ -682,8 +690,7 @@ bool EditorFrame::changesImportSettings(const SettingsDraft &requested) const {
         const auto shown = shownImportSettings();
         const auto analysis = draftAnalysis(requested), applied = draftAnalysis(shown);
         return !engine::samePagesChoice(analysis, applied) || analysis.music != applied.music ||
-               analysis.auto_correction != applied.auto_correction ||
-               analysis.crinkled != applied.crinkled ||
+               analysis.correction != applied.correction || analysis.crinkled != applied.crinkled ||
                analysis.orientation != applied.orientation ||
                analysis.analysis_size != applied.analysis_size ||
                requested.diagnostic != shown.diagnostic;
@@ -808,6 +815,7 @@ bool EditorFrame::tabShowsDefaults(int tab) {
     const auto *image = !pending && !state.images.empty() ? &state.current() : nullptr;
     if (tab == 0)
         return pages_setting_->GetSelection() == engine::pagesChoice(analysis) &&
+               correction_setting_->GetSelection() == engine::correctionChoice(analysis) &&
                music_setting_->GetSelection() == engine::contentChoice(analysis) &&
                crinkle_setting_->GetSelection() == automaticChoice(analysis.crinkled) &&
                orientation_setting_->GetSelection() == engine::orientationChoice(analysis) &&
@@ -991,6 +999,7 @@ void EditorFrame::restoreTabDefaults(int tab) {
         const auto folder = dewarper::gui::appliedDefaultDiagnosticsDirectory();
         auto requested = shownImportSettings();
         requested.pages = engine::pagesChoice(analysis);
+        requested.correction = engine::correctionChoice(analysis);
         requested.music = engine::contentChoice(analysis);
         requested.crinkles = automaticChoice(analysis.crinkled);
         requested.orientation = engine::orientationChoice(analysis);
@@ -1178,6 +1187,9 @@ void EditorFrame::importSettingChanged(int control_id) {
     if (control_id == pages_setting_->GetId()) {
         requested.pages = pages_setting_->GetSelection();
         action = _("Page Configuration Mode Change");
+    } else if (control_id == correction_setting_->GetId()) {
+        requested.correction = correction_setting_->GetSelection();
+        action = _("Correction Type Change");
     } else if (control_id == music_setting_->GetId()) {
         requested.music = music_setting_->GetSelection();
         action = _("Content Type Change");
@@ -1278,8 +1290,8 @@ void EditorFrame::applyImportSettings(const wxString &action, const SettingsDraf
         const auto applied = draftAnalysis(shown);
         copy_setting::Fields fields{};
         fields[PageMode] = !engine::samePagesChoice(analysis, applied);
-        fields[Music] =
-            analysis.music != applied.music || analysis.auto_correction != applied.auto_correction;
+        fields[CorrectionType] = analysis.correction != applied.correction;
+        fields[Music] = analysis.music != applied.music;
         fields[Crinkles] = analysis.crinkled != applied.crinkled;
         fields[AnalysisSize] = analysis.analysis_size != applied.analysis_size;
         fields[Orientation] = analysis.orientation != applied.orientation;

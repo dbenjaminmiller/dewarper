@@ -1,5 +1,6 @@
 #pragma once
 #include <cstddef>
+#include <filesystem>
 #include <string>
 
 namespace dewarper::detail::models {
@@ -15,4 +16,6 @@ struct EmbeddedModel {
     std::size_t size;
 };
 void registerEmbeddedModels(const EmbeddedModel *models, std::size_t count);
+
+std::filesystem::path carriedFolder();
 } // namespace dewarper::detail::models

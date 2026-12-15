@@ -21,8 +21,10 @@ const std::vector<OptionHelp> processing_options_help = {
                      "Two pages write OUTPUT_a and OUTPUT_b before its extension.")},
     {"--music / --non-music",
      N_("Force music-based or document-based dewarping mode (default: automatic).")},
-    {"--no-auto-correction", N_("Correct nothing automatically: keep the photograph as it is,\n"
-                                "as one page (default: correct it automatically).")},
+    {"--correction X", N_("How to correct each page: full (default, its shape and\n"
+                          "perspective), perspective (as a flat page, perspective only)\n"
+                          "or none (keep the photograph as it is, as one page).")},
+    {"--no-auto-correction", N_("The same as --correction none.")},
     {"--crinkled / --non-crinkled",
      N_("Enable/disable local relief for crinkled pages (default: automatic).")},
     {"--scale X", N_("Multiply scale of default output resolution.")},
@@ -52,7 +54,7 @@ const std::vector<OptionHelp> processing_options_help = {
                               "instead of paper continuing the page's own (its shading, grain).")},
     {"--layer-crops", N_("Accepted and ignored: auto-crops always come from the\n"
                          "photograph's layers, checked against its paper.")},
-    {"--content-handwriting", N_("Content crops keep handwriting and stamps as well as print.")},
+    {"--content-handwriting", N_("Content crops keep handwriting as well as print and stamps.")},
     {"--diagnostic", N_("Write annotated source geometry instead of dewarped pixels.")},
     {"--diagnostics DIRECTORY", N_("Save observations, overlays, previews and JSON reports.")},
     {"--gpu / --no-gpu", N_("Use GPU acceleration (default: enabled).")},
@@ -161,8 +163,13 @@ bool parseProcessingOption(const std::string &argument, const std::function<std:
         if (analysis.page_count && *analysis.page_count != page_count)
             throw Error("--1 and --2 are mutually exclusive");
         analysis.page_count = page_count;
+    } else if (argument == "--correction") {
+        const auto correction = namedCorrection(value());
+        if (!correction || *correction == Correction::Rotation)
+            throw Error("--correction must be full, perspective or none");
+        analysis.correction = *correction;
     } else if (argument == "--no-auto-correction") {
-        analysis.auto_correction = false;
+        analysis.correction = Correction::None;
     } else if (argument == "--music" || argument == "--non-music") {
         bool music = argument == "--music";
         if (analysis.music && *analysis.music != music)
@@ -187,16 +194,17 @@ void validateProcessingOptions(const ProcessingOptions &options) {
         throw Error("--scale must be a finite number greater than zero");
     if (options.analysis.analysis_size < 512)
         throw Error("--analysis-size must be at least 512");
-    if (const auto &analysis = options.analysis; !analysis.auto_correction) {
+    if (const auto &analysis = options.analysis; analysis.correction != Correction::Full) {
         std::string other;
-        if (analysis.music)
-            other = *analysis.music ? "--music" : "--non-music";
-        else if (analysis.page_count == 2)
-            other = "--2";
-        else if (analysis.crinkled)
+        if (analysis.crinkled)
             other = *analysis.crinkled ? "--crinkled" : "--non-crinkled";
+        else if (analysis.correction == Correction::None && analysis.music)
+            other = *analysis.music ? "--music" : "--non-music";
+        else if (analysis.correction == Correction::None && analysis.page_count == 2)
+            other = "--2";
         if (!other.empty())
-            throw Error("--no-auto-correction and %s are mutually exclusive", other);
+            throw Error("--correction %s and %s are mutually exclusive",
+                        correctionName(analysis.correction), other);
     }
     if (options.render.content_handwriting && !contentCrop(options.render.crop))
         throw Error("--content-handwriting needs --auto-crop-content");

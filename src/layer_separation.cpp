@@ -2,6 +2,7 @@
 #include "dewarper/image_io.hpp"
 #include "dewarper/page_folds.hpp"
 #include "dewarper/paper_detection.hpp"
+#include "dewarper/staff_redraw.hpp"
 #include "connected_components.hpp"
 #include "fold_bounds.hpp"
 #include "gpu_analysis.hpp"
@@ -253,17 +254,42 @@ struct FlatRect {
 };
 
 std::optional<FlatRect> observedCore(const PageResult &fit, const std::vector<PageFold> &folds,
-                                     double near_fold) {
+                                     double near_fold, const std::vector<cv::Point2f> &paper) {
     std::vector<cv::Point2d> points;
     for (const auto &staff : fit.staves)
         for (std::size_t column = 0; column < staff.x.size(); ++column)
             for (const double y : staff.y[column])
                 if (std::isfinite(y))
                     points.emplace_back(staff.x[column], y);
-    if (fit.evidence) {
+    if (fit.evidence)
         for (const auto &row : fit.evidence->text_baselines)
             points.insert(points.end(), row.begin(), row.end());
+    for (const auto &end : detail::mixedTextEnds(fit.model))
+        points.push_back(end);
+    cv::Rect2d print;
+    if (points.size() >= 4) {
+        cv::Point2d low(std::numeric_limits<double>::infinity(),
+                        std::numeric_limits<double>::infinity()),
+            high = -low;
+        for (const auto &point : points)
+            if (detail::finite(point)) {
+                low = {std::min(low.x, point.x), std::min(low.y, point.y)};
+                high = {std::max(high.x, point.x), std::max(high.y, point.y)};
+            }
+        if (high.x > low.x && high.y > low.y)
+            print = cv::Rect2d(low, high);
+    }
+    const cv::Rect2d near_print(print.x - .6 * print.width, print.y - .6 * print.height,
+                                2.2 * print.width, 2.2 * print.height);
+    const auto astray = [&](cv::Point2d point) {
+        return !near_print.contains(point) &&
+               cv::pointPolygonTest(paper, cv::Point2f(point), true) < -near_fold;
+    };
+    if (fit.evidence) {
         for (const auto &line : fit.evidence->reference_lines) {
+            if (!print.empty() && !paper.empty() &&
+                std::any_of(line.points.begin(), line.points.end(), astray))
+                continue;
             int on_edge = 0, on_fold = 0;
             for (const auto &point : line.points) {
                 on_edge += detail::distanceToPaperEdges(fit, point) < 12.;
@@ -275,8 +301,6 @@ std::optional<FlatRect> observedCore(const PageResult &fit, const std::vector<Pa
                 points.insert(points.end(), line.points.begin(), line.points.end());
         }
     }
-    for (const auto &end : detail::mixedTextEnds(fit.model))
-        points.push_back(end);
     if (points.size() < 4)
         return std::nullopt;
     std::vector<double> xs, ys;
@@ -811,8 +835,8 @@ SideEdge findSide(int side, const FlatRect &core, const PageModel &model, const 
 
 struct FineSurface {
     cv::Mat luminance, red, green, marks;
-    cv::Mat content;
-    cv::Mat ink;
+    cv::Mat content, core_print;
+    cv::Mat ink, glyphs, paper;
 };
 
 FineSurface fineSurface(const cv::Mat &bgr, const cv::Mat &gray, const cv::Mat &marks) {
@@ -844,7 +868,7 @@ struct SideBand {
     double across_size = 0.;
     double along0 = 0., along_step = 0., start = 0., step = 0.;
     int columns = 0;
-    cv::Mat Y, R, G, M, C, I, B;
+    cv::Mat Y, R, G, M, C, I, B, P;
     std::vector<int> first_valid, last_valid, first_near;
     std::vector<std::uint8_t> meets_frame;
     std::vector<int> rows;
@@ -924,6 +948,8 @@ std::optional<SideBand> sideBand(const SideEdge &coarse, const FlatRect &observe
     band.C = sample(fine.content, 0.f);
     band.I = sample(fine.ink, 0.f);
     band.B = sample(blocked, 0.f);
+    if (!fine.paper.empty())
+        band.P = sample(fine.paper, 0.f);
     const cv::Mat &Y = band.Y, &C = band.C, &B = band.B;
 
     auto &first_valid = band.first_valid, &last_valid = band.last_valid,
@@ -1377,6 +1403,646 @@ SideEdge refineSide(const SideEdge &coarse, const FlatRect &observed, const Page
     return result;
 }
 
+double frameDistance(const PageModel &model, cv::Size frame, int side, double along, double from,
+                     double limit) {
+    const bool vertical = side < 2;
+    const double outward = side == 0 || side == 2 ? -1. : 1.;
+    const auto inside = [&](double distance) {
+        const double across = from + outward * distance;
+        const auto point =
+            model.forward(vertical ? cv::Point2d(across, along) : cv::Point2d(along, across));
+        return detail::finite(point) && point.x >= 0 && point.y >= 0 &&
+               point.x <= frame.width - 1 && point.y <= frame.height - 1;
+    };
+    if (!inside(0.))
+        return 0.;
+    if (inside(limit))
+        return limit;
+    double low = 0., high = limit;
+    for (int k = 0; k < 24; ++k)
+        (inside(.5 * (low + high)) ? low : high) = .5 * (low + high);
+    return low;
+}
+
+void widenLines(SideBand &band) {
+    constexpr int kRows = SideBand::kRows;
+    const double pixel = band.pixel, step = band.step;
+    cv::Mat wide(kRows, band.columns, CV_32F, cv::Scalar(0));
+    for (int i = 0; i < kRows; ++i) {
+        const int last = band.last_valid[i];
+        for (const double width : {8., 16.}) {
+            const int reach = std::max(2, static_cast<int>(std::lround(width * pixel / step)));
+            for (int j = std::max(reach, band.first_valid[i]); j + reach <= last; ++j) {
+                float before = 0.f, after = 0.f;
+                for (int k = 1; k <= reach; ++k) {
+                    before = std::max(before, band.Y.at<float>(i, j - k));
+                    after = std::max(after, band.Y.at<float>(i, j + k));
+                }
+                const double depth =
+                    (std::min(before, after) - band.Y.at<float>(i, j)) / band.y_ref[i];
+                const double value = std::clamp(depth / .08 - .5, 0., 4.) *
+                                     std::clamp(1. - 3. * band.I.at<float>(i, j), 0., 1.);
+                wide.at<float>(i, j) = std::max(wide.at<float>(i, j), static_cast<float>(value));
+            }
+        }
+    }
+    cv::blur(wide, wide, {1, 7});
+    const int spread = std::max(2, band.line_window);
+    for (int i = 0; i < kRows; ++i)
+        if (band.last_valid[i] >= 0)
+            keepStrongest(wide, i, band.last_valid[i], spread, 0);
+    cv::max(band.straight, wide, band.straight);
+}
+
+struct LeafCurve {
+    double c = 0., b = 0., q = 0., support = 0.;
+    double at(int i) const {
+        constexpr double middle = (SideBand::kRows - 1) / 2.;
+        const double t = (i - middle) / middle;
+        return c + b * (i - middle) + q * t * t;
+    }
+};
+std::vector<LeafCurve> leafCurves(const SideBand &band, const std::vector<int> &rows) {
+    constexpr int kRows = SideBand::kRows, kTilts = 33, kBows = 17;
+    const int columns = band.columns;
+    const double tilt = std::tan(8. * CV_PI / 180.) * band.along_step / band.step,
+                 bow = std::max(4., .03 * band.across_size / band.step);
+    std::vector<std::vector<std::uint8_t>> on(kRows, std::vector<std::uint8_t>(columns, 0));
+    for (const int i : rows)
+        for (int j = 0; j <= band.last_valid[i]; ++j)
+            for (int m = std::max(0, j - 2); m <= std::min(band.last_valid[i], j + 2); ++m)
+                if (band.straight.at<float>(i, m) >= .8f) {
+                    on[i][j] = 1;
+                    break;
+                }
+    std::vector<LeafCurve> candidates;
+    std::vector<double> support(columns);
+    std::vector<int> hits(columns), counted(columns);
+    std::vector<std::uint8_t> in_print(columns);
+    for (int k = 0; k < kTilts; ++k)
+        for (int m = 0; m < kBows; ++m) {
+            const LeafCurve shape{0., tilt * (2. * k / (kTilts - 1) - 1.),
+                                  bow * (2. * m / (kBows - 1) - 1.), 0.};
+            std::fill(hits.begin(), hits.end(), 0);
+            std::fill(counted.begin(), counted.end(), 0);
+            std::fill(in_print.begin(), in_print.end(), 0);
+            for (const int i : rows) {
+                const int offset = static_cast<int>(std::lround(shape.at(i)));
+                const int from = std::max(0, -offset),
+                          to = std::min(columns - 1, band.last_valid[i] - offset);
+                for (int c = from; c <= to; ++c) {
+                    ++counted[c];
+                    hits[c] += on[i][c + offset];
+                }
+                for (int c = std::max(0, -offset);
+                     c < std::min(columns, band.first_valid[i] - offset); ++c)
+                    in_print[c] = 1;
+            }
+            for (int c = 0; c < columns; ++c)
+                support[c] = !in_print[c] && counted[c] >= .6 * rows.size()
+                                 ? double(hits[c]) / rows.size()
+                                 : 0.;
+            for (int c = 0; c < columns; ++c) {
+                bool peak = support[c] >= .4;
+                for (int n = std::max(0, c - 3); peak && n <= std::min(columns - 1, c + 3); ++n)
+                    peak = support[n] < support[c] || (support[n] == support[c] && n >= c);
+                if (peak)
+                    candidates.push_back({double(c), shape.b, shape.q, support[c]});
+            }
+        }
+    std::sort(candidates.begin(), candidates.end(),
+              [](const auto &x, const auto &y) { return x.support > y.support; });
+    std::vector<LeafCurve> curves;
+    const double apart = 3. * band.pixel / band.step;
+    for (const auto &candidate : candidates)
+        if (std::none_of(curves.begin(), curves.end(), [&](const auto &curve) {
+                return std::abs(curve.c - candidate.c) < apart;
+            }))
+            curves.push_back(candidate);
+    std::sort(curves.begin(), curves.end(), [](const auto &x, const auto &y) { return x.c < y.c; });
+    return curves;
+}
+
+struct EdgeMaterial {
+    double ratio = 1., hue = 0., paper_beyond = 1., width = -1., resumed_ratio = -1.;
+    double resumed_hue = 0., valley = 0., rule = 0.;
+    std::size_t rows = 0;
+};
+EdgeMaterial edgeMaterial(const SideBand &band, const LeafCurve &curve,
+                          const std::vector<int> &rows) {
+    const double pixel = band.pixel, step = band.step;
+    const cv::Mat &Y = band.Y, &R = band.R, &G = band.G;
+    const auto columns = [&](double pixels) {
+        return std::max(2, static_cast<int>(std::lround(pixels * pixel / step)));
+    };
+    const int gap = std::max(band.line_window + 1, columns(12)), strip = columns(6),
+              around = columns(16), near = columns(3),
+              dark_run = std::max(strip, static_cast<int>(.02 * band.across_size / step));
+    std::vector<double> ratios, hues, papers, widths, resumed, resumed_hues, valleys, rules;
+    for (const int i : rows) {
+        const int j = static_cast<int>(std::lround(curve.at(i))), last = band.last_valid[i];
+        const int beyond_gap = std::min(gap, (last - j) / 3),
+                  beyond_strip = std::min(strip, last - j - beyond_gap + 1),
+                  inside_gap = std::min(gap, j / 3),
+                  inside_strip = std::min(strip, j - inside_gap + 1);
+        if (inside_gap < 2 || inside_strip < 2 || beyond_gap < 2 || beyond_strip < 2)
+            continue;
+        double y_in = 0., y_out = 0., r_in = 0., r_out = 0., g_in = 0., g_out = 0., paper = 0.;
+        int clean = 0;
+        for (int k = 0; k < inside_strip; ++k)
+            if (band.I.at<float>(i, j - inside_gap - k) <= .5f) {
+                y_in += Y.at<float>(i, j - inside_gap - k);
+                r_in += R.at<float>(i, j - inside_gap - k);
+                g_in += G.at<float>(i, j - inside_gap - k);
+                ++clean;
+            }
+        if (!clean)
+            continue;
+        for (int k = 0; k < beyond_strip; ++k) {
+            y_out += Y.at<float>(i, j + beyond_gap + k);
+            r_out += R.at<float>(i, j + beyond_gap + k);
+            g_out += G.at<float>(i, j + beyond_gap + k);
+            paper += band.paper.at<float>(i, j + beyond_gap + k);
+        }
+        y_in /= clean;
+        r_in /= clean;
+        g_in /= clean;
+        y_out /= beyond_strip;
+        r_out /= beyond_strip;
+        g_out /= beyond_strip;
+        float darkest = std::numeric_limits<float>::infinity();
+        for (int k = j - inside_gap + 1; k < j + beyond_gap; ++k)
+            darkest = std::min(darkest, Y.at<float>(i, k));
+        valleys.push_back((std::min(y_in, y_out) - darkest) / std::max(1., y_in));
+        float centre = std::numeric_limits<float>::infinity();
+        for (int k = j - 1; k <= j + 1; ++k)
+            centre = std::min(centre, Y.at<float>(i, k));
+        rules.push_back(
+            (std::min(Y.at<float>(i, j - near - 1), Y.at<float>(i, j + near + 1)) - centre) /
+            std::max(1., y_in));
+        ratios.push_back(y_out / std::max(1., y_in));
+        hues.push_back(std::hypot(r_in - r_out, g_in - g_out) * 1000.);
+        papers.push_back(paper / beyond_strip);
+        if (j - around >= 0 && j + around <= last) {
+            const int flank = std::max(2, around / 4);
+            double inside = 0., outside = 0.;
+            for (int k = 0; k < flank; ++k) {
+                inside += Y.at<float>(i, j - around + k);
+                outside += Y.at<float>(i, j + around - k);
+            }
+            inside /= flank;
+            outside /= flank;
+            const double change = outside - inside;
+            if (std::abs(change) >= .05 * band.y_ref[i]) {
+                int fifth = -1, four_fifths = -1;
+                for (int k = j - around; k <= j + around; ++k) {
+                    const double made = (Y.at<float>(i, k) - inside) / change;
+                    if (fifth < 0 && made >= .2)
+                        fifth = k;
+                    if (four_fifths < 0 && made >= .8)
+                        four_fifths = k;
+                }
+                if (fifth >= 0 && four_fifths >= 0)
+                    widths.push_back(std::abs(four_fifths - fifth) * step / pixel);
+            }
+        }
+        for (int k = j + gap; k <= std::min(last - 3 * strip, j + gap + dark_run); ++k) {
+            double y = 0., r = 0., g = 0.;
+            for (int n = 0; n < strip; ++n) {
+                y += Y.at<float>(i, k + n);
+                r += R.at<float>(i, k + n);
+                g += G.at<float>(i, k + n);
+            }
+            if (y / strip / std::max(1., y_in) > .8) {
+                resumed.push_back(y / strip / std::max(1., y_in));
+                resumed_hues.push_back(std::hypot(r_in - r / strip, g_in - g / strip) * 1000.);
+                break;
+            }
+        }
+    }
+    EdgeMaterial material;
+    material.rows = ratios.size();
+    if (ratios.empty())
+        return material;
+    material.ratio = clampedRankQuantileOrNaN(ratios, .5);
+    material.hue = clampedRankQuantileOrNaN(hues, .5);
+    material.paper_beyond = clampedRankQuantileOrNaN(papers, .5);
+    material.valley = clampedRankQuantileOrNaN(valleys, .5);
+    material.rule = clampedRankQuantileOrNaN(rules, .5);
+    if (widths.size() * 3 >= ratios.size())
+        material.width = clampedRankQuantileOrNaN(widths, .5);
+    if (resumed.size() * 2 >= ratios.size()) {
+        material.resumed_ratio = clampedRankQuantileOrNaN(resumed, .5);
+        material.resumed_hue = clampedRankQuantileOrNaN(resumed_hues, .5);
+    }
+    return material;
+}
+
+std::vector<double> tracedPath(const SideBand &band, const LeafCurve &curve,
+                               const std::vector<int> &rows) {
+    constexpr int kRows = SideBand::kRows;
+    const int drift = std::max(2, static_cast<int>(std::lround(3. * band.pixel / band.step)));
+    const auto nearest = [&](int i, double around) -> std::optional<int> {
+        const int at = static_cast<int>(std::lround(around));
+        for (int offset = 0; offset <= 3 * drift; ++offset)
+            for (const int m : {at + offset, at - offset})
+                if (m >= std::max(0, band.first_valid[i]) && m <= band.last_valid[i] &&
+                    band.straight.at<float>(i, m) >= (offset <= drift ? .8f : 1.6f))
+                    return m;
+        return std::nullopt;
+    };
+    std::vector<double> path(kRows);
+    for (int i = 0; i < kRows; ++i)
+        path[i] = curve.at(i);
+    int start = -1;
+    for (const int i : rows)
+        if (nearest(i, curve.at(i)) &&
+            (start < 0 || std::abs(i - (kRows - 1) / 2.) < std::abs(start - (kRows - 1) / 2.)))
+            start = i;
+    if (start < 0)
+        return path;
+    path[start] = *nearest(start, curve.at(start));
+    for (const int direction : {-1, 1})
+        for (int i = start + direction, previous = start; i >= 0 && i < kRows;
+             previous = i, i += direction) {
+            const double predicted = path[previous] + curve.at(i) - curve.at(previous);
+            path[i] =
+                band.last_valid[i] >= 0 ? nearest(i, predicted).value_or(predicted) : predicted;
+        }
+    std::vector<double> smooth(kRows);
+    for (int i = 0; i < kRows; ++i) {
+        std::vector<double> window;
+        for (int k = std::max(0, i - 4); k <= std::min(kRows - 1, i + 4); ++k)
+            window.push_back(path[k]);
+        smooth[i] = clampedRankQuantileOrNaN(window, .5);
+    }
+    return smooth;
+}
+
+std::optional<double> stavesResume(const std::vector<StaffTrace> &staves, const PageModel &model,
+                                   const cv::Mat &luminance, int side, double from, double to,
+                                   double pixel, double least) {
+    if (side > 1 || staves.size() < 2 || !(to > from))
+        return std::nullopt;
+    const double outward = side == 0 ? -1. : 1.;
+    const auto sample = [&](cv::Point2d flat) {
+        const auto point = model.forward(flat);
+        if (!detail::finite(point) || point.x < 0 || point.y < 0 || point.x > luminance.cols - 2 ||
+            point.y > luminance.rows - 2)
+            return -1.f;
+        const int x = static_cast<int>(point.x), y = static_cast<int>(point.y);
+        const float fx = static_cast<float>(point.x - x), fy = static_cast<float>(point.y - y);
+        return (1 - fy) *
+                   ((1 - fx) * luminance.at<float>(y, x) + fx * luminance.at<float>(y, x + 1)) +
+               fy * ((1 - fx) * luminance.at<float>(y + 1, x) +
+                     fx * luminance.at<float>(y + 1, x + 1));
+    };
+    struct Lines {
+        std::array<double, 5> y;
+        double space;
+    };
+    std::vector<Lines> lines;
+    for (const auto &staff : staves) {
+        if (staff.x.empty())
+            continue;
+        const auto &rows = side == 0 ? staff.y.front() : staff.y.back();
+        const double x = side == 0 ? staff.x.front() : staff.x.back();
+        Lines flat;
+        bool known = true;
+        for (int k = 0; k < 5; ++k) {
+            const auto point = model.inverse(cv::Point2d(x, rows[k]));
+            known = known && std::isfinite(rows[k]) && detail::finite(point);
+            flat.y[k] = point.y;
+        }
+        flat.space = (flat.y[4] - flat.y[0]) / 4.;
+        if (known && flat.space > 0.)
+            lines.push_back(flat);
+    }
+    if (lines.size() < 2)
+        return std::nullopt;
+    const double step = 2. * pixel;
+    const int count = static_cast<int>((to - from) / step);
+    std::vector<double> found(count, 0.);
+    for (int n = 0; n < count; ++n) {
+        const double across = from + outward * n * step;
+        int seen = 0, ruled = 0;
+        for (const auto &staff : lines) {
+            double best = -1.;
+            bool sampled = false;
+            for (double shift = -.4; shift <= .41; shift += .1) {
+                std::vector<double> on, between;
+                for (int k = 0; k < 5; ++k) {
+                    const double y = staff.y[k] + shift * staff.space;
+                    on.push_back(sample({across, y}));
+                    if (k < 4)
+                        between.push_back(sample({across, y + .5 * staff.space}));
+                }
+                if (*std::min_element(on.begin(), on.end()) < 0 ||
+                    *std::min_element(between.begin(), between.end()) < 0)
+                    continue;
+                sampled = true;
+                const double paper = clampedRankQuantileOrNaN(between, .5);
+                best = std::max(best,
+                                (paper - clampedRankQuantileOrNaN(on, .5)) / std::max(1., paper));
+            }
+            seen += sampled;
+            ruled += best >= .08;
+        }
+        found[n] = seen >= 2 ? double(ruled) / seen : 0.;
+    }
+    std::optional<double> resumed;
+    bool gap = false;
+    int run = 0;
+    const int least_run = std::max(3, static_cast<int>(least / step));
+    for (int n = 0; n < count; ++n) {
+        if (found[n] < .5) {
+            gap = gap || n > 0;
+            run = 0;
+            continue;
+        }
+        if (gap && ++run >= least_run)
+            resumed = from + outward * n * step;
+    }
+    return resumed;
+}
+
+bool sheetAt(const SideBand &band, int i, int j, double paper) {
+    const double brightness = band.Y.at<float>(i, j) / paper,
+                 chroma =
+                     std::hypot(band.R.at<float>(i, j) - 1. / 3, band.G.at<float>(i, j) - 1. / 3) *
+                     1000.;
+    return brightness >= .55 && brightness <= 1.6 && chroma < 60.;
+}
+
+bool stopsShort(const SideBand &band, const LeafCurve &curve, const std::vector<int> &page_rows,
+                double across_size, double paper) {
+    constexpr int kRows = SideBand::kRows;
+    const double pixel = band.pixel, step = band.step;
+    const int flank = std::max(4, static_cast<int>(std::lround(12 * pixel / step))),
+              drift = std::max(2, static_cast<int>(std::lround(3. * pixel / step))),
+              look = std::max(3 * drift, static_cast<int>(.02 * across_size / step));
+    int extended = 0, counted = 0;
+    for (const int direction : {-1, 1}) {
+        int i = direction < 0 ? page_rows.front() : page_rows.back();
+        double j = curve.at(i);
+        const int at = static_cast<int>(std::lround(j));
+        const auto edgeAt = [&](int m) {
+            return m >= 0 && m <= band.last_valid[i] && band.straight.at<float>(i, m) >= .8f;
+        };
+        for (int offset = 0; offset <= look; ++offset)
+            if (edgeAt(at + offset) || edgeAt(at - offset)) {
+                j = edgeAt(at + offset) ? at + offset : at - offset;
+                break;
+            }
+        for (i += direction; i >= 0 && i < kRows; i += direction) {
+            const int last = band.last_valid[i], here = static_cast<int>(std::lround(j));
+            if (last < 0 || here - flank < 0 || here + flank > last)
+                continue;
+            float best = 0.f;
+            int best_at = here;
+            for (int m = std::max(0, here - drift); m <= std::min(last, here + drift); ++m)
+                if (band.straight.at<float>(i, m) > best) {
+                    best = band.straight.at<float>(i, m);
+                    best_at = m;
+                }
+            const bool edge = best >= .8f;
+            if (edge)
+                j = best_at;
+            const double across = band.Y.at<float>(i, here + flank) /
+                                  std::max(1.f, band.Y.at<float>(i, here - flank));
+            const bool continues = sheetAt(band, i, here - flank, paper) &&
+                                   sheetAt(band, i, here + flank, paper) &&
+                                   std::abs(across - 1.) < .1;
+            counted += edge || continues;
+            extended += edge;
+        }
+    }
+    return counted >= .1 * kRows && extended < .3 * counted;
+}
+
+double &sideOf(FlatRect &rect, int side) {
+    return side == 0 ? rect.x0 : side == 1 ? rect.x1 : side == 2 ? rect.y0 : rect.y1;
+}
+
+std::pair<std::optional<SideEdge>, LeafEdge>
+leafSide(const SideEdge &found, const FlatRect &observed, const FlatRect &grown,
+         const PageModel &model, const std::vector<StaffTrace> &staves, const FineSurface &fine,
+         const cv::Mat &blocked, bool slip, json &record) {
+    constexpr int kRows = SideBand::kRows;
+    const int side = found.side;
+    const bool vertical = side < 2;
+    const double outward = side == 0 || side == 2 ? -1. : 1.;
+    const double across_size = vertical ? observed.width() : observed.height();
+    const cv::Size frame = fine.luminance.size();
+    record.erase("leaf_choice");
+    SideEdge reach = found;
+    if (slip) {
+        const double first = found.along.front(), last = found.along.back(), length = last - first;
+        for (std::size_t i = 0; i < reach.along.size(); ++i) {
+            reach.along[i] = first - length + 3. * length * i / (reach.along.size() - 1.);
+            reach.across[i] = found.at(reach.along[i]);
+        }
+    }
+    for (std::size_t i = 0; i < reach.along.size(); ++i)
+        reach.across[i] +=
+            outward * (frameDistance(model, frame, side, reach.along[i], reach.across[i],
+                                     10. * std::max(observed.width(), observed.height())) +
+                       .01 * across_size);
+    FlatRect inner = observed, reached = grown;
+    const double attached = outward * (sideOf(reached, side) - sideOf(inner, side));
+    sideOf(inner, side) +=
+        outward *
+        ((attached > 0. && attached <= .03 * across_size ? attached : 0.) - .01 * across_size);
+    auto made = sideBand(reach, inner, model, fine, blocked);
+    if (!made)
+        return {std::nullopt, {}};
+    auto &band = *made;
+    measureEdgeEvidence(band);
+    widenLines(band);
+    const double pixel = band.pixel, step = band.step;
+    std::vector<int> page_rows;
+    const double first_along = vertical ? observed.y0 : observed.x0,
+                 last_along = vertical ? observed.y1 : observed.x1;
+    for (const int i : band.rows) {
+        const double along = band.along0 + i * band.along_step;
+        if (along >= first_along && along <= last_along)
+            page_rows.push_back(i);
+    }
+    if (page_rows.size() < 8)
+        return {std::nullopt, {}};
+    const auto curves = leafCurves(band, page_rows);
+    const double stack_reach = std::max(40. * pixel, .03 * across_size) / step;
+    std::vector<double> found_columns;
+    for (const int i : page_rows)
+        found_columns.push_back(outward *
+                                (found.at(band.along0 + i * band.along_step) - band.start) / step);
+    const double found_at = clampedRankQuantileOrNaN(found_columns, .5);
+    std::vector<double> y_refs;
+    for (const int i : page_rows)
+        y_refs.push_back(band.y_ref[i]);
+    const double y_paper = clampedRankQuantileOrNaN(y_refs, .5);
+    const auto sheetLike = [&](int i, int j) { return sheetAt(band, i, j, y_paper); };
+    {
+        const int far = static_cast<int>(.2 * across_size / step),
+                  clear = 2 * std::max(4, static_cast<int>(std::lround(6 * pixel / step)));
+        std::vector<double> shares;
+        for (std::size_t n = 0; n < page_rows.size(); ++n) {
+            const int i = page_rows[n],
+                      from = std::max(0, static_cast<int>(std::lround(found_columns[n]))) + clear;
+            int sheet = 0;
+            for (int j = from; j <= std::min(band.last_valid[i], from + far); j += 2)
+                sheet += sheetLike(i, j);
+            shares.push_back(sheet / (far / 2 + 1.));
+        }
+        record["sheet_beyond"] = clampedRankQuantileOrNaN(shares, .5);
+    }
+    double print_reach = 0.;
+    if (const auto resumed = stavesResume(
+            staves, model, fine.luminance, side, band.start,
+            band.start + outward * band.last_valid[page_rows[page_rows.size() / 2]] * step, pixel,
+            .05 * across_size)) {
+        print_reach = outward * (*resumed - band.start) / step;
+        record["staves_resume_pixels"] = print_reach * step / pixel;
+    }
+    const bool found_in_print = found_at <= print_reach;
+    bool beyond_found = found_in_print || slip;
+    record["leaf_band"] = {{"curves", curves.size()}, {"found_pixels", found_at * step / pixel}};
+    record.erase("leaf");
+    const int flank = std::max(4, static_cast<int>(std::lround(12 * pixel / step)));
+    std::optional<LeafCurve> chosen;
+    std::string reason;
+    LeafEdge kind;
+    for (std::size_t k = 0; k < curves.size() && !chosen; ++k) {
+        const auto &curve = curves[k];
+        if (curve.c > found_at + 2. * pixel / step && !beyond_found)
+            break;
+        if ((slip && curve.c <= found_at + 16. * pixel / step) || curve.c <= print_reach)
+            continue;
+        const auto material = edgeMaterial(band, curve, page_rows);
+        const bool object = stopsShort(band, curve, page_rows, across_size, y_paper);
+        int crossing = 0, print_beyond = 0;
+        const int beyond_reach = static_cast<int>(.03 * across_size / step);
+        for (const int i : band.rows) {
+            const int j = static_cast<int>(std::lround(curve.at(i)));
+            crossing += j >= 0 && j <= band.last_valid[i] && band.I.at<float>(i, j) > .5f;
+            for (int k = std::max(0, j + flank);
+                 k <= std::min(band.last_valid[i], j + flank + beyond_reach); ++k)
+                if (band.I.at<float>(i, k) > .5f) {
+                    ++print_beyond;
+                    break;
+                }
+        }
+        double paper_far = 0.;
+        if (!band.P.empty())
+            for (const int i : page_rows) {
+                const int j = static_cast<int>(std::lround(curve.at(i) + 3. * stack_reach));
+                paper_far += (j >= 0 && j < band.columns && band.P.at<float>(i, j) > .5f) /
+                             double(page_rows.size());
+            }
+        std::vector<double> lines;
+        for (const int i : page_rows) {
+            const int j = static_cast<int>(std::lround(curve.at(i)));
+            int count = 0;
+            for (int m = std::max(0, j + band.line_window + 1);
+                 m <= std::min<double>(band.last_valid[i], j + stack_reach); ++m)
+                count += band.straight.at<float>(i, m) >= .8f;
+            lines.push_back(count);
+        }
+        const double followers = clampedRankQuantileOrNaN(lines, .5);
+        const bool rule = material.rule > .3;
+        const bool sharp = material.width >= 0. && material.width <= 10.;
+        const bool stepped = std::abs(material.ratio - 1.) >= .06 || material.hue >= 8.;
+        const bool resumes_same = material.resumed_ratio >= .9 && material.resumed_ratio <= 1.1 &&
+                                  material.resumed_hue < 8.;
+        const bool paper_beyond = material.paper_beyond >= .45;
+        const bool supported = curve.support >= .5, clear = print_beyond <= .05 * band.rows.size(),
+                   faint = material.valley < .3 && material.rule < .2;
+        const bool background = supported && !paper_beyond && stepped && !resumes_same;
+        const bool sheet = supported && sharp && stepped && paper_beyond;
+        const bool striated = faint && !(side >= 2 && !staves.empty()) && paper_far <= .5 &&
+                              followers >= 2 && paper_beyond && material.valley >= .05;
+        const json measured = {{"at_pixels", curve.c * step / pixel},
+                               {"tilt", curve.b},
+                               {"bow_pixels", curve.q * step / pixel},
+                               {"support", curve.support},
+                               {"ratio", material.ratio},
+                               {"hue", material.hue},
+                               {"paper_beyond", material.paper_beyond},
+                               {"width_pixels", material.width},
+                               {"resumed_ratio", material.resumed_ratio},
+                               {"valley", material.valley},
+                               {"rule", material.rule},
+                               {"followers", followers},
+                               {"paper_past", paper_far},
+                               {"crossing_rows", crossing},
+                               {"print_beyond_rows", print_beyond}};
+        if (rule || crossing > .03 * band.rows.size())
+            continue;
+        if (object) {
+            beyond_found = beyond_found || std::abs(curve.c - found_at) <= 4. * pixel / step;
+            continue;
+        }
+        if (clear && (background || sheet || striated)) {
+            chosen = curve;
+            reason = background ? "background beyond"
+                     : sheet    ? "another sheet beyond"
+                                : "striated beyond";
+            kind = {background ? LeafBeyond::Background : LeafBeyond::Sheet,
+                    std::clamp(curve.support, 0., 1.)};
+            record["leaf"] = measured;
+        }
+    }
+    SideEdge result;
+    result.side = side;
+    result.step = step;
+    if (!chosen) {
+        if (!found_in_print && !slip) {
+            int framed = 0, bounded = 0;
+            for (std::size_t n = 0; n < page_rows.size(); ++n) {
+                const int i = page_rows[n];
+                if (band.last_valid[i] - found_columns[n] > 4. * pixel / step)
+                    continue;
+                ++(band.meets_frame[i] ? framed : bounded);
+            }
+            const auto most = [&](int rows) { return 2 * rows >= int(page_rows.size()); };
+            return {std::nullopt,
+                    {most(framed)    ? LeafBeyond::Frame
+                     : most(bounded) ? LeafBeyond::Facing
+                                     : LeafBeyond::Unknown,
+                     most(framed) || most(bounded) ? 1. : 0.}};
+        }
+        int samples = 0, sheet = 0;
+        for (std::size_t n = 0; n < page_rows.size(); ++n)
+            for (int j = std::max(0, static_cast<int>(std::lround(found_columns[n])));
+                 j <= band.last_valid[page_rows[n]]; j += 2, ++samples)
+                sheet += sheetLike(page_rows[n], j);
+        if (4 * sheet < samples)
+            return {std::nullopt, {}};
+        for (int i = 0; i < kRows; ++i) {
+            const double along = band.along0 + i * band.along_step;
+            result.along.push_back(along);
+            result.across.push_back(band.last_valid[i] >= 0
+                                        ? band.start + outward * band.last_valid[i] * step
+                                        : found.at(along));
+        }
+        const auto framed = std::count(band.meets_frame.begin(), band.meets_frame.end(), 1);
+        record["leaf_choice"] = "paper to the frame";
+        return {std::move(result),
+                LeafEdge{2 * framed >= kRows ? LeafBeyond::Frame : LeafBeyond::Facing, 1.}};
+    }
+    const auto path = tracedPath(band, *chosen, page_rows);
+    const bool past_found = chosen->c > found_at + 2. * pixel / step;
+    for (int i = 0; i < kRows; ++i) {
+        const double along = band.along0 + i * band.along_step,
+                     at = band.start + outward * path[i] * step;
+        result.along.push_back(along);
+        result.across.push_back(
+            past_found && outward * (found.at(along) - at) > 0. ? found.at(along) : at);
+    }
+    record["leaf_choice"] = reason;
+    return {std::move(result), kind};
+}
+
 std::array<cv::Point2d, 4> pageCorners(const std::vector<SideEdge> &sides) {
     const auto corner = [](const SideEdge &upright, const SideEdge &level) {
         double x = clampedRankQuantileOrNaN(upright.across, .5),
@@ -1570,7 +2236,9 @@ void recoverWeakPageSides(cv::Mat &page, std::vector<cv::Point> &tight_outline,
             edge.value("hue_change", std::numeric_limits<double>::infinity()),
             edge.value("material_observations", std::size_t(0)),
             edge.value("sampled_rows", std::size_t(0)));
-        reliable += std::isfinite(evidence) && evidence >= 1.5;
+        const auto leaf = measurement.value("leaf_choice", std::string());
+        weak[side] = weak[side] && (leaf.empty() || leaf == "background beyond");
+        reliable += (std::isfinite(evidence) && evidence >= 1.5) || !leaf.empty();
     }
     const int original_area = cv::countNonZero(page);
     const bool collapsed = original_area < .01 * page.total() && reliable == 0;
@@ -1679,10 +2347,49 @@ void recoverWeakPageSides(cv::Mat &page, std::vector<cv::Point> &tight_outline,
     }
 }
 
+std::optional<FlatRect> markedCore(const PageResult &fit, const Surface &surface) {
+    if (!detail::withoutAutoCorrection(fit))
+        return std::nullopt;
+    cv::Mat marks = surface.marks > .5f, labels, stats, centroids;
+    const int count = cv::connectedComponentsWithStats(marks, labels, stats, centroids, 8);
+    if (count < 40)
+        return std::nullopt;
+    std::vector<cv::Point2d> centers;
+    for (int label = 1; label < count; ++label)
+        centers.emplace_back(centroids.at<double>(label, 0), centroids.at<double>(label, 1));
+    const double company = .03 * std::max(marks.cols, marks.rows);
+    std::vector<cv::Point2d> kept;
+    for (const auto &center : centers) {
+        int near = 0;
+        for (const auto &other : centers)
+            near += cv::norm(other - center) <= company;
+        if (near >= 4)
+            kept.push_back(center / surface.scale);
+    }
+    if (kept.size() < 30)
+        return std::nullopt;
+    std::vector<double> xs, ys;
+    for (const auto &flat : fit.model.inverse(kept))
+        if (detail::finite(flat)) {
+            xs.push_back(flat.x);
+            ys.push_back(flat.y);
+        }
+    if (xs.size() < 30)
+        return std::nullopt;
+    FlatRect core{clampedRankQuantileOrNaN(xs, .01), clampedRankQuantileOrNaN(ys, .01),
+                  clampedRankQuantileOrNaN(xs, .99), clampedRankQuantileOrNaN(ys, .99)};
+    if (!(core.width() > 0) || !(core.height() > 0))
+        return std::nullopt;
+    return core;
+}
+
 FlatRect printedCore(const PageResult &fit, const std::vector<PageFold> &found_folds,
-                     int image_width, const Surface &surface) {
-    if (auto observed = observedCore(fit, found_folds, .01 * image_width))
+                     int image_width, const Surface &surface,
+                     const std::vector<cv::Point2f> &paper = {}) {
+    if (auto observed = observedCore(fit, found_folds, .01 * image_width, paper))
         return *observed;
+    if (auto marked = markedCore(fit, surface))
+        return *marked;
     return blankCore(fit, surface);
 }
 
@@ -1692,18 +2399,15 @@ struct OtherPages {
 OtherPages otherPages(const Document &document, std::size_t page,
                       const std::vector<PageFold> &found_folds,
                       const std::vector<BoundingFold> &bounding_folds, int image_width,
-                      const Surface &surface) {
+                      const Surface &surface, const FlatRect &own_core) {
     const auto &fit = document.pages.at(page);
     const cv::Size working = surface.luminance.size();
-    const auto core_of = [&](const PageResult &candidate) {
-        return printedCore(candidate, found_folds, image_width, surface);
-    };
     cv::Mat blocked = cv::Mat::zeros(working, CV_8U), other_paper = cv::Mat::zeros(working, CV_8U);
     for (std::size_t other = 0; other < document.pages.size(); ++other) {
         if (other == page || detail::pagesStacked(document))
             continue;
         const auto &other_fit = detail::pageSeenFrom(document, page, other);
-        const FlatRect other_core = core_of(other_fit);
+        const FlatRect other_core = printedCore(other_fit, found_folds, image_width, surface);
         const auto outline = workingOutline(other_core, other_fit.model, surface.scale);
         if (outline.size() >= 3)
             cv::fillPoly(blocked, std::vector<std::vector<cv::Point>>{outline}, 255);
@@ -1731,7 +2435,7 @@ OtherPages otherPages(const Document &document, std::size_t page,
                         const double y = image_height * k / 16.;
                         line.push_back(cv::Point2d(a * y + b, y) * surface.scale);
                     }
-                    const auto own = workingOutline(core_of(fit), fit.model, surface.scale);
+                    const auto own = workingOutline(own_core, fit.model, surface.scale);
                     bool crosses = false;
                     for (const auto &point : line)
                         crosses = crosses ||
@@ -1945,6 +2649,11 @@ FineSurface pageContent(const cv::Mat &bgr, const cv::Mat &gray, const cv::Mat &
     cv::resize(blocked, other_pages, gray.size(), 0, 0, cv::INTER_NEAREST);
     content &= ~other_pages;
     content.convertTo(fine.content, CV_32F, 1. / 255);
+    cv::Mat core_print = marks & observed_area & ~other_pages;
+    core_print.convertTo(fine.core_print, CV_32F, 1. / 255);
+    cv::Mat glyphs = print_like & ~other_pages;
+    detail::dilate(glyphs, glyphs, cv::getStructuringElement(cv::MORPH_ELLIPSE, {3, 3}));
+    glyphs.convertTo(fine.glyphs, CV_32F, 1. / 255);
     cv::Mat ink;
     detail::dilate(content, ink, cv::getStructuringElement(cv::MORPH_ELLIPSE, {7, 7}));
     ink.convertTo(fine.ink, CV_32F, 1. / 255);
@@ -1997,6 +2706,104 @@ std::vector<SideEdge> pageSides(const Document &document, std::size_t page, cons
                                    diagnostics));
     }
     return sides;
+}
+
+std::array<LeafEdge, 4> leafSides(std::vector<SideEdge> &sides, const Document &document,
+                                  std::size_t page, const FlatRect &observed, const FlatRect &core,
+                                  const FineSurface &fine, const cv::Mat &blocked_full,
+                                  const PaperOutline *physical, json &diagnostics,
+                                  const PipelineCallbacks &callbacks) {
+    const auto &fit = document.pages.at(page);
+    const int facing =
+        document.pages.size() == 2 ? (detail::pagesStacked(document) ? 3 : 1) - int(page) : -1;
+    bool slip = false;
+    if (physical && physical->boundary.size() >= 3 &&
+        !physical->diagnostics.contains("target_paper_on_sheet")) {
+        std::vector<cv::Point2f> paper(physical->boundary.begin(), physical->boundary.end());
+        const auto found = pageOutline(sides, fit.model);
+        slip = found.size() >= 3 && cv::contourArea(found) < .3 * cv::contourArea(paper);
+        diagnostics["slip_on_paper"] = slip;
+    }
+    FineSurface leaf_surface = fine;
+    leaf_surface.content = fine.core_print;
+    leaf_surface.ink = fine.glyphs;
+    if (physical && physical->confidence >= .7 &&
+        physical->observed_mask.size() == blocked_full.size() &&
+        !physical->diagnostics.contains("target_paper_on_sheet"))
+        physical->observed_mask.convertTo(leaf_surface.paper, CV_32F, 1. / 255);
+    cv::Mat blocked_fine;
+    blocked_full.convertTo(blocked_fine, CV_32F, 1. / 255);
+    std::vector<std::pair<std::optional<SideEdge>, LeafEdge>> leaves(4);
+    const auto measure = [&] {
+        int sheet_sides = 0;
+        for (const auto &edge : sides) {
+            detail::checkCancelled(callbacks);
+            if (edge.side == facing)
+                continue;
+            auto &record = diagnostics["sides"][kSideNames[edge.side]];
+            leaves[edge.side] = leafSide(edge, observed, core, fit.model, fit.staves, leaf_surface,
+                                         blocked_fine, slip, record);
+            sheet_sides += record.value("sheet_beyond", 0.) >= .8;
+        }
+        return sheet_sides;
+    };
+    if (measure() >= 3 && !slip) {
+        slip = true;
+        diagnostics["slip_on_paper"] = "sheet beyond three sides";
+        measure();
+    }
+    const auto sheet = [&](int side) {
+        return leaves[side].first && leaves[side].second.beyond == LeafBeyond::Sheet;
+    };
+    for (const int side : {0, 2})
+        if (!slip && sheet(side) && sheet(side + 1)) {
+            diagnostics["slip_on_paper"] = "sheet beyond opposite sides";
+            for (const int s : {side, side + 1}) {
+                leaves[s] = {};
+                diagnostics["sides"][kSideNames[s]].erase("leaf_choice");
+            }
+        }
+    std::array<LeafEdge, 4> edges{};
+    for (auto &edge : sides) {
+        const auto &measured = diagnostics["sides"][kSideNames[edge.side]];
+        auto &known = edges[edge.side];
+        known = leaves[edge.side].second;
+        if (leaves[edge.side].first)
+            edge = std::move(*leaves[edge.side].first);
+        else if (edge.side == facing)
+            known = {LeafBeyond::Facing, 1.};
+        else if (known.beyond == LeafBeyond::Unknown)
+            known.confidence = std::clamp(measured.value("mean_evidence", 0.) / 3., 0., 1.);
+    }
+    return edges;
+}
+
+json leafSideLines(const std::vector<SideEdge> &sides, const std::array<LeafEdge, 4> &edges,
+                   const PageModel &model) {
+    constexpr std::array<const char *, 5> kBeyond{"unknown", "background", "sheet", "facing",
+                                                  "frame"};
+    constexpr std::array<std::pair<int, int>, 4> kEnds{{{0, 3}, {1, 2}, {0, 1}, {3, 2}}};
+    constexpr int kSteps = 32;
+    const auto corners = pageCorners(sides);
+    json record;
+    for (const auto &edge : sides) {
+        const auto [from, to] = kEnds[edge.side];
+        std::vector<cv::Point2d> flat;
+        for (int k = 0; k <= kSteps; ++k) {
+            const auto at = corners[from] + (corners[to] - corners[from]) * (double(k) / kSteps);
+            flat.push_back(edge.side < 2 ? cv::Point2d(edge.at(at.y), at.y)
+                                         : cv::Point2d(at.x, edge.at(at.x)));
+        }
+        json line = json::array();
+        for (const auto &point : model.forward(flat))
+            if (detail::finite(point))
+                line.push_back({point.x, point.y});
+        const auto &kind = edges[edge.side];
+        record[kSideNames[edge.side]] = {{"beyond", kBeyond[static_cast<int>(kind.beyond)]},
+                                         {"confidence", kind.confidence},
+                                         {"line", std::move(line)}};
+    }
+    return record;
 }
 
 cv::Mat pageInside(std::vector<SideEdge> &sides, const PageModel &model,
@@ -2107,22 +2914,24 @@ void labelLayers(LayerSeparation &result, detail::MarkLayers &layers, const cv::
                  const cv::Mat &holes, const cv::Mat &paper_full) {
     const cv::Size size = page_inside.size();
     result.labels.create(size, CV_8U);
-    std::array<std::size_t, 5> counts{};
+    std::array<std::size_t, 6> counts{};
     std::size_t both = 0;
     std::mutex counted;
     detail::parallelChunks(size.height, 64, [&](int begin, int end) {
-        std::array<std::size_t, 5> chunk_counts{};
+        std::array<std::size_t, 6> chunk_counts{};
         std::size_t chunk_both = 0;
         for (int y = begin; y < end; ++y) {
             const auto *inside = page_inside.ptr<std::uint8_t>(y);
             const auto *punched = holes.ptr<std::uint8_t>(y);
             const auto *paper = paper_full.ptr<float>(y);
             const auto *printed = layers.printed.ptr<std::uint8_t>(y),
-                       *handwriting = layers.handwriting.ptr<std::uint8_t>(y);
+                       *handwriting = layers.handwriting.ptr<std::uint8_t>(y),
+                       *stamped = layers.stamps.ptr<std::uint8_t>(y);
             auto *label = result.labels.ptr<std::uint8_t>(y);
             for (int x = 0; x < size.width; ++x) {
                 const Layer layer = punched[x]       ? Layer::Foreground
                                     : inside[x]      ? handwriting[x] ? Layer::Handwriting
+                                                       : stamped[x]   ? Layer::Stamp
                                                        : printed[x]   ? Layer::Printed
                                                                       : Layer::Page
                                     : paper[x] > .5f ? Layer::Foreground
@@ -2139,13 +2948,21 @@ void labelLayers(LayerSeparation &result, detail::MarkLayers &layers, const cv::
     });
     result.printed = std::move(layers.printed);
     result.handwriting = std::move(layers.handwriting);
+    result.stamps = std::move(layers.stamps);
+    result.confidence = std::move(layers.confidence);
+    for (auto &found : layers.found_stamps)
+        result.stamp_list.push_back({std::move(found.outline), found.box, found.colour, found.hue,
+                                     found.confidence, std::move(found.name), found.ink});
     result.ambiguous_print = std::move(layers.ambiguous_print);
     result.paper = std::move(layers.paper);
     const double total = double(page_inside.total());
-    result.diagnostics["fractions"] = {
-        {"foreground", counts[0] / total},  {"printed", counts[1] / total},
-        {"page", counts[2] / total},        {"background", counts[3] / total},
-        {"handwriting", counts[4] / total}, {"handwriting_over_print", both / total}};
+    result.diagnostics["fractions"] = {{"foreground", counts[0] / total},
+                                       {"printed", counts[1] / total},
+                                       {"page", counts[2] / total},
+                                       {"background", counts[3] / total},
+                                       {"handwriting", counts[4] / total},
+                                       {"stamps", counts[5] / total},
+                                       {"handwriting_over_print", both / total}};
 }
 
 LayerSeparation separateLayersImpl(const Document &document, std::size_t page,
@@ -2174,12 +2991,15 @@ LayerSeparation separateLayersImpl(const Document &document, std::size_t page,
         document, page, found_folds, detail::targetInkOutline(fit, found_folds, .01 * gray.cols),
         .005 * gray.cols, &measured_folds, callbacks);
     diagnostics["folds"] = measured_folds;
+    std::vector<cv::Point2f> paper;
+    if (physical)
+        paper.assign(physical->boundary.begin(), physical->boundary.end());
+    const FlatRect observed = printedCore(fit, found_folds, gray.cols, surface, paper);
     auto [blocked, other_paper] =
-        otherPages(document, page, found_folds, bounding_folds, gray.cols, surface);
+        otherPages(document, page, found_folds, bounding_folds, gray.cols, surface, observed);
     cv::Mat assigned_page = assignedPage(document, page, found_folds, bounding_folds, marks,
                                          blocked, diagnostics, callbacks);
 
-    const FlatRect observed = printedCore(fit, found_folds, gray.cols, surface);
     std::vector<PageFold> folds;
     for (const auto &bound : bounding_folds) {
         const auto region = beyondFold(bound, working, surface.scale);
@@ -2212,6 +3032,8 @@ LayerSeparation separateLayersImpl(const Document &document, std::size_t page,
                      std::vector<std::vector<cv::Point>>{beyondFold(bound, gray.size())}, 255);
     auto sides = pageSides(document, page, core, observed, surface, blocked, other_paper,
                            blocked_full, discount, fine, diagnostics, callbacks);
+    result.leaf_edges = leafSides(sides, document, page, observed, core, fine, blocked_full,
+                                  physical, diagnostics, callbacks);
     fine = {};
     cv::Mat page_inside = pageInside(sides, fit.model, blocked_full);
     const auto original_outline = regionOutline(page_inside);
@@ -2222,6 +3044,8 @@ LayerSeparation separateLayersImpl(const Document &document, std::size_t page,
     for (const auto &point : original_outline)
         diagnostics["page_support"]["original_outline"].push_back({point.x, point.y});
     diagnostics["page_support"]["original_outline_coordinates"] = "analysis image pixels";
+    diagnostics["leaf_sides"] = leafSideLines(sides, result.leaf_edges, fit.model);
+    diagnostics["leaf_sides_coordinates"] = "analysis image pixels";
     selectBlankSheet(page_inside, result, document, page, bgr, found_folds, observed, blocked_full,
                      physical, callbacks);
     if (diagnostics["page_support"].value("status", "") != "insufficient")
@@ -2244,11 +3068,13 @@ LayerSeparation separateLayersImpl(const Document &document, std::size_t page,
         }
         layers.printed &= ~along | glyphsBesidePrint(layers.printed, along, band);
         layers.handwriting &= ~along;
+        layers.stamps &= ~along;
         layers.ambiguous_print &= ~along;
     }
     const cv::Mat holes = punchedHoles(gray, page_inside);
     layers.printed &= ~holes;
     layers.handwriting &= ~holes;
+    layers.stamps &= ~holes;
     layers.ambiguous_print &= ~holes;
     diagnostics["punched_holes"] = cv::countNonZero(holes) > 0;
     cv::Mat paper_full;
@@ -2292,7 +3118,8 @@ std::vector<std::filesystem::path> exportLayers(const Document &document,
                                                 const std::filesystem::path &diagnostics) {
     namespace fs = std::filesystem;
     static const cv::Vec3b colours[] = {{190, 70, 200}, {25, 25, 25},  {238, 243, 245},
-                                        {150, 115, 70}, {235, 110, 0}, {130, 50, 10}};
+                                        {150, 115, 70}, {235, 110, 0}, {40, 40, 220},
+                                        {130, 50, 10}};
     const cv::Mat photo = analysisPixels(document);
     const bool dual = document.pages.size() > 1;
     for (std::size_t page = 0; page < document.pages.size(); ++page)
@@ -2312,13 +3139,21 @@ std::vector<std::filesystem::path> exportLayers(const Document &document,
             for (int x = 0; x < map.cols; ++x)
                 pixel[x] =
                     colours[label[x] == static_cast<std::uint8_t>(Layer::Handwriting) && printed[x]
-                                ? 5
+                                ? 6
                                 : label[x]];
         }
         const auto path = detail::pageOutputPath(output, dual, page);
         writeTiff(path, map, {});
         written.push_back(path);
-        report[dual ? (page ? "b" : "a") : "page"] = layers.diagnostics;
+        auto &entry = report[dual ? (page ? "b" : "a") : "page"] = layers.diagnostics;
+        entry["stamps"] = json::array();
+        for (const auto &stamp : layers.stamp_list)
+            entry["stamps"].push_back(
+                {{"box", {stamp.box.x, stamp.box.y, stamp.box.width, stamp.box.height}},
+                 {"colour", {stamp.colour[2], stamp.colour[1], stamp.colour[0]}},
+                 {"hue", stamp.hue},
+                 {"name", stamp.colour_name},
+                 {"confidence", stamp.confidence}});
         if (diagnostics.empty())
             continue;
         const std::string prefix = dual ? (page ? "layers-b-" : "layers-a-") : "layers-";
@@ -2340,20 +3175,39 @@ std::vector<std::filesystem::path> exportLayers(const Document &document,
             cv::compare(layers.labels, static_cast<int>(layer), mask, cv::CMP_EQ);
             return mask;
         };
-        cv::Mat on_page =
-            labelled(Layer::Page) | labelled(Layer::Printed) | labelled(Layer::Handwriting);
+        cv::Mat on_page = labelled(Layer::Page) | labelled(Layer::Printed) |
+                          labelled(Layer::Handwriting) | labelled(Layer::Stamp);
         cv::Mat paper = photo.clone();
-        layers.paper.copyTo(paper, layers.printed | layers.handwriting);
+        layers.paper.copyTo(paper, layers.printed | layers.handwriting | layers.stamps);
         write_layer("foreground", only(labelled(Layer::Foreground), photo));
         write_layer("printed", only(layers.printed, photo));
         write_layer("handwriting", only(layers.handwriting, photo));
+        write_layer("stamps", only(layers.stamps, photo));
         write_layer("page", only(on_page, paper));
         write_layer("background", only(labelled(Layer::Background), photo));
         cv::Mat removed = layers.handwriting & ~layers.printed;
         detail::dilate(removed, removed, cv::getStructuringElement(cv::MORPH_ELLIPSE, {5, 5}));
         removed &= ~layers.printed & on_page;
-        cv::Mat without = photo.clone();
+        cv::Mat without = photo.clone(), marked;
         layers.paper.copyTo(without, removed);
+        detail::dilate(layers.handwriting, marked,
+                       cv::getStructuringElement(cv::MORPH_ELLIPSE, {5, 5}));
+        restorePrintColour(without, layers.paper, layers.printed, marked);
+        const auto lines = redrawStaffLines(document, page, removed);
+        if (lines.spacing > 0)
+            entry["staff_lines"] = {{"thickness_pixels", lines.thickness},
+                                    {"spacing_pixels", lines.spacing}};
+        for (int y = 0; y < without.rows; ++y) {
+            const auto *coverage = lines.coverage.ptr<std::uint8_t>(y);
+            const auto *ink = lines.colour.ptr<cv::Vec3b>(y);
+            auto *pixel = without.ptr<cv::Vec3b>(y);
+            for (int x = 0; x < without.cols; ++x)
+                if (coverage[x])
+                    for (int c = 0; c < 3; ++c)
+                        pixel[x][c] = static_cast<std::uint8_t>(
+                            (pixel[x][c] * (255 - coverage[x]) + ink[x][c] * coverage[x] + 127) /
+                            255);
+        }
         write_layer("without-handwriting", without);
     }
     if (!diagnostics.empty()) {

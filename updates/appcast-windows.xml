@@ -3,6 +3,18 @@
   <channel>
     <title>Dewarper</title>
     <item>
+      <title>Dewarper 1.1.0</title>
+      <pubDate>Tue, 15 Dec 2026 07:52:54 GMT</pubDate>
+      <sparkle:version>1.1.0</sparkle:version>
+      <sparkle:shortVersionString>1.1.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>10.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/dbenjaminmiller/dewarper/releases/tag/v1.1.0</sparkle:fullReleaseNotesLink>
+      <description>&lt;ul&gt;&lt;li&gt;Added option for perspective-only correction.&lt;/li&gt;&lt;li&gt;Project reopening has been made quicker.&lt;/li&gt;&lt;li&gt;General algorithm improvements.&lt;/li&gt;&lt;/ul&gt;
+</description>
+      <enclosure type="application/octet-stream" url="https://github.com/dbenjaminmiller/dewarper/releases/download/v1.1.0/dewarper-1.1.0-windows-amd64-setup.exe" sparkle:os="windows-x64" sparkle:installerArguments="/UPDATE" sparkle:edSignature="rn4/pzmtOUOIigrYzHOdlA6szCVs1csnV9xSeNTxVyIHPuyxTEooGHxsHgpfkN5d5tqfASZdQpzsrECHCQY6CA==" length="91595469" />
+      <enclosure type="application/octet-stream" url="https://github.com/dbenjaminmiller/dewarper/releases/download/v1.1.0/dewarper-1.1.0-windows-arm64-setup.exe" sparkle:os="windows-arm64" sparkle:installerArguments="/UPDATE" sparkle:edSignature="sopxj1xVw5X0sSIdCVHOTm6O3xBeELp8DbbDDnZSuj5VFNouIFYX5FSYaYgAPOtBDW1+7lV4wEqLkmHyJBCjCg==" length="85063427" />
+    </item>
+    <item>
       <title>Dewarper 1.0.1</title>
       <pubDate>Tue, 08 Dec 2026 22:43:57 GMT</pubDate>
       <sparkle:version>1.0.1</sparkle:version>
