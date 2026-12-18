@@ -3,6 +3,18 @@
   <channel>
     <title>Dewarper</title>
     <item>
+      <title>Dewarper 1.1.2</title>
+      <pubDate>Fri, 18 Dec 2026 07:31:10 GMT</pubDate>
+      <sparkle:version>1.1.2</sparkle:version>
+      <sparkle:shortVersionString>1.1.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>10.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/dbenjaminmiller/dewarper/releases/tag/v1.1.2</sparkle:fullReleaseNotesLink>
+      <description>&lt;ul&gt;&lt;li&gt;Fixes issue with session mesh formats.&lt;/li&gt;&lt;/ul&gt;
+</description>
+      <enclosure type="application/octet-stream" url="https://github.com/dbenjaminmiller/dewarper/releases/download/v1.1.2/dewarper-1.1.2-windows-amd64-setup.exe" sparkle:os="windows-x64" sparkle:installerArguments="/UPDATE" sparkle:edSignature="x3rqApIQgiC3GKSjkru9VhXrfAr19CGodKZjYi6J+ATqfkWV7uVOrqRmKzQfbAdvJgGJWj/Fi0JE15Z0Wn0pAA==" length="92203519" />
+      <enclosure type="application/octet-stream" url="https://github.com/dbenjaminmiller/dewarper/releases/download/v1.1.2/dewarper-1.1.2-windows-arm64-setup.exe" sparkle:os="windows-arm64" sparkle:installerArguments="/UPDATE" sparkle:edSignature="YTnU2AoGXIWMOzbZnS4QRNDjpMwSb1i/dzXWPA6OlJCfT9BA+eYmP9qeSQNT7T3ucsFaTPkw42ddbOX0zbUgDA==" length="85594260" />
+    </item>
+    <item>
       <title>Dewarper 1.1.1</title>
       <pubDate>Fri, 18 Dec 2026 06:13:21 GMT</pubDate>
       <sparkle:version>1.1.1</sparkle:version>

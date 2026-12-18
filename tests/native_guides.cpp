@@ -103,6 +103,16 @@ int main(int argc, char **argv) {
                         offVertical(restored, rule, (from.x + to.x) / 2, length) < 1e-6,
                     "the guide did not survive a session round trip");
 
+            auto fine = document;
+            fine.pages[0].model.height_grid = cv::Mat::zeros(96, 96, CV_64F);
+            fine.pages[0].model.offset_grid = cv::Mat::zeros(96, 96, CV_64FC2);
+            fine.pages[0].model.height_bounds = std::array<double, 4>{-1., -1., 1., 1.};
+            saveSession(session, fine);
+            const auto reread = loadSession(session).pages[0].model;
+            require(reread.height_grid.size() == cv::Size(96, 96) &&
+                        reread.offset_grid.size() == cv::Size(96, 96),
+                    "a 96-knot relief did not survive a session round trip");
+
             removeControlPoint(document, 0, guidePoints(document, guide).front().id);
             require(guidePoints(document, guide).empty() && !document.pages[0].keystone,
                     "removing a guide point left half a guide or its correction");

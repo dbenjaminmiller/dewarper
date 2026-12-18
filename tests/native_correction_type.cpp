@@ -346,7 +346,7 @@ void checkSaved(const fs::path &folder) {
     const auto session = folder / "perspective.dewarper";
     saveSession(session, document);
     const auto saved = readProjectJson(session);
-    require(saved.value("version", 0) == 6 &&
+    require(saved.value("version", 0) == 7 &&
                 saved.at("analysis").value("correction", "") == "perspective",
             "a session did not record Perspective Only");
     const auto restored = loadSession(session);
@@ -389,7 +389,7 @@ void checkSaved(const fs::path &folder) {
             "the import defaults' Perspective Only is not taken");
 
     auto newer = readProjectJson(file);
-    newer["version"] = 7;
+    newer["version"] = 8;
     writeProjectJson(folder / "newer.dewarper", newer);
     bool refused = false;
     try {

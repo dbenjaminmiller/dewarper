@@ -239,13 +239,15 @@ json matrixJson(const cv::Mat &matrix) {
     }
     return rows;
 }
+constexpr int kMaximumMeshSide = 256;
+
 cv::Mat readMatrix(const json &value, int channels) {
-    if (!value.is_array() || value.size() > 64)
+    if (!value.is_array() || value.size() > static_cast<std::size_t>(kMaximumMeshSide))
         throw Error("invalid session mesh");
     if (value.empty())
         return {};
     const int height = static_cast<int>(value.size()), width = static_cast<int>(value.at(0).size());
-    if (height < 2 || width < 2 || width > 64)
+    if (height < 2 || width < 2 || width > kMaximumMeshSide)
         throw Error("invalid session mesh size");
     cv::Mat result(height, width, channels == 1 ? CV_64F : CV_64FC2);
     for (int y = 0; y < height; ++y) {
@@ -511,7 +513,7 @@ json savedLocation(const fs::path &absolute, const fs::path &project_path) {
              error || relative.empty() ? json(nullptr) : json(relative.generic_u8string())}};
 }
 
-constexpr int kSavedVersion = 6;
+constexpr int kSavedVersion = 7;
 
 json sessionData(const std::filesystem::path &path, const Document &document,
                  const RenderOptions &render, FingerprintCache &fingerprints) {

@@ -4343,7 +4343,7 @@ class CorrectnessSelfTest final : public wxEvtHandler {
                  const auto pending = saved.value("gui_state", nlohmann::json::object())
                                           .value("pending_corrections", nlohmann::json::array());
                  check("a project saved while its page's correction is pending keeps it",
-                       saved.value("version", 0) == 6 && pending.size() == 1 &&
+                       saved.value("version", 0) == 7 && pending.size() == 1 &&
                            pending[0].value("source", std::string()) ==
                                image.first.generic_u8string() &&
                            pending[0].value("import", false));

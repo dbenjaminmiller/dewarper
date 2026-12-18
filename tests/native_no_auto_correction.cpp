@@ -313,7 +313,7 @@ void checkCorrections(const fs::path &folder) {
     const auto session = folder / "corrected.dewarper";
     saveSession(session, corrected);
     const auto saved = readProjectJson(session);
-    require(saved.value("version", 0) == 6 &&
+    require(saved.value("version", 0) == 7 &&
                 saved.at("analysis").value("correction", "") == "none",
             "a session did not record Correction type None");
     const auto restored = loadSession(session);
@@ -361,7 +361,7 @@ void checkProjects(const fs::path &folder) {
     const auto file = folder / "uncorrected.dewarper";
     saveProject(file, project);
     const auto saved = readProjectJson(file);
-    require(saved.value("version", 0) == 6, "a project was not saved as version 6");
+    require(saved.value("version", 0) == 7, "a project was not saved as version 7");
     const BatchProject loaded(loadProject(file));
     require(!corrects(loaded.images.at(0).analysisOptions(0)) &&
                 !corrects(loaded.images[0].document->options) &&

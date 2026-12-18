@@ -3,6 +3,17 @@
   <channel>
     <title>Dewarper</title>
     <item>
+      <title>Dewarper 1.1.2</title>
+      <pubDate>Fri, 18 Dec 2026 07:19:16 GMT</pubDate>
+      <sparkle:version>202612180703</sparkle:version>
+      <sparkle:shortVersionString>1.1.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>11.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/dbenjaminmiller/dewarper/releases/tag/v1.1.2</sparkle:fullReleaseNotesLink>
+      <description>&lt;ul&gt;&lt;li&gt;Fixes issue with session mesh formats.&lt;/li&gt;&lt;/ul&gt;
+</description>
+      <enclosure type="application/octet-stream" url="https://github.com/dbenjaminmiller/dewarper/releases/download/v1.1.2/dewarper-1.1.2-macos-universal.zip" sparkle:edSignature="11IoRHod1rgPXyH9pJ1CVsDJmyFXBv8fmAhRTJN235aajE67XFVc+fNuwv0lWdA5e3chJhoOzVCwdbHb9pQOCA==" length="167990708" />
+    </item>
+    <item>
       <title>Dewarper 1.1.1</title>
       <pubDate>Fri, 18 Dec 2026 05:59:01 GMT</pubDate>
       <sparkle:version>202612180553</sparkle:version>

@@ -330,7 +330,7 @@ void checkSaving(const Spreads &spreads) {
     const auto path = folder / "divided.dewarper";
     saveProject(path, project);
     const auto json = readProjectJson(path);
-    require(json.at("version") == 6 &&
+    require(json.at("version") == 7 &&
                 !json.at("images")[1].at("document").at("analysis").contains("page_boundary"),
             "an automatic pair saved a boundary");
     const auto reopened = loadProject(path);
