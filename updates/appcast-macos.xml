@@ -3,6 +3,17 @@
   <channel>
     <title>Dewarper</title>
     <item>
+      <title>Dewarper 1.1.1</title>
+      <pubDate>Fri, 18 Dec 2026 05:59:01 GMT</pubDate>
+      <sparkle:version>202612180553</sparkle:version>
+      <sparkle:shortVersionString>1.1.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>11.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/dbenjaminmiller/dewarper/releases/tag/v1.1.1</sparkle:fullReleaseNotesLink>
+      <description>&lt;ul&gt;&lt;li&gt;Improved dewarping and cropping algorithms.&lt;/li&gt;&lt;/ul&gt;
+</description>
+      <enclosure type="application/octet-stream" url="https://github.com/dbenjaminmiller/dewarper/releases/download/v1.1.1/dewarper-1.1.1-macos-universal.zip" sparkle:edSignature="S8IbsDPP5R4OboYWS8ugc2H2+ZwXRZsng+1cjMSR5UNJhg0Is1KNyllFQtCP0FEDf8uf1BLTJK7gkUKpUsG8Cg==" length="167990586" />
+    </item>
+    <item>
       <title>Dewarper 1.1.0</title>
       <pubDate>Tue, 15 Dec 2026 07:48:21 GMT</pubDate>
       <sparkle:version>202612150514</sparkle:version>

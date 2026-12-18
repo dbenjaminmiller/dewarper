@@ -623,9 +623,20 @@ PreparedContentCrop measureLayerContent(const Document &document, const PageResu
         std::vector<std::vector<cv::Point>> contours;
         cv::findContours(marks, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
         std::vector<cv::Point2d> points;
-        for (const auto &contour : contours)
-            for (const auto &point : contour)
+        const int step = std::max(4, std::max(marks.cols, marks.rows) / 320);
+        for (const auto &contour : contours) {
+            auto previous = contour.back();
+            for (const auto &point : contour) {
+                const auto delta = point - previous;
+                const int length = std::max(std::abs(delta.x), std::abs(delta.y));
+                for (int i = step; i < length; i += step)
+                    points.push_back((cv::Point2d(previous) +
+                                      cv::Point2d(delta) * (static_cast<double>(i) / length)) /
+                                     document.analysis_scale);
                 points.push_back(cv::Point2d(point) / document.analysis_scale);
+                previous = point;
+            }
+        }
         return points;
     };
     checkCancelled(callbacks);
@@ -715,6 +726,23 @@ PreparedContentCrop measureLayerContent(const Document &document, const PageResu
         {"content_from_paper_detection", std::move(from_paper)},
         {"ownership", std::move(ownership)},
         {"layers", layers.diagnostics}};
+    if (fit.evidence && !result.content.boundary.empty()) {
+        for (const auto &line : fit.evidence->reference_lines) {
+            if (line.name.rfind("dotted_frame_", 0) != 0 || line.points.size() < 16)
+                continue;
+            const auto delta = line.points.back() - line.points.front();
+            const double radius = .29 * cv::norm(delta) / (line.points.size() - 1);
+            const cv::Point2d flank =
+                line.orientation ? cv::Point2d(0., radius) : cv::Point2d(radius, 0.);
+            for (const auto &p : line.points)
+                for (auto edge : {p - flank, p + flank}) {
+                    const auto point = edge / document.analysis_scale;
+                    result.content.boundary.push_back(point);
+                    if (!result.content.notation_boundary.empty())
+                        result.content.notation_boundary.push_back(point);
+                }
+        }
+    }
     if (!result.content.boundary.empty()) {
         result.geometry = measureContentCrop(result.content, projection, document.analysis_scale);
         std::vector<cv::Point2d>().swap(result.content.boundary);

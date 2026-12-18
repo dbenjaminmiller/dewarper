@@ -3,6 +3,9 @@
 #include "model_data.hpp"
 #include "parallel.hpp"
 #include <opencv2/imgproc.hpp>
+#if __has_include(<opencv2/geometry.hpp>)
+#include <opencv2/geometry.hpp>
+#endif
 #include <tesseract/baseapi.h>
 #include <tesseract/resultiterator.h>
 #if TESSERACT_MAJOR_VERSION < 5
@@ -573,12 +576,103 @@ int systemsOpenLeft(const StaffEnds &ends) {
     return 0;
 }
 
+double staffWriting(const StaffTrace &staff, const cv::Mat &gray) {
+    if (staff.x.size() < 2 || staff.x.size() != staff.y.size())
+        return -1.;
+    const double span = staff.x.back() - staff.x.front();
+    if (span < .35 * gray.cols || staff.spacing() < 5.)
+        return -1.;
+    std::array<int, 256> levels{};
+    int count = 0;
+    for (std::size_t i = 1; i < staff.x.size(); ++i) {
+        const auto &a = staff.y[i - 1], &b = staff.y[i];
+        const double left = staff.x[i - 1], right = staff.x[i];
+        const int first = cvCeil(std::max({0., left, staff.x.front() + .06 * span}));
+        const int last =
+            cvCeil(std::min({static_cast<double>(gray.cols), right, staff.x.back() - .06 * span}));
+        for (int x = first; x < last; ++x) {
+            const double t = (x - left) / (right - left);
+            const double top = (1. - t) * a.front() + t * b.front();
+            const double bottom = (1. - t) * a.back() + t * b.back();
+            for (const double p : {-2.4, -1.6, -.8, .5, 1.5, 2.5, 3.5, 4.8, 5.6, 6.4}) {
+                const double y = top + .25 * p * (bottom - top);
+                if (y >= 0. && y < gray.rows - .5) {
+                    ++levels[gray.at<std::uint8_t>(cvRound(y), x)];
+                    ++count;
+                }
+            }
+        }
+    }
+    if (count < 6. * span)
+        return -1.;
+    int paper = 0;
+    for (int seen = 0; seen + levels[paper] < count / 2; ++paper)
+        seen += levels[paper];
+    if (paper < 100)
+        return -1.;
+    int dark = 0;
+    for (int i = 0; i < .73 * paper; ++i)
+        dark += levels[i];
+    return static_cast<double>(dark) / count;
+}
+
+int trailingStaves(OrientationStaves &evidence) {
+    const auto &staves = evidence.traces();
+    if (staves.size() < 6)
+        return 0;
+    std::vector<double> writing;
+    double previous = -1.;
+    for (const auto &staff : staves) {
+        double top = evidence.gray.rows, bottom = 0.;
+        extendRowSpan(staff, top, bottom);
+        if (top <= previous)
+            return 0;
+        previous = bottom;
+        const double share = staffWriting(staff, evidence.gray);
+        if (share < 0.)
+            return 0;
+        writing.push_back(share);
+    }
+    const auto filled = [](double value) { return value >= .012; };
+    const auto count = std::count_if(writing.begin(), writing.end(), filled);
+    if (count < 2)
+        return 0;
+    const auto trails = [&] {
+        const double last = writing.back(), next = writing[writing.size() - 2];
+        if (last + next < .012 && count >= 3 &&
+            std::count_if(writing.begin(), writing.begin() + 3, filled) >= 2)
+            return true;
+        return writing.size() >= 10 &&
+               std::all_of(writing.begin() + writing.size() / 2, writing.end(),
+                           [](double value) { return value < .002; });
+    };
+    const bool bottom = trails();
+    std::reverse(writing.begin(), writing.end());
+    return bottom ? 1 : trails() ? -1 : 0;
+}
+
+int repeatedClefs(OrientationStaves &music, bool right);
+
 int sidewaysScoreTurn(const cv::Mat &gray, OrientationStaves &turned_music, bool clear_staves) {
-    if (substantialStaffEvidence(turned_music) == 0.)
+    const bool substantial = substantialStaffEvidence(turned_music) > 0.;
+    const auto music = staffEnds(turned_music);
+    if (music.measured >= 6 && (substantial || music.measured < 8)) {
+        for (bool right : {false, true}) {
+            const int votes = right ? music.right_votes : music.left_votes;
+            if (4 * votes >= 3 * music.measured &&
+                repeatedClefs(turned_music, right) >=
+                    (music.measured >= 8 ? (music.measured + 1) / 2 : music.measured - 1) &&
+                repeatedClefs(turned_music, !right) < 2)
+                return right ? -1 : 1;
+        }
+    }
+    if (!substantial)
         return 0;
     if (const int read = recognizedOrientation(gray, 0, 1, true); read % 2)
         return read;
-    const auto ends = staffEnds(turned_music, clear_staves);
+    if (const int turn = trailingStaves(turned_music))
+        return turn;
+    const auto ends = clear_staves ? staffEnds(turned_music, true) : music;
     if (ends.faint > 0 || 3 * ends.dark > ends.measured)
         return 0;
     return systemsOpenLeft(ends);
@@ -588,6 +682,219 @@ bool systemsUpsideDown(const StaffEnds &ends) {
     return ends.measured >= 3 && ends.right_votes >= 3 && ends.right_votes >= 3 * ends.left_votes &&
            ends.outside_right > 1.8 * ends.outside_left &&
            ends.outside_right - ends.outside_left >= .025 * ends.measured;
+}
+
+cv::Mat staffEndPatch(const cv::Mat &gray, cv::Point2d end, double pitch, double offset,
+                      int columns) {
+    if (!(pitch >= 5. && pitch <= gray.rows / 8.))
+        return {};
+    end.x += offset * pitch;
+    const double width = columns * .25 * pitch;
+    if (!(end.x >= .5 * width && end.x < gray.cols - .5 * width && end.y >= 3.5 * pitch &&
+          end.y < gray.rows - 3.5 * pitch))
+        return {};
+    cv::Mat patch, sample;
+    cv::getRectSubPix(gray, {cvRound(width), cvRound(7. * pitch)}, end, patch);
+    cv::resize(patch, sample, {columns, 28}, 0., 0., cv::INTER_AREA);
+    return sample;
+}
+
+int repeatedClefs(OrientationStaves &music, bool right) {
+    std::vector<cv::Mat> marks;
+    for (const auto &staff : music.traces()) {
+        const auto &end = right ? staff.right : staff.left;
+        if (!end || staff.x.size() < 2 || staff.x.back() - staff.x.front() < .35 * music.gray.cols)
+            continue;
+        const double pitch = staff.spacing();
+        cv::Mat sample = staffEndPatch(music.gray, *end, pitch, right ? -2.5 : 2.5, 16);
+        if (sample.empty())
+            continue;
+        double low = 0., high = 0.;
+        cv::minMaxLoc(sample, &low, &high);
+        if (high < 100. || low > .62 * high)
+            continue;
+        const cv::Mat ink = sample < high * .73;
+        const auto top = cv::moments(ink.rowRange(0, 4), true);
+        const auto bottom = cv::moments(ink.rowRange(24, 28), true);
+        if (top.m00 < 3. || bottom.m00 < 3. || cv::countNonZero(ink.rowRange(6, 22)) < 30)
+            continue;
+        const double a = top.m10 / top.m00, b = bottom.m10 / bottom.m00;
+        if (a - b < .75 || a - b > 9.)
+            continue;
+        double light = 0., dark = 255.;
+        for (int y : {8, 12, 16, 20}) {
+            const double level = cv::mean(sample.rowRange(y - 1, y + 1))[0];
+            light = std::max(light, level);
+            dark = std::min(dark, level);
+        }
+        if (light - dark < .06 * high)
+            continue;
+
+        cv::Mat centered;
+        cv::getRectSubPix(sample, {12, 28}, cv::Point2d((a + b) * .5, 13.5), centered);
+        centered.convertTo(sample, CV_32F, 1., -cv::mean(centered)[0]);
+        cv::normalize(sample, sample);
+        marks.push_back(sample);
+    }
+    int most = 0;
+    for (const auto &mark : marks) {
+        int matches = 0;
+        for (const auto &other : marks)
+            matches += mark.dot(other) >= .65;
+        most = std::max(most, matches);
+    }
+    return most;
+}
+
+int pairedBrackets(OrientationStaves &music, bool right) {
+    std::optional<cv::Point2d> open;
+    int pairs = 0;
+    for (const auto &staff : music.traces()) {
+        const auto &end = right ? staff.right : staff.left;
+        if (!end || staffWriting(staff, music.gray) < .012)
+            continue;
+        const double pitch = staff.spacing();
+        cv::Mat sample = staffEndPatch(music.gray, *end, pitch, right ? -1. : 1., 24);
+        if (sample.empty())
+            continue;
+        if (right)
+            cv::flip(sample, sample, 1);
+        double high = 0.;
+        cv::minMaxLoc(sample, nullptr, &high);
+        const cv::Mat ink = sample < high * .73;
+        int spaces = 0;
+        for (int y : {8, 12, 16, 20})
+            spaces += cv::countNonZero(ink.row(y).colRange(13, 23)) >= 2;
+        if (spaces < 2)
+            continue;
+        int above = 0, below = 0;
+        for (int x = 0; x < 12; ++x) {
+            const auto col = ink.col(x);
+            if (cv::countNonZero(col.rowRange(6, 22)) < 14)
+                continue;
+            const int top = cv::countNonZero(col.rowRange(0, 5));
+            const int bottom = cv::countNonZero(col.rowRange(23, 28));
+            above += top >= 4 && bottom <= 1;
+            below += bottom >= 4 && top <= 1;
+        }
+        if (open && above >= 2 && std::abs(open->x - end->x) < 2. * pitch &&
+            end->y - open->y > 6. * pitch && end->y - open->y < 19. * pitch)
+            ++pairs;
+        open = below >= 2 ? end : std::nullopt;
+    }
+    return pairs;
+}
+
+int bassClefs(OrientationStaves &music, bool right) {
+    int count = 0;
+    for (const auto &staff : music.traces()) {
+        const auto &end = right ? staff.right : staff.left;
+        if (!end || staff.x.size() < 2 || staff.x.back() - staff.x.front() < .35 * music.gray.cols)
+            continue;
+        cv::Mat sample = staffEndPatch(music.gray, *end, staff.spacing(), right ? -1.75 : 1.75, 28);
+        if (sample.empty())
+            continue;
+        if (right)
+            cv::flip(sample, sample, -1);
+        double high = 0.;
+        cv::minMaxLoc(sample, nullptr, &high);
+        if (high < 100.)
+            continue;
+        cv::Mat avg;
+        cv::reduce(sample, avg, 1, cv::REDUCE_AVG, CV_8U);
+        cv::subtract(cv::repeat(avg, 1, sample.cols), sample, sample);
+        const auto found = [&] {
+            for (int y = 6; y <= 8; ++y) {
+                for (int x = 13; x <= 24; ++x) {
+                    const auto at = [&](int dx, int dy, int w = 2, int h = 2) {
+                        return cv::mean(sample(cv::Rect(x + dx, y + dy, w, h)))[0];
+                    };
+                    const double dots = std::min(at(0, 0), at(0, 4));
+                    if (dots < .14 * high)
+                        continue;
+                    const double arc =
+                        std::min(std::max(at(-4, 0), at(-3, 0)), std::max(at(-4, 4), at(-3, 4)));
+                    const double bulb = std::max(at(-10, 1, 3, 4), at(-9, 1, 3, 4));
+                    const double gap = std::max({at(0, 8), at(2, 0), at(2, 4), at(-9, 8)});
+                    if (std::min({dots, arc, bulb}) > gap + .14 * high)
+                        return true;
+                }
+            }
+            return false;
+        };
+        count += found();
+    }
+    return count;
+}
+
+bool clefsOnRight(OrientationStaves &music, const StaffEnds &ends) {
+    if (ends.measured < 4 || ends.right_votes < ends.left_votes)
+        return false;
+    const int right = repeatedClefs(music, true);
+    if (ends.measured >= 8 && 3 * ends.right_votes >= ends.measured) {
+        const int bass = bassClefs(music, true);
+        if (bass >= 3 &&
+            ((right >= 2 && 3 * (right + bass) >= ends.measured) ||
+             (bass >= 4 && 2 * bass >= ends.measured)) &&
+            repeatedClefs(music, false) < 2 && bassClefs(music, false) < 2)
+            return true;
+    }
+    const bool denser = ends.right_votes >= 3 && ends.right_votes > 2 * ends.left_votes;
+    if ((right >= 4 && 2 * right >= ends.measured) ||
+        (denser && right >= 3 && 4 * right >= ends.measured))
+        return repeatedClefs(music, false) < 2;
+    if (ends.measured < 6 || ends.right_votes < 3 || ends.right_votes <= ends.left_votes)
+        return false;
+    const int pairs = pairedBrackets(music, true);
+    return pairs >= 3 && (denser ? 4 : 3) * pairs >= ends.measured &&
+           !pairedBrackets(music, false) && repeatedClefs(music, false) < 2;
+}
+
+bool endRepeat(const cv::Mat &gray, const StaffTrace &staff) {
+    if (!staff.right)
+        return false;
+    auto patch = staffEndPatch(gray, *staff.right, staff.spacing(), -.75, 20);
+    if (patch.empty())
+        return false;
+    double white = 0.;
+    cv::minMaxLoc(patch, nullptr, &white);
+    if (white < 100.)
+        return false;
+    cv::Mat bars = patch < white * .76;
+    const auto bar = [&](int x) { return cv::countNonZero(bars.col(x).rowRange(7, 21)) >= 11; };
+    for (int x = 7; x <= 14; ++x) {
+        if (!bar(x))
+            continue;
+        bool second = false;
+        for (int j = x + 2; j <= std::min(x + 6, 19); ++j)
+            second |= bar(j) && !bar(j - 1);
+        if (!second)
+            continue;
+        for (int j = x - 7; j <= x - 3; ++j) {
+            const auto level = [&](int y) { return cv::mean(patch(cv::Rect(j, y - 1, 2, 2)))[0]; };
+            if (std::max(level(12), level(16)) + .22 * white < std::min(level(8), level(20)))
+                return true;
+        }
+    }
+    return false;
+}
+
+bool consistentReversedSystems(OrientationStaves &music, const StaffEnds &ends) {
+    if (ends.measured < 12 || ends.left_votes != 0 || 5 * ends.right_votes < 4 * ends.measured ||
+        ends.outside_right <= 1.8 * ends.outside_left ||
+        ends.outside_right - ends.outside_left < .0035 * ends.measured ||
+        ends.outside_right >= .18 * ends.measured)
+        return false;
+    const auto &staves = music.traces();
+    const auto written = std::count_if(staves.begin(), staves.end(), [&](const StaffTrace &staff) {
+        return staffWriting(staff, music.gray) >= .025;
+    });
+    if (3 * written < ends.measured)
+        return false;
+    const auto repeats = std::count_if(staves.begin(), staves.end(), [&](const StaffTrace &staff) {
+        return endRepeat(music.gray, staff);
+    });
+    return 2 * repeats < ends.measured;
 }
 
 bool readsUpsideDown(const std::array<RecognizedText, 4> &readings) {
@@ -762,11 +1069,22 @@ PageOrientation detectOrientation(const cv::Mat &image) {
         if (const int turn = sidewaysScoreTurn(gray, turned_music, false))
             return {turn};
     }
-    if (candidate == 0 && !read && readsUpsideDown(readings)) {
+    if (!candidate && !read && preferred_axis == 0 && gray.cols > gray.rows &&
+        substantialStaffEvidence(native_music) == 0. &&
+        substantialStaffEvidence(turned_music) > 0.) {
+        if (const int turn = trailingStaves(turned_music))
+            return {turn};
+    }
+    if (candidate == 0 && !read) {
         if (!native_staves)
             native_staves = substantialStaffEvidence(native_music);
-        if (*native_staves > 0. && systemsUpsideDown(staffEnds(native_music)))
-            return {2};
+        if (*native_staves > 0.) {
+            const auto ends = staffEnds(native_music);
+            if ((readsUpsideDown(readings) && systemsUpsideDown(ends)) ||
+                (*native_staves >= .10 && consistentReversedSystems(native_music, ends)) ||
+                clefsOnRight(native_music, ends))
+                return {2};
+        }
     }
     if (!(read && wellRead(readings[(candidate + 4) % 4])) && aligned_glyphs >= 60 &&
         withoutMusic(native_music, turned_music)) {

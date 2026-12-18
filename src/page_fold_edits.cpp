@@ -181,6 +181,22 @@ std::vector<BoundingFold> automaticBounds(const Document &document, const PageRe
             entry["ownership_reference"] =
                 assessed_blank ? "assessed blank page region" : "region of a page passed through";
         int side = relation.page_side;
+        if (side && !strong && fold.vertical) {
+            const auto crosses = [&](const StaffTrace &staff) {
+                const auto &end = side < 0 ? staff.right : staff.left;
+                if (!end || side * fold.offset(*end) >= -.5 * staff.spacing())
+                    return false;
+                for (std::size_t i = 0; i < std::min(staff.x.size(), staff.y.size()); ++i)
+                    if (side * fold.offset({staff.x[i], staff.y[i][2]}) > clearance)
+                        return true;
+                return false;
+            };
+            if (std::count_if(fit.staves.begin(), fit.staves.end(), crosses) >= 2) {
+                side = 0;
+                entry["bounds_page"] = false;
+                entry["ownership_rejection"] = "unconfirmed fold crosses multiple target staves";
+            }
+        }
         if (!side && dividing) {
             side = dividing;
             entry["bounds_page"] = true;
@@ -262,6 +278,107 @@ std::vector<BoundingFold> automaticBounds(const Document &document, const PageRe
                 }
             }
             entry["ink_ridge"] = std::move(ridge);
+        }
+        if (side && fold.vertical && !strong && !document.options.boundary &&
+            document.pages.size() == 1 && fit.evidence &&
+            fit.evidence->reference_boundary == "printed border") {
+            const auto &lines = fit.evidence->reference_lines;
+            const auto traced = [](const DocumentReferenceLine &line) {
+                return line.points.size() >= 16 && line.name.rfind("traced_printed_rule_", 0) == 0;
+            };
+            const auto crossed = [&](const DocumentReferenceLine &vertical) {
+                if (!traced(vertical) || vertical.orientation != 0 ||
+                    std::abs(vertical.points.back().y - vertical.points.front().y) <
+                        .4 * analysis.height)
+                    return false;
+                int outside = 0;
+                for (const auto &p : vertical.points) {
+                    const double d = -side * fold.offset(p);
+                    outside += d > .003 * analysis.width && d < .07 * analysis.width;
+                }
+                if (outside < .75 * vertical.points.size())
+                    return false;
+                for (const auto &line : lines) {
+                    if (!traced(line) || line.orientation != 1 ||
+                        std::abs(line.points.back().x - line.points.front().x) <
+                            .4 * analysis.width)
+                        continue;
+                    for (const auto &p : {line.points.front(), line.points.back()})
+                        if (side * fold.offset(p) < 0 &&
+                            std::min(cv::norm(p - vertical.points.front()),
+                                     cv::norm(p - vertical.points.back())) < .025 * analysis.width)
+                            return true;
+                }
+                return false;
+            };
+            if (std::any_of(lines.begin(), lines.end(), crossed)) {
+                side = 0;
+                entry["bounds_page"] = false;
+                entry["ownership_rejection"] = "intersects the corner of a printed border";
+            }
+        }
+        const bool sheet = side && fold.vertical && document.pages.size() == 1 &&
+                           !document.options.boundary && fit.evidence &&
+                           fit.model.diagnostics.value("physical_rectangle_fallback", false);
+        if (sheet) {
+            for (const auto &line : fit.evidence->reference_lines) {
+                if (line.orientation != 0 || line.name.rfind("dotted_frame_", 0) != 0 ||
+                    line.points.size() < 16)
+                    continue;
+                const auto matching =
+                    std::count_if(line.points.begin(), line.points.end(), [&](const auto &p) {
+                        return std::abs(detail::foldColumn(fold, p.y) - p.x) <
+                               .012 * analysis.width;
+                    });
+                if (matching >= .86 * line.points.size()) {
+                    side = 0;
+                    entry["bounds_page"] = false;
+                    entry["ownership_rejection"] = "printed dashes along the frame";
+                    break;
+                }
+            }
+        }
+        if (side && sheet && fit.evidence->text_baselines.empty() &&
+            fit.evidence->reference_lines.size() >= 3) {
+            const auto &edges = fit.evidence->physical_page_edges;
+            const auto left = edges.find("left"), right = edges.find("right");
+            if (left != edges.end() && right != edges.end() && !left->second.empty() &&
+                !right->second.empty()) {
+                const auto a = left->second[left->second.size() / 2];
+                const auto b = right->second[right->second.size() / 2];
+                const double width = b.x - a.x;
+                const double x = detail::foldColumn(fold, .5 * (a.y + b.y));
+                const bool at_left = std::abs(x - a.x) < .027 * width;
+                const bool at_right = std::abs(x - b.x) < .027 * width;
+                const double span = relation.most - relation.least;
+                const auto outer = [&](const DocumentReferenceLine &line) {
+                    if (line.orientation != 0 || line.points.size() < 12 ||
+                        std::abs(line.points.front().y - line.points.back().y) <
+                            .63 * analysis.height)
+                        return false;
+                    const double u = line.points[line.points.size() / 2].x;
+                    const double d = side * (x - u);
+                    return d > .035 * width && d < .108 * width &&
+                           std::abs(u - (side > 0 ? a.x : b.x)) < .017 * width;
+                };
+                const auto &lines = fit.evidence->reference_lines;
+                if (width > .6 * analysis.width && span > .68 * width &&
+                    std::any_of(lines.begin(), lines.end(), outer)) {
+                    side = 0;
+                    entry["bounds_page"] = false;
+                    entry["ownership_rejection"] = "parallel rule inside the measured sheet edge";
+                } else if (width > .6 * analysis.width && (at_left || at_right)) {
+                    if ((at_left ? side < 0 : side > 0) && span < .12 * width) {
+                        side = -side;
+                        entry["ownership_reference"] = "measured sheet beyond marginal rules";
+                    } else if (!strong && span > .68 * width &&
+                               std::min(x, analysis.width - x) < .05 * analysis.width) {
+                        side = 0;
+                        entry["bounds_page"] = false;
+                        entry["ownership_rejection"] = "outer printed frame near the image edge";
+                    }
+                }
+            }
         }
         if (side && side == superseded) {
             side = 0;

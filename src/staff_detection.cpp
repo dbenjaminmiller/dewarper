@@ -1506,6 +1506,70 @@ void traceToEnd(const cv::Mat &signal, StaffTrace &staff, bool left, int step) {
     }
 }
 
+void checkTerminalGap(const cv::Mat &signal, StaffTrace &staff, bool left, int step,
+                      const std::vector<PageFold> &folds) {
+    const auto n = staff.x.size();
+    if (n < 12)
+        return;
+    const auto index = [&](std::size_t i) { return left ? i : n - 1 - i; };
+    std::size_t count = 1;
+    while (count <= 4 && std::abs(staff.x[index(count)] - staff.x[index(count - 1)]) < 1.75 * step)
+        ++count;
+    if (count > 4)
+        return;
+    const double first = staff.x[index(count)], last = staff.x[index(0)];
+    const double level = staff.y[index(count)][2];
+    if (!std::isfinite(level) || std::abs(last - first) > 6 * step)
+        return;
+    for (const auto &fold : folds) {
+        const double column = -fold.offset({0., level});
+        if ((column - first) * (column - last) <= 0)
+            return;
+    }
+    StaffTrace trial;
+    trial.x.assign(staff.x.begin() + (left ? count : 0), staff.x.end() - (left ? 0 : count));
+    trial.y.assign(staff.y.begin() + (left ? count : 0), staff.y.end() - (left ? 0 : count));
+    const int stride = std::max(3, step / 6), direction = left ? -1 : 1;
+    (left ? trial.left : trial.right) = cv::Point2d(last + direction * (stride + 3), level);
+    traceToEnd(signal, trial, left, step);
+    const auto &trace = trial.reach;
+    if (trace.x.size() < 6 || std::abs(trace.x.back() - last) > stride ||
+        trace.x.size() * stride < .65 * std::abs(last - first))
+        return;
+    const double gap = trial.spacing();
+    if (gap < 4.)
+        return;
+    Vec shifts;
+    for (std::size_t i = 0; i < count; ++i)
+        for (std::size_t j = 0; j < trace.x.size(); ++j) {
+            if (std::abs(trace.x[j] - staff.x[index(i)]) > .5 * stride)
+                continue;
+            for (int k = 0; k < 5; ++k) {
+                const double shift = (trace.y[j][k] - staff.y[index(i)][k]) / gap;
+                if (std::isfinite(shift))
+                    shifts.push_back(shift);
+            }
+        }
+    if (shifts.size() < 4 || std::abs(std::abs(median(shifts)) - 1.) > .2 || range(shifts) > .35)
+        return;
+    const int outer = median(shifts) > 0 ? 4 : 0;
+    int support = 0;
+    for (std::size_t i = 0; i < trace.x.size(); ++i)
+        if (direction * (trace.x[i] - staff.x[index(count - 1)]) >= -stride &&
+            std::isfinite(trace.y[i][outer]))
+            ++support;
+    if (support < 2)
+        return;
+    const int offset = outer == 4 ? 1 : -1;
+    for (std::size_t i = 0; i < count; ++i) {
+        auto &observed = staff.y[index(i)];
+        const auto row = observed;
+        for (int k = 0; k < 5; ++k) {
+            const int source = k + offset;
+            observed[k] = source >= 0 && source < 5 ? row[source] : NaN;
+        }
+    }
+}
 std::vector<bool> nonOverlappingStaffAliases(const Tracks &tracks) {
     std::vector<bool> keep(tracks.size(), true);
     for (size_t i = 0; i < tracks.size(); ++i) {
@@ -1854,6 +1918,7 @@ std::vector<StaffTrace> measureFamily(Tracks tracks, const cv::Mat &signal, int 
             auto &staff = staves[i];
             auto &track = retained[i];
             for (const bool left : {true, false}) {
+                checkTerminalGap(signal, staff, left, step, folds);
                 const double untraced =
                     left ? staff.x.front() - track.front().x : track.back().x - staff.x.back();
                 if (untraced > step)
@@ -1872,7 +1937,95 @@ std::vector<StaffTrace> measureFamily(Tracks tracks, const cv::Mat &signal, int 
             }
             out.push_back(std::move(staff));
         }
+    if (out.size() >= 4)
+        for (const auto i : {std::size_t{0}, out.size() - 1})
+            for (bool left : {true, false}) {
+                auto &staff = out[i];
+                if (left ? staff.left : staff.right)
+                    continue;
+                Vec ends;
+                for (std::size_t k = 1; k <= 3; ++k) {
+                    const auto &next = out[i ? i - k : k];
+                    if (const auto &end = left ? next.left : next.right)
+                        ends.push_back(end->x);
+                }
+                if (ends.size() < 2 || range(ends) > 1.5 * step)
+                    continue;
+                const double limit = median(ends), x = left ? staff.x.front() : staff.x.back();
+                const double reach = (limit - x) * (left ? -1 : 1);
+                if (reach < step || reach > 5 * step)
+                    continue;
+                const auto &row = left ? staff.y.front() : staff.y.back();
+                if (!std::isfinite(row[2]) ||
+                    std::any_of(folds.begin(), folds.end(), [&](const PageFold &fold) {
+                        const double column = -fold.offset({0., row[2]});
+                        return (column - x) * (column - limit) <= 0;
+                    }))
+                    continue;
+                auto trial = staff;
+                (left ? trial.left : trial.right) = cv::Point2d(limit, row[2]);
+                const auto n = trial.reach.x.size();
+                traceToEnd(signal, trial, left, step);
+                if (trial.reach.x.size() >= n + 5 &&
+                    std::abs(trial.reach.x.back() - x) >= .65 * reach)
+                    staff.reach = std::move(trial.reach);
+            }
     return out;
+}
+
+bool separateSheets(const cv::Mat &source, const StaffTrace &outer, const StaffTrace &inner,
+                    bool top) {
+    const double width = range(inner.x);
+    if (width < .45 * source.cols || range(outer.x) > .75 * width)
+        return false;
+    const double a = median(staffCenters(outer)), b = median(staffCenters(inner));
+    if (!std::isfinite(a + b) ||
+        (top ? a : source.rows - a) > std::min(.04 * source.rows, 6 * outer.spacing()) ||
+        std::abs(b - a) < std::max(.12 * source.rows, 22 * inner.spacing()))
+        return false;
+    const int y0 = cvRound(std::min(a, b)), y1 = cvRound(std::max(a, b));
+    if (y0 < 0 || y1 > source.rows || y1 - y0 < 96)
+        return false;
+    cv::Mat gap;
+    const cv::Range columns(cvRound(inner.x.front()), cvRound(inner.x.back()));
+    cv::resize(source(cv::Range(y0, y1), columns), gap, {16, 96}, 0, 0, cv::INTER_AREA);
+    std::array<int, 96> votes{};
+    for (int x = 0; x < gap.cols; ++x) {
+        Vec strip(gap.rows);
+        for (int y = 0; y < gap.rows; ++y)
+            strip[y] = gap.at<float>(y, x);
+        const double paper = std::min(quantile(Vec(strip.begin() + 8, strip.begin() + 22), .65),
+                                      quantile(Vec(strip.end() - 22, strip.end() - 8), .65));
+        int start = 10;
+        for (int y = start; y < gap.rows - 10; ++y) {
+            if (strip[y] > paper - 18) {
+                start = y + 1;
+                continue;
+            }
+            if (y - start < 15 || strip[y + 1] <= paper - 18)
+                continue;
+            const auto first = strip.begin() + start, last = strip.begin() + y + 1;
+            const double near = *std::min_element(first, first + 4);
+            const double far = *std::min_element(last - 4, last);
+            const Vec middle(first + 4, last - 4);
+            if (first[-2] - near < 18 || last[1] - far < 18 ||
+                median(middle) - std::min(near, far) < 15 ||
+                quantile(middle, .9) - quantile(middle, .1) > 18)
+                continue;
+            for (int row = start + 4; row <= y - 4; ++row)
+                if (++votes[row] >= 10)
+                    return true;
+        }
+    }
+    return false;
+}
+
+void discardOtherSheet(std::vector<StaffTrace> &staves, const cv::Mat &source) {
+    if (staves.size() >= 6 && separateSheets(source, staves.front(), staves[1], true))
+        staves.erase(staves.begin());
+    if (staves.size() >= 6 &&
+        separateSheets(source, staves.back(), staves[staves.size() - 2], false))
+        staves.pop_back();
 }
 
 bool substantialPair(const std::vector<std::vector<StaffTrace>> &pages) {
@@ -1956,6 +2109,8 @@ std::vector<std::vector<StaffTrace>> detectMusicPages(const cv::Mat &gray,
         throw NoMusicDetected(mostDetected);
     if (page_count == 2 && pages.size() < 2)
         throw SecondMusicPageNotDetected(mostDetected, std::move(pages.front()));
+    if (pages.size() == 1)
+        discardOtherSheet(pages.front(), source);
     if (!page_count && !substantialPair(pages))
         pages.resize(1);
     std::sort(pages.begin(), pages.end(), [](auto &a, auto &b) {

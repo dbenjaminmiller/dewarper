@@ -139,6 +139,12 @@ int main() {
         require(!coarse.crop.at("content_sampling_conflict").get<bool>() &&
                     !coarse.crop.at("content_conflict").get<bool>() && coarse.warnings.empty(),
                 "a mark made whole by one output pixel still warned");
+        const auto beside = inkBounds({-.003, 4.}, {.02, 6.});
+        const auto close = measureInteriorCrop(page, {}, &beside);
+        const auto detailed = sampledCrop(page, close, 1000., 1000.);
+        require(detailed.origin.x - .0005 <= beside.low.x &&
+                    !detailed.crop.at("content_sampling_conflict").get<bool>(),
+                "search-grid tolerance discarded a mark spanning several output pixels");
         auto far = interior;
         far.protected_area = cv::Rect2d(cv::Point2d(-1.2, 4.), cv::Point2d(.02, 6.));
         far.protected_samples = {far.protected_area.tl(), far.protected_area.br()};

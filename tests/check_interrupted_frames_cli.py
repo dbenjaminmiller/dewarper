@@ -18,7 +18,7 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     stepped = np.full((1500, 1100), 20, np.uint8)
-    stepped[30:1470, 30:1070] = 240
+    stepped[30:1440, 30:1070] = 240
     contour = np.array([(100, 220), (350, 220), (350, 120), (750, 120),
                         (750, 220), (1000, 220), (1000, 1380), (100, 1380)])
     cv2.polylines(stepped, [contour], True, 20, 2)

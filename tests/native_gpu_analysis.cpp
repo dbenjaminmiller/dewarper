@@ -321,6 +321,27 @@ void checkOperations(const std::string &name, const cv::Mat &gray, std::uint64_t
                 checkMorphology(name + " " + kind, *image, op, kernel);
 }
 
+void checkFloatBlur() {
+    cv::RNG random(231);
+    for (const int type : {CV_32FC1, CV_32FC3}) {
+        cv::Mat input(197, 269, type), found, expected;
+        random.fill(input, cv::RNG::UNIFORM, -.5, 1.);
+        for (const int width : {11, 241, 1793}) {
+            const double sigma = (width - 1) / 8.;
+            const auto kernel = cv::getGaussianKernel(width, sigma, CV_32F);
+            cv::sepFilter2D(input, expected, -1, kernel, kernel);
+            require(detail::gpu::gaussianBlur(input, found, {width, width}, sigma, sigma,
+                                              cv::BORDER_REFLECT_101),
+                    "floating-point Gaussian blur unavailable");
+            require(cv::norm(found, expected, cv::NORM_INF) <= 2e-5,
+                    "floating-point Gaussian blur differs");
+        }
+        require(
+            !detail::gpu::gaussianBlur(input, found, {1795, 1795}, 200, 0, cv::BORDER_REFLECT_101),
+            "the Gaussian exceeded workgroup storage");
+    }
+}
+
 void checkRefusals() {
     const cv::Mat gray = randomImage({300, 200}, 7);
     cv::Mat colour, wide, floating, result;
@@ -508,6 +529,7 @@ int main(int, char **argv) {
         std::cout << "Random images: " << compared << " operations compared, " << on_gpu
                   << " on the GPU, all identical\n";
         checkRefusals();
+        checkFloatBlur();
         std::vector<fs::path> inputs;
         for (const auto *fixture :
              {"synthetic/flat_perspective/input.tif", "synthetic/convex_indented/input.tif",

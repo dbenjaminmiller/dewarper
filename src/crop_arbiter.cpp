@@ -125,6 +125,46 @@ double stopAtMarks(const std::vector<cv::Point2d> &marks, const Box &box, CropSi
     return stop;
 }
 
+bool repeatedBorder(const cv::Mat &image, const Box &box, const Box &cover) {
+    const double width = box.x1 - box.x0, height = box.y1 - box.y0;
+    const double left = box.x0 - cover.x0, right = cover.x1 - box.x1;
+    if (!(left > .1 * width && right > .1 * width && left + right < .7 * width &&
+          std::abs(left - right) < .08 * width && cover.y0 <= box.y0 + .025 * height &&
+          cover.y1 >= box.y1 - .025 * height && cover.y1 - cover.y0 < 1.3 * height))
+        return false;
+    const int top = cvCeil(box.y0 + .15 * height), bottom = cvFloor(box.y1 - .04 * height);
+    const auto stripes = [&](int first, int last) {
+        if (last - first < 36 || bottom - top < 96 || first < 0 || last > image.cols || top < 0 ||
+            bottom > image.rows)
+            return cv::Mat();
+        cv::Mat strip;
+        cv::resize(image(cv::Range(top, bottom), cv::Range(first, last)), strip, {24, 48}, 0., 0.,
+                   cv::INTER_AREA);
+        cv::cvtColor(strip, strip, cv::COLOR_BGR2GRAY);
+        return strip;
+    };
+    const auto a = stripes(cvCeil(cover.x0), cvFloor(box.x0));
+    const auto b = stripes(cvCeil(box.x1), cvFloor(cover.x1));
+    if (a.empty() || b.empty())
+        return false;
+    int paired = 0;
+    for (int y = 0; y < a.rows; ++y) {
+        const auto gap = [y](const cv::Mat &strip, int x) {
+            const auto *row = strip.ptr<uchar>(y);
+            return row[x] > 24 + std::max(row[x - 5], row[x + 5]);
+        };
+        for (int x = 5; x < a.cols - 5; ++x) {
+            const int j = b.cols - 1 - x;
+            if (gap(a, x) &&
+                (gap(b, j) || (j > 5 && gap(b, j - 1)) || (j + 5 < b.cols - 1 && gap(b, j + 1)))) {
+                ++paired;
+                break;
+            }
+        }
+    }
+    return paired >= 16;
+}
+
 bool ownInkBeyond(const cv::Mat &ink, const cv::Mat &beyond, const cv::Rect &area, int reach,
                   double speck) {
     const cv::Rect within = area & cv::Rect(cv::Point(), ink.size());
@@ -920,6 +960,26 @@ CropChecks checkCrop(const EvidenceView &view, const cv::Rect2d &box_flat,
         }
         if (!seen.empty())
             checks.report[std::string("seen_") + sideName(side)] = seen;
+    }
+    if (inputs.clipped_cover && inputs.tight && inputs.staves.empty() && !inputs.folds_bound_page &&
+        checks.corrections.empty() && unsure.empty() &&
+        docaligner->report.value("least_peak", 0.) > .7) {
+        Box enlarged;
+        for (const auto side : kCropSides)
+            enlarged.set(side, modelEdge(side));
+        if (repeatedBorder(view.bgr, box, enlarged) &&
+            cv::countNonZero(sam_mask & docaligner_mask) >
+                .94 * cv::countNonZero(sam_mask | docaligner_mask)) {
+            const double inset =
+                .006 * std::min(enlarged.x1 - enlarged.x0, enlarged.y1 - enlarged.y0);
+            for (const auto side : kCropSides) {
+                const double target =
+                    enlarged.edge(side) + inward(side) * inset * (horizontalSide(side) ? 2. : 1.);
+                if ((box.edge(side) - target) * inward(side) > 0.)
+                    correct(side, target, "printed border",
+                            "both page models include matching outer rules", {});
+            }
+        }
     }
     const cv::Mat classic =
         inputs.classic.size() >= 3 ? polygonOnGrid(inputs.classic, grid) : cv::Mat();

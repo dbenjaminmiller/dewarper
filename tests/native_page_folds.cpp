@@ -158,6 +158,39 @@ void checkInkRidgeOwnership() {
     observed.diagnostics = {{"first_end", .99}, {"last_end", .99}, {"in_margins", .99}};
     require(boundingFolds(document, 0, {observed}, print, 5.).size() == 1,
             "The ink-ridge veto overrode an independently observed fold");
+    auto framed = document;
+    auto &page = framed.pages.front();
+    page.model.diagnostics["physical_rectangle_fallback"] = true;
+    auto &lines = page.evidence.emplace().reference_lines;
+    lines.push_back({"dotted_frame_right", 0, {}});
+    for (int y = 100; y < 1100; y += 30)
+        lines.back().points.emplace_back(603., static_cast<double>(y));
+    require(boundingFolds(framed, 0, {observed}, print, 5.).empty(),
+            "A column of printed dashes became a fold");
+    auto beside = observed;
+    beside.points = {{664., 0.}, {664., 1199.}};
+    require(boundingFolds(framed, 0, {beside}, print, 5.).size() == 1,
+            "An independent fold beside a printed frame was ignored");
+    page.evidence->reference_boundary = "printed border";
+    lines.clear();
+    lines.push_back({"traced_printed_rule_1", 0, {}});
+    for (int y = 100; y <= 1100; y += 10)
+        lines.back().points.emplace_back(620., y);
+    lines.push_back({"traced_printed_rule_2", 1, {}});
+    for (int x = 100; x <= 620; x += 10)
+        lines.back().points.emplace_back(x, 1100.);
+    framed.gray = cv::Mat(1200, 1000, CV_8U, cv::Scalar(225));
+    require(boundingFolds(framed, 0, {line}, print, 5.).empty(),
+            "A weak seam cut through the measured corner of a printed border");
+    auto exterior = line;
+    exterior.points = {{657., 0.}, {657., 1199.}};
+    require(boundingFolds(framed, 0, {exterior}, print, 5.).size() == 1,
+            "The border vetoed a seam outside the print");
+    require(boundingFolds(framed, 0, {observed}, print, 5.).size() == 1,
+            "A traced rule overrode an independently observed fold");
+    page.folds = std::vector<BoundingFold>{{observed, -1, {{"user", true}}}};
+    require(boundingFolds(framed, 0, {}, print, 5.).size() == 1,
+            "A printed frame overrode a user fold");
     document.pages[0].folds = std::vector<BoundingFold>{{line, -1, {{"user", true}}}};
     require(boundingFolds(document, 0, {}, print, 5.).size() == 1,
             "The automatic ink-ridge veto overrode a manual fold");
@@ -215,6 +248,11 @@ void checkCanonicalFoldOwnership() {
         "Incomplete or nonfinite public fold input was indexed or accepted");
     require(boundingFolds(document, 0, {near_staff}, reference, 10.).empty(),
             "A near-staff line incorrectly bounds the canonical printed reference");
+    auto across_music = near_staff;
+    across_music.points = {{168., 0.}, {168., 200.}};
+    require(detail::measureFoldPrint(across_music, reference, 10.).page_side == -1 &&
+                boundingFolds(document, 0, {across_music}, reference, 10.).empty(),
+            "A weak fold cut the last bar from two staves");
     PageFold gutter;
     gutter.points = {{210., 0.}, {210., 200.}};
     gutter.support = 1.;

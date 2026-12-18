@@ -49,6 +49,51 @@ const TILE: u32 = 256u;
 const LINE: u32 = 2048u;
 var<workgroup> line: array<u32, LINE>;
 
+fn float_pass(group: vec3<u32>, local: u32, columns: bool) {
+    let length = select(P.width, P.height, columns);
+    let start = group.x * TILE;
+    let first = i32(start) - i32(P.anchor_x);
+    let offset = (group.y / P.in_step) * P.words + group.y % P.in_step;
+    for (var i = local; i < TILE + P.ksize_x - 1u; i += 64u) {
+        let at = u32(border_index(first + i32(i), i32(length)));
+        if (columns) {
+            line[i] = work[group.y * P.height + at];
+        } else {
+            line[i] = src[offset + at * P.in_step];
+        }
+    }
+    workgroupBarrier();
+    var sum = vec4<f32>(0.0);
+    for (var k = 0u; k < P.ksize_x; k++) {
+        let i = k + local;
+        let values = vec4<u32>(line[i], line[i + 64u], line[i + 128u], line[i + 192u]);
+        sum = fma(bitcast<vec4<f32>>(values), vec4<f32>(bitcast<f32>(table[k])), sum);
+    }
+    for (var j = 0u; j < 4u; j++) {
+        let at = start + local + j * 64u;
+        if (at < length) {
+            if (columns) {
+                dst[at * P.words + group.y] = bitcast<u32>(sum[j]);
+            } else {
+                let x = at * P.in_step + group.y % P.in_step;
+                work[x * P.height + group.y / P.in_step] = bitcast<u32>(sum[j]);
+            }
+        }
+    }
+}
+
+@compute @workgroup_size(64)
+fn float_rows(@builtin(workgroup_id) group: vec3<u32>,
+              @builtin(local_invocation_index) local: u32) {
+    float_pass(group, local, false);
+}
+
+@compute @workgroup_size(64)
+fn float_columns(@builtin(workgroup_id) group: vec3<u32>,
+                 @builtin(local_invocation_index) local: u32) {
+    float_pass(group, local, true);
+}
+
 @compute @workgroup_size(64)
 fn blur_rows(@builtin(workgroup_id) group: vec3<u32>,
              @builtin(local_invocation_index) local: u32) {

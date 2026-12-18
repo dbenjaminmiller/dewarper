@@ -21,6 +21,285 @@ int main() {
         if (!condition)
             throw std::runtime_error(message);
     };
+    {
+        using dewarper::detail::cutAtGutter;
+        cv::Mat strip(1410, 91, CV_8U, cv::Scalar(224));
+        require(!cutAtGutter(strip, 45), "an empty gutter moved");
+        cv::ellipse(strip, {45, 225}, {13, 20}, 0., 0., 360., cv::Scalar(45), 4);
+        require(!cutAtGutter(strip, 45), "one marginal mark expanded the page");
+        cv::line(strip, {32, 440}, {67, 478}, cv::Scalar(201), 5);
+        require(!cutAtGutter(strip, 45), "a faint fold was mistaken for a second letter");
+        cv::line(strip, {32, 440}, {67, 478}, cv::Scalar(60), 5);
+        require(cutAtGutter(strip, 45), "repeated labels were cut at the gutter");
+        strip.colRange(0, 23).setTo(65);
+        require(!cutAtGutter(strip, 45), "a dark binding was included");
+    }
+    {
+        using dewarper::detail::cutAtGutter;
+        cv::Mat strip(2100, 112, CV_8U, cv::Scalar(210));
+        cv::ellipse(strip, {19, 710}, {10, 14}, 0., 45., 310., cv::Scalar(53), 3);
+        require(!cutAtGutter(strip, 8), "one isolated arc moved the crop");
+        cv::line(strip, {38, 693}, {38, 724}, cv::Scalar(52), 4);
+        cv::line(strip, {38, 724}, {48, 724}, cv::Scalar(52), 4);
+        cv::ellipse(strip, {65, 710}, {10, 14}, 0., 0., 360., cv::Scalar(53), 3);
+        require(cutAtGutter(strip, 8), "a tightly spaced instrument label was lost");
+        require(!cutAtGutter(strip, 3), "space before a label moved the crop");
+    }
+    {
+        using dewarper::detail::repairedBinding;
+        cv::Mat sheet(1600, 1392, CV_8UC3, cv::Scalar(185, 214, 238));
+        const cv::Rect strip(1210, 66, 125, 1450);
+        sheet(strip).setTo(cv::Scalar(71, 123, 169));
+        require(repairedBinding(sheet).empty(),
+                "a coloured strip without a fold extended the page");
+        cv::line(sheet, {1270, 66}, {1276, 1516}, cv::Scalar(50, 86, 117), 7);
+        const auto whole = repairedBinding(sheet);
+        require(whole.width > 1255 && whole.width < 1270 && whole.height == sheet.rows,
+                "the binding did not end inside the fold");
+        sheet(cv::Rect(1250, 0, 142, 6)).setTo(cv::Scalar(30, 30, 30));
+        const auto corner = repairedBinding(sheet);
+        require(corner.width > 1250 && corner.y > 6 && corner.br().y == sheet.rows,
+                "the binding exposed a corner of the desk");
+        cv::circle(sheet, {683, 9}, 4, cv::Scalar(12, 12, 12), cv::FILLED);
+        require(repairedBinding(sheet).empty(), "the fold sacrificed a mark in the top margin");
+        sheet(strip).setTo(cv::Scalar(32, 32, 32));
+        require(repairedBinding(sheet).empty(), "the binding extended into a black table");
+    }
+    {
+        using dewarper::detail::clippedMusicEdge;
+        cv::Mat strip(2400, 108, CV_8U, cv::Scalar(204));
+        const auto brace = [&](int y) {
+            cv::line(strip, {53, y}, {42, y + 84}, cv::Scalar(45), 3);
+            cv::line(strip, {42, y + 84}, {53, y + 168}, cv::Scalar(45), 3);
+        };
+        brace(250);
+        require(!clippedMusicEdge(strip, false), "an isolated mark expanded the side");
+        brace(1280);
+        require(clippedMusicEdge(strip, false) >= 17, "missing piano braces");
+        require(!clippedMusicEdge(strip, true), "braces were mistaken for a printed frame");
+        strip.colRange(0, 9).setTo(74);
+        require(!clippedMusicEdge(strip, false), "a binding entered the side");
+        strip.setTo(202);
+        cv::line(strip, {43, 150}, {56, 2100}, cv::Scalar(91), 2);
+        require(!clippedMusicEdge(strip, true), "an isolated line expanded the frame");
+        cv::line(strip, {57, 150}, {70, 2100}, cv::Scalar(110), 2);
+        require(clippedMusicEdge(strip, true) >= 15, "the paired rules lost their outer edge");
+        require(!clippedMusicEdge(strip, false), "the frame was mistaken for braces");
+        cv::line(strip, {8, 151}, {63, 151}, cv::Scalar(59), 2);
+        require(clippedMusicEdge(strip, true) < 38, "one strike moved both rules");
+        cv::line(strip, {8, 163}, {63, 163}, cv::Scalar(59), 2);
+        require(clippedMusicEdge(strip, true) >= 48, "paired overhanging rules were clipped");
+        strip.colRange(0, 8).setTo(255);
+        require(!clippedMusicEdge(strip, true), "the frame escaped the image");
+    }
+    {
+        using dewarper::detail::blankFrameInset;
+        cv::Mat band(64, 2000, CV_8UC3, cv::Scalar(107, 121, 150));
+        require(!blankFrameInset(band, 48), "fully sampled paper was trimmed");
+        for (int x = 200; x < band.cols; ++x)
+            band.col(x).rowRange(0, (x - 200) * 48 / 1799).setTo(cv::Scalar::all(255));
+        require(blankFrameInset(band, 48) == 50, "unsampled corner remained on blank paper");
+        require(!blankFrameInset(band, 32), "a white page boundary replaced sensor evidence");
+        cv::line(band, {350, 27}, {360, 18}, cv::Scalar(55, 71, 93), 2);
+        require(!blankFrameInset(band, 48), "a sloped edge clipped a pencil mark");
+    }
+    {
+        using dewarper::detail::clippedFolio;
+        const cv::Scalar paper(210, 218, 229), pencil(153, 169, 174);
+        cv::Mat strip(2700, 121, CV_8UC3, paper);
+        cv::ellipse(strip, {32, 89}, {15, 30}, 0., 0., 360., pencil, 3);
+        require(!clippedFolio(strip, 24), "an isolated mark expanded the page");
+        cv::ellipse(strip, {68, 94}, {14, 25}, 0., 0., 360., pencil, 3);
+        const int add = clippedFolio(strip, 24);
+        require(add >= 9 && add <= 13, "a faint folio was cut");
+        cv::flip(strip, strip, 0);
+        require(clippedFolio(strip, 24) == add, "bottom folio was cut");
+        strip(cv::Rect(10, 200, 8, 1600)).setTo(cv::Scalar(107, 167, 225));
+        require(!clippedFolio(strip, 24), "a wooden support entered the crop");
+        strip(cv::Rect(10, 200, 8, 1600)).setTo(cv::Scalar(65, 62, 58));
+        require(!clippedFolio(strip, 24), "a binding entered the crop");
+        strip.setTo(paper);
+        cv::line(strip, {38, 0}, {15, 23}, pencil, 4);
+        require(!clippedFolio(strip, 24), "a single diagonal expanded the crop");
+        cv::line(strip, {15, 23}, {62, 48}, pencil, 4);
+        require(clippedFolio(strip, 24) >= 11, "the crop divided a corner mark");
+        strip(cv::Rect(10, 200, 8, 1600)).setTo(cv::Scalar(65, 62, 58));
+        require(!clippedFolio(strip, 24), "a divided mark admitted a binding");
+    }
+    {
+        using dewarper::detail::printedEdgeInset;
+        const cv::Scalar paper(210, 238, 246), dark(40, 40, 40), binding(12, 16, 147);
+        cv::Mat strip(30, 1000, CV_8UC3, paper);
+        require(!printedEdgeInset(strip, false), "a blank margin moved");
+        strip(cv::Rect(51, 12, 4, 10)).setTo(dark);
+        require(printedEdgeInset(strip, false) == -10, "a near-edge descender lost its clearance");
+        strip.rowRange(0, 3).setTo(binding);
+        require(!printedEdgeInset(strip, false), "a binding was allowed into the crop");
+        strip.setTo(paper);
+        strip.rowRange(14, 28).setTo(dark);
+        require(printedEdgeInset(strip, true) == 4, "a solid frame retained its outer fringe");
+        strip.colRange(220, 440).setTo(paper);
+        require(!printedEdgeInset(strip, true), "a broken line was mistaken for a solid frame");
+    }
+    {
+        cv::Mat image(900, 600, CV_8U, cv::Scalar(0));
+        require(!dewarper::detail::lightPrintOnBlack(image), "empty black image was a scan");
+        cv::putText(image, "NOCTURNE", {90, 310}, cv::FONT_HERSHEY_SIMPLEX, 2., 255, 6);
+        cv::rectangle(image, {80, 80}, {520, 820}, 255, 2);
+        cv::putText(image, "Paris", {240, 760}, cv::FONT_HERSHEY_SIMPLEX, 1., 255, 3);
+        require(dewarper::detail::lightPrintOnBlack(image), "white lettering lost its page");
+        require(!dewarper::detail::lightPrintOnBlack(~image), "black text was read as white");
+        cv::rectangle(image, {235, 270}, {340, 380}, 255, cv::FILLED);
+        require(!dewarper::detail::lightPrintOnBlack(image), "white slip on black was enlarged");
+    }
+    {
+        cv::Mat gray(1200, 800, CV_8U), bgr;
+        cv::RNG noise(2431);
+        noise.fill(gray, cv::RNG::UNIFORM, 0, 80);
+        cv::cvtColor(gray, bgr, cv::COLOR_GRAY2BGR);
+        const cv::Rect book(102, 191, 670, 840);
+        bgr(book).setTo(cv::Scalar(16, 22, 89));
+        bgr(cv::Rect(310, 358, 250, 340)).setTo(cv::Scalar(19, 23, 34));
+        dewarper::PaperOutline all;
+        all.boundary = dewarper::detail::perimeter({0., 0., 799., 1199.}, 8);
+        auto page = all;
+        dewarper::detail::checkPlatenOutline(bgr, page);
+        require(page.diagnostics.contains("textured_platen") &&
+                    cv::norm(cv::boundingRect(page.observed_mask).tl() - book.tl()) < 7.,
+                "a red cloth binding was lost on the scan bed");
+        auto paper = page;
+        dewarper::detail::checkPlatenOutline(bgr, paper);
+        require(paper.boundary == page.boundary, "the measured page moved");
+        auto sliver = all;
+        sliver.boundary = dewarper::detail::perimeter({704., 191., 772., 1031.}, 8);
+        dewarper::detail::checkPlatenOutline(bgr, sliver);
+        require(sliver.diagnostics.contains("platen_strip") &&
+                    cv::boundingRect(sliver.observed_mask).width > 600,
+                "a binding strip was mistaken for the entire leaf");
+        auto ruled = all;
+        dewarper::detail::checkPlatenOutline(bgr, ruled, {107, 224, 658, 720});
+        require(ruled.diagnostics.contains("projecting_frame") &&
+                    ruled.observed_mask.at<uchar>(224, 107) &&
+                    ruled.observed_mask.at<uchar>(944, 765),
+                "the tips of the printed border were trimmed");
+        bgr.setTo(cv::Scalar(19, 23, 34));
+        bgr(book).setTo(cv::Scalar(243, 225, 170));
+        dewarper::detail::checkPlatenOutline(bgr, all);
+        require(!all.diagnostics.contains("textured_platen"), "a flat dark frame was clipped");
+    }
+    {
+        cv::Mat bgr(1500, 1100, CV_8UC3, cv::Scalar::all(220));
+        dewarper::PaperOutline page;
+        page.boundary = dewarper::detail::perimeter({85., 85., 1015., 1415.}, 64);
+        std::map<std::string, std::vector<cv::Point2d>> edges;
+        for (int i = 1; i <= 50; ++i) {
+            edges["left"].emplace_back(85., 115. + i * 25.);
+            edges["right"].emplace_back(1015., 115. + i * 25.);
+            edges["top"].emplace_back(120. + i * 17., 85.);
+            edges["bottom"].emplace_back(120. + i * 17., 1415.);
+        }
+        cv::rectangle(bgr, {85, 85}, {1015, 1415}, cv::Scalar::all(30), 2);
+        dewarper::detail::checkPairedFrame(bgr, edges, page);
+        require(!page.diagnostics.contains("paired_frame_sides"), "a single rule became a frame");
+        cv::rectangle(bgr, {70, 70}, {1030, 1430}, cv::Scalar::all(30), 12);
+        dewarper::detail::checkPairedFrame(bgr, edges, page);
+        require(page.diagnostics.at("paired_frame_sides") == 4 &&
+                    page.observed_mask.at<uchar>(70, 70) && !page.observed_mask.at<uchar>(55, 55),
+                "the outside of a double border was cropped");
+        const double t = .012, c = std::cos(t), s = std::sin(t);
+        dewarper::PageModel tilted({c, -s, 0., s, c, 0., 0., 0., 1.}, {0., 0., 1.}, 930.,
+                                   {550., 750.}, 0., 0., 930.);
+        tilted.diagnostics["physical_rectangle_fallback"] = true;
+        dewarper::DocumentFit fit{tilted, {{}, edges, edges, "paper edges", {}}};
+        auto incomplete = bgr.clone();
+        incomplete.colRange(55, 80).setTo(cv::Scalar::all(220));
+        auto three = fit;
+        dewarper::detail::alignPairedFrame(three, incomplete, {});
+        require(three.first.diagnostics.at("paired_frame_alignment").at("unpaired_side") == "left",
+                "a gutter was mistaken for the missing side of a double border");
+        incomplete.rowRange(55, 80).setTo(cv::Scalar::all(220));
+        dewarper::detail::alignPairedFrame(fit, incomplete, {});
+        require(fit.first.height_grid.empty(), "two sides were treated as a surrounding frame");
+        dewarper::detail::alignPairedFrame(fit, bgr, {});
+        const auto leveled = fit.first.inverse(edges.at("top"));
+        require(fit.first.diagnostics.contains("paired_frame_alignment") &&
+                    std::abs(leveled.front().y - leveled.back().y) * 930. < 1.,
+                "a double rule remained tilted against the crop");
+        bgr.setTo(cv::Scalar(77, 121, 183));
+        auto amber = page;
+        amber.diagnostics.erase("paired_frame_sides");
+        cv::rectangle(bgr, {70, 70}, {1030, 1430}, cv::Scalar(16, 49, 94), 3);
+        cv::rectangle(bgr, {76, 76}, {1024, 1424}, cv::Scalar(16, 49, 94), 1);
+        auto open = bgr.clone();
+        open.rowRange(1418, 1435).setTo(cv::Scalar(77, 121, 183));
+        dewarper::detail::checkPairedFrame(open, edges, amber);
+        require(!amber.diagnostics.contains("paired_frame_sides"),
+                "an incomplete tinted border was imposed");
+        dewarper::detail::checkPairedFrame(bgr, edges, amber);
+        require(amber.diagnostics.at("paired_frame_sides") == 4 &&
+                    amber.observed_mask.at<uchar>(70, 70) &&
+                    amber.observed_mask.at<uchar>(57, 57) && !amber.observed_mask.at<uchar>(53, 53),
+                "a tinted double rule was missed");
+    }
+    {
+        cv::Mat platen(1600, 1200, CV_8U, cv::Scalar(35));
+        const cv::Rect book(120, 250, 920, 1150);
+        platen(book).setTo(215);
+        cv::Mat blocked = cv::Mat::zeros(platen.size(), CV_8U);
+        cv::Mat page = blocked.clone();
+        page(cv::Rect(255, 435, 620, 900)).setTo(255);
+        const cv::Mat clipped = page.clone();
+        nlohmann::json support = {{"status", "measured"}};
+        dewarper::detail::recoverPlatenPage(platen, blocked, page, support);
+        require((cv::boundingRect(page) & book).area() > .95 * book.area(),
+                "an interior frame cropped a sheet with four clear edges");
+        blocked.colRange(250, 1030).setTo(255);
+        page = clipped.clone();
+        dewarper::detail::recoverPlatenPage(platen, blocked, page, support);
+        require(cv::norm(page, clipped, cv::NORM_INF) == 0., "a blocked page was enlarged");
+        blocked.setTo(0);
+        page.setTo(255);
+        dewarper::detail::recoverPlatenPage(platen, blocked, page, support);
+        const auto trimmed = cv::boundingRect(page);
+        require(trimmed.area() < 1.04 * book.area() && (trimmed & book).area() > .98 * book.area(),
+                "the dark scan bed remained in the page");
+        platen(cv::Rect(0, 250, 120, 1150)).setTo(215);
+        platen(cv::Rect(116, 250, 5, 1150)).setTo(90);
+        page.setTo(0);
+        page(cv::Rect(0, 250, 1040, 1150)).setTo(255);
+        dewarper::detail::recoverPlatenPage(platen, blocked, page, support);
+        require(cv::boundingRect(page).x > 100 && cv::boundingRect(page).x < 124,
+                "the opposing leaf was not separated at the binding");
+        platen.setTo(31);
+        platen(cv::Rect(80, 310, 1120, 1290)).setTo(247);
+        platen(cv::Rect(352, 310, 848, 1290)).setTo(210);
+        platen(cv::Rect(352, 310, 4, 1290)).setTo(108);
+        platen(cv::Rect(1094, 310, 3, 1290)).setTo(64);
+        page.setTo(0);
+        page.colRange(80, 1200).setTo(255);
+        dewarper::detail::recoverPlatenPage(platen, blocked, page, support);
+        const auto volume = cv::boundingRect(page);
+        require(volume.x > 340 && volume.x < 354 && volume.br().x > 1090 && volume.br().x < 1112,
+                "A bright support and neighbouring page survived a measured binding");
+        platen(cv::Rect(170, 600, 30, 50)).setTo(50);
+        require(dewarper::detail::backingEdge(platen, false, 82, 314, 1600) == 82,
+                "Ink on a bright margin was mistaken for a blank support");
+        platen.setTo(35);
+        platen.rowRange(518, 1235).setTo(122);
+        page.setTo(255);
+        dewarper::detail::recoverPlatenPage(platen, blocked, page, support);
+        require(cv::boundingRect(page).y > 510 && cv::boundingRect(page).br().y < 1250,
+                "The scan bed remained at both ends of a landscape cover");
+        platen.rowRange(10, 140).setTo(125);
+        page.setTo(255);
+        dewarper::detail::recoverPlatenPage(platen, blocked, page, support);
+        require(cv::countNonZero(page) == static_cast<int>(page.total()),
+                "A second bright strip was discarded as a dark margin");
+        platen.setTo(245);
+        page = clipped.clone();
+        dewarper::detail::recoverPlatenPage(platen, blocked, page, support);
+        require(cv::norm(page, clipped, cv::NORM_INF) == 0., "a bright background moved the crop");
+    }
     cv::Mat attached_band(200, 160, CV_8U, cv::Scalar(0));
     attached_band.colRange(0, 20).setTo(255);
     cv::Mat content_band = attached_band.clone();

@@ -43,6 +43,7 @@ struct CheckInputs {
     bool folds_bound_page = false;
     std::function<std::vector<cv::Point2d>()> marks;
     bool tight = true;
+    bool clipped_cover = false;
     std::vector<cv::Rect2d> staves;
 };
 

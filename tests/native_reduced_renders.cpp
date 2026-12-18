@@ -95,6 +95,34 @@ void reducedLinesStayWhole(const LinedPage &page) {
     }
 }
 
+void scanBorder(const LinedPage &page) {
+    Canvas canvas;
+    canvas.origin = {-1.9, -.45};
+    canvas.ppu = canvas.yppu = 520.;
+    canvas.size = {1040, 520};
+    for (const bool light : {false, true}) {
+        if (light)
+            canvas.crop = {{"light_print_scan", true}};
+        for (const bool on_gpu : {false, true}) {
+            if (on_gpu && !gpuStatus().available)
+                continue;
+            std::vector<std::string> notes;
+            PipelineCallbacks callbacks;
+            callbacks.note = [&](const Message &note) { notes.push_back(note.english()); };
+            const auto pixels =
+                render(page.photograph, page.projection, 1., canvas, callbacks, nullptr, on_gpu);
+            require(notes.empty(), "GPU scan border fell back to CPU");
+            const auto outside = pixels.colRange(0, 12);
+            require(
+                cv::norm(outside,
+                         cv::Mat(outside.size(), outside.type(), cv::Scalar::all(light ? 0 : 255)),
+                         cv::NORM_INF) == 0,
+                "the area outside a scan disagrees with its background");
+            require(cv::mean(pixels.colRange(1024, 1040))[0] > 100., "lost the scanned page");
+        }
+    }
+}
+
 void fullSizeUnchanged(const LinedPage &page) {
     for (const double scale : {1., 1.5}) {
         Options options;
@@ -107,6 +135,31 @@ void fullSizeUnchanged(const LinedPage &page) {
         require(cv::norm(render(page.photograph, page.projection, 1., canvas), sampled,
                          cv::NORM_INF) == 0,
                 "a render at scale " + std::to_string(scale) + " is no longer sampled once");
+    }
+}
+
+void previewFootprints() {
+    Canvas full;
+    full.size = {1001, 803};
+    full.origin = {-1.5, 2.};
+    full.ppu = 80.;
+    full.yppu = 70.;
+    const auto edges = [](const Canvas &c) {
+        const auto low = c.origin - cv::Point2d(.5 / c.ppu, .5 / c.yppu);
+        return std::make_pair(low, low + cv::Point2d(c.unrotated_size.width / c.ppu,
+                                                     c.unrotated_size.height / c.yppu));
+    };
+    const auto same = [&](const Canvas &a, const Canvas &b) {
+        const auto [low, high] = edges(a);
+        const auto [other_low, other_high] = edges(b);
+        require(cv::norm(low - other_low) < 1e-10 && cv::norm(high - other_high) < 1e-10,
+                "reduction shifted the footprint of the dewarped page");
+    };
+    for (int i = 0; i < 4; ++i) {
+        const auto page = rotatedCanvas(full, i);
+        same(page, reducedCanvas(page, 347, 273));
+        const cv::Rect box(12, 43, 574, 713);
+        same(regionCanvas(page, box, 1.), regionCanvas(page, box, .31));
     }
 }
 
@@ -145,6 +198,8 @@ int main() {
         std::cout << "Reduced renders of hairlines:\n";
         reducedLinesStayWhole(page);
         fullSizeUnchanged(page);
+        scanBorder(page);
+        previewFootprints();
         passthroughLinesStayWhole();
         std::cout << "reduced renders: ok\n";
         return 0;

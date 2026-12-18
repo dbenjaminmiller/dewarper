@@ -69,6 +69,28 @@ void profiles() {
     check(bottom[5] == 7.f, "bottom profile: just past the last pixel");
 }
 
+void coverBorders() {
+    auto view = testView({40, 40, 320, 420});
+    CheckInputs inputs;
+    inputs.page = rectangle(.96, .44, 3.04, 4.);
+    inputs.clipped_cover = true;
+    const cv::Rect2d box(.96, .44, 2.08, 3.56);
+    const auto outline = rectangle(.4, .4, 3.6, 4.6);
+    auto doc = outlineEvidence("docaligner", outline, view.grid, .9, "");
+    const auto sam = outlineEvidence("sam2", outline, view.grid, .9, "");
+    doc.report["least_peak"] = .84;
+    const auto count = [&] { return checkCrop(view, box, inputs, {doc, sam}).corrections.size(); };
+    check(!count(), "two models enlarged an empty margin");
+    for (int x : {48, 80, 310, 342})
+        cv::rectangle(view.bgr, {x, 160, 11, 220}, cv::Scalar(90, 48, 30), cv::FILLED);
+    check(count() >= 3, "matching bands on a printed cover were clipped");
+    doc.report["least_peak"] = .58;
+    check(!count(), "an uncertain model recovered a printed cover");
+    doc.report["least_peak"] = .84;
+    view.bgr.colRange(308, 360).setTo(cv::Scalar::all(220));
+    check(!count(), "an unmatched border widened a cover");
+}
+
 void noModelsNoCorrections() {
     const auto view = testView({50, 50, 300, 400});
     CheckInputs inputs;
@@ -502,6 +524,7 @@ void punchHoleAtEdge() {
 
 int main() {
     profiles();
+    coverBorders();
     noModelsNoCorrections();
     gatheringOrder();
     heatmapCorners();

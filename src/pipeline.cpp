@@ -3,6 +3,7 @@
 #include "layer_crop.hpp"
 #include "crop_arbiter.hpp"
 #include "dewarper/flat_page.hpp"
+#include "dewarper/document_alignment.hpp"
 #include "dewarper/page_folds.hpp"
 #include "dewarper/layer_separation.hpp"
 #include "dewarper/page_regions.hpp"
@@ -270,6 +271,130 @@ PageResult fitMusicPage(const cv::Mat &gray, std::vector<StaffTrace> staves,
         choice["selected"] = selected;
         model.diagnostics["traced_ends"] = std::move(choice);
     }
+    if (options.crinkled != false) {
+        if (auto candidate = refineStaffAlignment(model, staves, gray.size())) {
+            const auto before = endDepartures(model, staves);
+            const auto after = endDepartures(*candidate, staves);
+            const double agreement = lineAgreement(model, *candidate, lines, gray.size());
+            double loss = 0.;
+            for (std::size_t i = 0; i < before.size(); ++i)
+                loss = std::max(loss, after[i] - before[i]);
+            if (loss < .45 && staffDeparture(*candidate, staves) < staffDeparture(model, staves) &&
+                agreement > -kAgreeingLines) {
+                candidate->diagnostics["staff_alignment"]["off_staff_gain"] = agreement;
+                model = std::move(*candidate);
+            }
+        }
+    }
+    if (options.crinkled != false && model.diagnostics.contains("traced_ends")) {
+        if (auto candidate = refineStaffCorners(model, staves, gray.size())) {
+            const auto before = endDepartures(model, staves);
+            const auto after = endDepartures(*candidate, staves);
+            const double gain = std::accumulate(before.begin(), before.end(), 0.) -
+                                std::accumulate(after.begin(), after.end(), 0.);
+            double loss = 0.;
+            for (std::size_t i = 0; i < before.size(); ++i)
+                loss = std::max(loss, after[i] - before[i]);
+            const double agreement = lineAgreement(model, *candidate, lines, gray.size());
+            if (gain > kEndTolerance && loss < .2 && agreement > -kAgreeingLines &&
+                staffDeparture(*candidate, staves) <= staffDeparture(model, staves)) {
+                candidate->diagnostics["corner_alignment"]["off_staff_gain"] = agreement;
+                candidate->diagnostics["corner_alignment"]["end_gain_px"] = gain;
+                model = std::move(*candidate);
+            }
+        }
+    }
+    if (options.crinkled != false) {
+        for (bool curved : {false, true}) {
+            auto candidate = refineObservedCorners(model, staves, gray, curved);
+            if (!candidate)
+                continue;
+            const auto before = endDepartures(model, staves);
+            const auto after = endDepartures(*candidate, staves);
+            double loss = 0.;
+            for (std::size_t i = 0; i < before.size(); ++i)
+                loss = std::max(loss, after[i] - before[i]);
+            const double agreement = lineAgreement(model, *candidate, lines, gray.size());
+            const double gain = std::accumulate(before.begin(), before.end(), 0.) -
+                                std::accumulate(after.begin(), after.end(), 0.);
+            if (agreement <= -kAgreeingLines)
+                continue;
+            auto &diagnostics = candidate->diagnostics["observed_corners"];
+            const bool traced = gain > .1 && loss < .22;
+            if (!traced) {
+                if (gain < -.6 || loss > .65)
+                    continue;
+                const auto first = diagnostics.at("before_px").get<std::array<double, 4>>();
+                const auto last = diagnostics.at("after_px").get<std::array<double, 4>>();
+                bool supported = true;
+                for (std::size_t i = 0; i < first.size(); ++i)
+                    if (diagnostics.at("active")[i].get<bool>())
+                        supported &= first[i] > 3.2 && last[i] < .34 * first[i];
+                if (!supported)
+                    continue;
+            }
+            if (staffDeparture(*candidate, staves) >
+                staffDeparture(model, staves) * (traced ? 1.004 : .999))
+                continue;
+            diagnostics["end_gain_px"] = gain;
+            diagnostics["off_staff_gain"] = agreement;
+            model = std::move(*candidate);
+            break;
+        }
+    }
+    if (options.crinkled != false) {
+        if (auto candidate = refineStaffProfiles(model, staves, gray)) {
+            const double agreement = lineAgreement(model, *candidate, lines, gray.size());
+            const double before = staffDeparture(model, staves);
+            const double after = staffDeparture(*candidate, staves);
+            if (agreement > -kAgreeingLines && after < .92 * before) {
+                candidate->diagnostics["staff_profiles"]["off_staff_gain"] = agreement;
+                model = std::move(*candidate);
+            }
+        }
+    }
+    if (options.crinkled != false) {
+        for (double strength : {1., .68}) {
+            auto corrected = refineStaffPitch(model, staves, gray.size(), strength);
+            if (!corrected)
+                break;
+            const double agreement = lineAgreement(model, *corrected, lines, gray.size());
+            const auto before = nonMusicFlatness(model, lines, gray.size());
+            const auto after = nonMusicFlatness(*corrected, lines, gray.size());
+            const double loss = (after.departure() - before.departure()) * model.pixel_scale;
+            auto &test = corrected->diagnostics["staff_pitch"];
+            test["off_staff_loss_px"] = loss;
+            test["off_staff_gain"] = agreement;
+            if (loss < .05 || (agreement > -kAgreeingLines && loss < .25)) {
+                model = std::move(*corrected);
+                break;
+            }
+            model.diagnostics["staff_pitch_rejected"] = test;
+            if (loss > .45 || agreement < -2. * kAgreeingLines)
+                break;
+        }
+    }
+    if (options.crinkled != false && model.diagnostics.contains("vertical_rules")) {
+        std::vector<std::vector<cv::Point2d>> bars;
+        for (const auto &rule : model.diagnostics.at("vertical_rules")) {
+            const auto &samples = rule.at("points");
+            if (rule.at("kind") != "barline" || samples.size() < 16)
+                continue;
+            auto &row = bars.emplace_back();
+            for (const auto &p : samples)
+                row.emplace_back(p[0].get<double>(), p[1].get<double>());
+        }
+        if (auto candidate = refineBarlines(model, bars, staves, gray.size())) {
+            const double agreement = lineAgreement(model, *candidate, lines, gray.size());
+            if (agreement > -kAgreeingLines) {
+                candidate->diagnostics["barline_alignment"]["off_staff_gain"] = agreement;
+                model = std::move(*candidate);
+            }
+        }
+    }
+    if (options.crinkled != false)
+        refineStaffAspect(model, staves);
+    model.diagnostics["staff_corner_errors_px"] = staffCornerErrors(model, staves, gray);
     for (auto &staff : staves) {
         staff.lost_left = staff.lost_right = std::nullopt;
         staff.reach = {};
@@ -383,7 +508,12 @@ std::optional<PageResult> fitDocumentAroundMusicInset(const cv::Mat &gray,
         widths.push_back(staff.x.back() - staff.x.front());
     }
     const double staff_width = upperMedianOrZero(widths);
-    if (staff_width >= (region ? region->width : gray.cols) * .48)
+    const double page_width = region ? region->width : gray.cols;
+    if (staff_width >= page_width * .48)
+        return std::nullopt;
+    const auto full_width = std::count_if(widths.begin(), widths.end(),
+                                          [&](double width) { return width >= page_width * .55; });
+    if (full_width >= 3 && full_width * 5 >= static_cast<int>(widths.size()))
         return std::nullopt;
     const auto *document = alternative.get();
     if (!document)
@@ -1130,9 +1260,19 @@ FlatPageEvidence flatPageEvidence(const Document &document, const PageResult &pa
 }
 
 void finishFit(const Document &document, PageResult &page, const AnalysisOptions &options) {
-    if (flattens(options) && page.model.diagnostics.value("mode", "") != "passthrough")
+    const auto lens = focalPrior(document);
+    auto &report = page.model.diagnostics;
+    if ((report.contains("document_aspect") || report.contains("panel_aspect")) &&
+        (flattens(options) ||
+         (lens && *lens > 1.8 * std::max(document.gray.cols, document.gray.rows)))) {
+        page.model.height_scale = 1.;
+        report.erase("height_scale");
+        report.erase("document_aspect");
+        report.erase("panel_aspect");
+    }
+    if (flattens(options) && report.value("mode", "") != "passthrough")
         page.model = fitFlatPage(page.model, flatPageEvidence(document, page), document.gray.size(),
-                                 focalPrior(document), options.correction == Correction::Rotation);
+                                 lens, options.correction == Correction::Rotation);
     page.controls = initialControls(page);
 }
 
@@ -1624,6 +1764,10 @@ Document reanalyzeDocument(const Document &source, const AnalysisOptions &reques
             auto documents = fitDocumentPages(
                 gray, options.page_count, options.crinkled, [&] { checkCancelled(callbacks); },
                 preserve_region, document.image.script);
+            if (documents.size() == 1 && options.correction == Correction::Full &&
+                options.crinkled.value_or(true))
+                alignPairedFrame(documents.front(), document.analysis_bgr,
+                                 [&] { checkCancelled(callbacks); });
             for (auto &[model, evidence] : documents) {
                 std::optional<DocumentEvidence> observations;
                 if (model.diagnostics.value("mode", "") != "passthrough")
@@ -2078,6 +2222,11 @@ PaperOutline clippedAtFolds(const Document &document, std::size_t page, const cv
     if (bounding.empty())
         return outline;
     const auto placed = [own](const BoundingFold &bound) { return own || placedByUser(bound); };
+    if ((outline.diagnostics.contains("paired_frame_sides") ||
+         outline.diagnostics.contains("projecting_frame") ||
+         outline.diagnostics.contains("platen_strip")) &&
+        std::none_of(bounding.begin(), bounding.end(), placed))
+        return outline;
     std::vector<std::optional<CutShort>> cuts;
     for (const auto &bound : bounding)
         cuts.push_back(placed(bound) ? std::nullopt
@@ -2319,6 +2468,44 @@ bool paperChecksLayers(const PaperOutline &physical, bool whole_scan = false) {
            (whole_scan || (!physical.diagnostics.value("frame_filled", false) &&
                            physical.content_boundary.size() >= 3));
 }
+bool enclosingRulePair(const cv::Mat &gray, const detail::PageProjection &projection,
+                       const detail::PhysicalCropGeometry &layer,
+                       const std::array<double, 4> &print) {
+    const cv::Rect image(0, 0, gray.cols, gray.rows);
+    const cv::Point2d span = layer.high - layer.low;
+    for (int side = 0; side < 4; ++side) {
+        const bool vertical = side % 2 == 0;
+        const auto corner = side < 2 ? layer.low : layer.high;
+        const double step = side < 2 ? -print[side] : print[side];
+        const cv::Point2d across = vertical ? cv::Point2d(step, 0.) : cv::Point2d(0., step);
+        const cv::Point2d along = vertical ? cv::Point2d(0., span.y) : cv::Point2d(span.x, 0.);
+        int supported = 0;
+        for (int i = 0; i < 24; ++i) {
+            const auto p = corner + along * ((side < 2 ? 1. : -1.) * (i + 4.5) / 32.);
+            const auto a = projection.forward(p);
+            const auto delta = projection.forward(p + across) - a;
+            const double width = cv::norm(delta);
+            if (!(width >= 10. && width < .12 * std::max(gray.rows, gray.cols)) ||
+                !image.contains(cv::Point(a - .15 * delta)) ||
+                !image.contains(cv::Point(a + 1.25 * delta)))
+                continue;
+            const auto sample = [&](double t) { return gray.at<uchar>(cv::Point(a + t * delta)); };
+            const int paper = std::min({sample(-.15), sample(.62), sample(1.25)});
+            if (paper < 90)
+                continue;
+            const auto rule = [&](double from, double to) {
+                for (int t = cvRound(from * width); t <= cvRound(to * width); ++t)
+                    if (sample(t / width) < .73 * paper)
+                        return true;
+                return false;
+            };
+            supported += rule(0., .49) && rule(.75, 1.12);
+        }
+        if (supported < 17)
+            return false;
+    }
+    return true;
+}
 std::optional<LayerPageCheck> layerPageCheck(const Document &document, std::size_t page,
                                              const LayerMeasurements &layers,
                                              const PaperOutline *physical,
@@ -2367,8 +2554,50 @@ std::optional<LayerPageCheck> layerPageCheck(const Document &document, std::size
         return std::array<double, 4>{geometry.low.x - low.x, geometry.low.y - low.y,
                                      high.x - geometry.high.x, high.y - geometry.high.y};
     };
-    const auto beyond = beyondLayerPage(measured.robust_low, measured.robust_high);
+    auto beyond = beyondLayerPage(measured.robust_low, measured.robust_high);
     const auto paper_beyond = beyondLayerPage(paper->low, paper->high);
+    const auto print = beyondLayerPage(measured.low, measured.high);
+    const auto &fit = document.pages.at(page);
+    std::array<int, 2> clipped{};
+    std::array<bool, 2> clipped_rows{};
+    if (fit.staves.size() >= 3 && physical->confidence >= .88 &&
+        *std::max_element(print.begin(), print.end()) > allowance) {
+        for (const auto &staff : fit.staves) {
+            if (staff.x.size() < 8 || staff.y.size() != staff.x.size())
+                continue;
+            const auto mid = staff.x.size() / 2;
+            std::vector<cv::Point2d> anchors{{staff.x[mid], staff.y[mid][0]},
+                                             {staff.x[mid], staff.y[mid][4]}};
+            if (!std::isfinite(anchors[0].x) || !std::isfinite(anchors[0].y) ||
+                !std::isfinite(anchors[1].y))
+                continue;
+            if (staff.left)
+                anchors.push_back(*staff.left);
+            if (staff.right)
+                anchors.push_back(*staff.right);
+            const auto flat = prepared.projection->inverse(anchors);
+            if (flat.size() != anchors.size())
+                continue;
+            const double pitch = (flat[1].y - flat[0].y) * .25;
+            if (!(pitch > .001 * span && pitch < .035 * span))
+                continue;
+            if (flat[0].y - geometry.low.y < 3. * pitch && paper_beyond[1] > 4. * pitch &&
+                print[1] > 2.5 * pitch && flat[0].y > paper->low.y)
+                clipped_rows[0] = true;
+            if (geometry.high.y - flat[1].y < 3. * pitch && paper_beyond[3] > 4. * pitch &&
+                print[3] > 2.5 * pitch && flat[1].y < paper->high.y)
+                clipped_rows[1] = true;
+            if (staff.left && flat[2].x - geometry.low.x < .7 * pitch &&
+                paper_beyond[0] > 1.8 * pitch && print[0] > .7 * pitch)
+                ++clipped[0];
+            if (staff.right && geometry.high.x - flat.back().x < .7 * pitch &&
+                paper_beyond[2] > 1.8 * pitch && print[2] > .7 * pitch)
+                ++clipped[1];
+        }
+        for (std::size_t side = 0; side < 2; ++side)
+            if (clipped[side] >= 3 && 2 * clipped[side] >= static_cast<int>(fit.staves.size()))
+                beyond[side * 2] = std::max(beyond[side * 2], print[side * 2]);
+    }
     const auto sidesBeyond = [&](const std::array<double, 4> &distances) {
         return static_cast<int>(
             std::count_if(distances.begin(), distances.end(),
@@ -2388,8 +2617,40 @@ std::optional<LayerPageCheck> layerPageCheck(const Document &document, std::size
     const bool scan_paper = paper_sides_beyond > 2 && scannedPage(document, physical, prepared);
     const bool corroborated = paper_sides_unexplained <= 2 || scan_paper;
     const int content_sides_beyond = sidesBeyond(beyond);
-    const bool suspect =
-        corroborated && clear_print && content_sides_beyond >= (scan_paper && !whole_scan ? 2 : 1);
+    bool cut_frame = false;
+    if (document.pages.size() == 1 && !fit.folds && fit.evidence &&
+        fit.evidence->reference_boundary == "printed border" &&
+        fit.evidence->page_edges.size() >= 3 && physical->confidence >= .88) {
+        const double radius =
+            .003 * std::min(analysisSize(document).width, analysisSize(document).height);
+        std::vector<cv::Point2f> poly;
+        for (const auto &p : physical->boundary)
+            poly.emplace_back(p);
+        for (const auto &[side, row] : fit.evidence->page_edges) {
+            int cut = 0;
+            for (const auto &p : row)
+                if (cv::pointPolygonTest(layers.outline, p, true) < radius &&
+                    cv::pointPolygonTest(poly, p, true) > 3 * radius)
+                    ++cut;
+            if (cut >= 8 && cut > .24 * row.size())
+                cut_frame = true;
+        }
+    }
+    if (!cut_frame && clear_print && document.pages.size() == 1 && fit.staves.empty() &&
+        !fit.folds && !prepared.projection->hasEdits() && !prepared.projection->keystone() &&
+        paper_sides_beyond == 4 && physical->confidence >= .88 && !scan_paper) {
+        const auto [least, most] = std::minmax({print[0], print[1], print[2], print[3]});
+        const auto [inner, outer] =
+            std::minmax({paper_beyond[0], paper_beyond[1], paper_beyond[2], paper_beyond[3]});
+        if (least > allowance && most < 1.6 * least && inner > 1.5 * most &&
+            outer < std::min(.2 * span, 5. * least))
+            cut_frame =
+                enclosingRulePair(grayPixels(document), *prepared.projection, geometry, print);
+    }
+    const bool cut_music = corroborated && (clipped_rows[0] || clipped_rows[1]);
+    const bool suspect = cut_frame || cut_music ||
+                         (corroborated && clear_print &&
+                          content_sides_beyond >= (scan_paper && !whole_scan ? 2 : 1));
     PageBound bound{paper->low, paper->high, {}};
     for (std::size_t side = 0; side < bound.sides.size(); ++side)
         bound.sides[side] = paper_beyond[side] < -allowance;
@@ -2399,6 +2660,9 @@ std::optional<LayerPageCheck> layerPageCheck(const Document &document, std::size
     LayerPageCheck check;
     check.report = nlohmann::json{
         {"allowance_flat", allowance},
+        {"clipped_staff_ends", clipped},
+        {"clipped_outer_staves", clipped_rows},
+        {"clipped_printed_frame", cut_frame},
         {"content_beyond_layer_page_flat", beyond},
         {"robust_content_bounds_flat", {point(measured.robust_low), point(measured.robust_high)}},
         {"robust_content_samples", measured.robust_samples},
@@ -2420,7 +2684,7 @@ std::optional<LayerPageCheck> layerPageCheck(const Document &document, std::size
         {"layer_page_suspect", suspect}};
     if (bounded)
         check.bound = bound;
-    if (suspect && paper_sides_beyond > 2 && !scan_paper)
+    if (suspect && !cut_frame && !cut_music && paper_sides_beyond > 2 && !scan_paper)
         check.print_beyond = marksBeyond(measured, geometry, short_of_print);
     return check;
 }
@@ -2432,8 +2696,21 @@ double outlineArea(const std::vector<cv::Point2d> &outline) {
 }
 const char *paperInstead(const PaperOutline *physical, const LayerMeasurements &layers,
                          const std::optional<LayerPageCheck> &check, const RenderOptions &options) {
+    if (physical && physical->diagnostics.contains("light_print_scan"))
+        return "light print on a black scan";
     if (physical && layers.outline.size() < 3)
         return "the layers found no page";
+    if (physical && physical->diagnostics.contains("platen_strip"))
+        return "the candidate covers a narrow strip of the paper";
+    if (physical && physical->diagnostics.contains("projecting_frame"))
+        return "the printed rules project beyond the corners";
+    if (physical && physical->diagnostics.contains("paired_frame_sides"))
+        return "a double border surrounds the page";
+    if (physical &&
+        (physical->diagnostics.contains("textured_platen") ||
+         physical->diagnostics.contains("confirmed_on_platen")) &&
+        cv::contourArea(layers.outline) > 1.12 * outlineArea(physical->boundary))
+        return "the layers include the scan bed";
     if (physical && !contentCrop(options.crop) &&
         physical->diagnostics.contains("target_paper_on_sheet"))
         return "a slip on a sheet";
@@ -2622,7 +2899,8 @@ Canvas glyphExactSides(const Document &document, const detail::PageProjection &p
                        const detail::CanvasGeometry &geometry, Canvas canvas,
                        const std::array<bool, 4> &trimmed, const std::array<bool, 4> &capped,
                        const std::optional<cv::Rect2d> &accepted,
-                       const std::optional<cv::Rect2d> &page, nlohmann::json &moved) {
+                       const std::optional<cv::Rect2d> &page, nlohmann::json &moved,
+                       bool tight = false) {
     using namespace detail;
     const double native = canvasForGeometry(geometry, Options{}).ppu;
     const cv::Mat source = sourceImage(document).bgr;
@@ -2631,7 +2909,7 @@ Canvas glyphExactSides(const Document &document, const detail::PageProjection &p
     const cv::Point2d low(canvas.origin.x - .5 / canvas.ppu, canvas.origin.y - .5 / canvas.yppu);
     const cv::Point2d high(canvas.origin.x + (canvas.size.width - .5) / canvas.ppu,
                            canvas.origin.y + (canvas.size.height - .5) / canvas.yppu);
-    const double page_band = .01 * std::max(high.x - low.x, high.y - low.y);
+    const double page_band = (tight ? .021 : .01) * std::max(high.x - low.x, high.y - low.y);
     const double grid_band = 3. / (native * std::max(document.analysis_scale, 1e-3));
     std::optional<cv::Rect2d> within = accepted ? accepted : page;
     if (accepted && page)
@@ -2639,7 +2917,7 @@ Canvas glyphExactSides(const Document &document, const detail::PageProjection &p
     const auto index = [](CropSide side) { return static_cast<std::size_t>(side); };
     std::array<int, 4> added{};
     for (const auto side : kCropSides) {
-        if (capped[index(side)])
+        if (capped[index(side)] || (tight && !trimmed[index(side)]))
             continue;
         const double band = trimmed[index(side)] ? page_band : std::min(page_band, grid_band);
         const int across = std::max(2, int(std::ceil(band * native)));
@@ -2650,7 +2928,9 @@ Canvas glyphExactSides(const Document &document, const detail::PageProjection &p
         strip.ppu = strip.yppu = native;
         const int along =
             std::max(1, int(std::ceil((horizontal ? high.x - low.x : high.y - low.y) * native)));
-        strip.origin = horizontal ? cv::Point2d(low.x, at - band) : cv::Point2d(at - band, low.y);
+        const double start = at - across / native;
+        const cv::Point2d edge = horizontal ? cv::Point2d(low.x, start) : cv::Point2d(start, low.y);
+        strip.origin = edge + cv::Point2d(.5 / native, .5 / native);
         strip.size = horizontal ? cv::Size(along, 2 * across) : cv::Size(2 * across, along);
         cv::Mat gray;
         cv::cvtColor(
@@ -2661,7 +2941,7 @@ Canvas glyphExactSides(const Document &document, const detail::PageProjection &p
         cv::morphologyEx(gray, closed, cv::MORPH_CLOSE,
                          cv::getStructuringElement(cv::MORPH_RECT, {diameter, diameter}));
         cv::subtract(closed, gray, contrast);
-        const cv::Mat ink = contrast > 32;
+        const cv::Mat ink = contrast > (tight ? 68 : 32);
         cv::Mat labels, stats, centres;
         const int count = cv::connectedComponentsWithStats(ink, labels, stats, centres, 8);
         if (count <= 1)
@@ -2721,11 +3001,40 @@ Canvas glyphExactSides(const Document &document, const detail::PageProjection &p
             if (!cut || beyond_band || stats.at<int>(i, cv::CC_STAT_AREA) < speck ||
                 (line_along && !into_crop) || (print_dark > 0. && darkness(i) < .55 * print_dark))
                 continue;
+            if (tight) {
+                const int span =
+                    stats.at<int>(i, horizontal ? cv::CC_STAT_WIDTH : cv::CC_STAT_HEIGHT);
+                const double coverage =
+                    stats.at<int>(i, cv::CC_STAT_AREA) / static_cast<double>(extent(i) * span);
+                const int inside = low_side ? to - across : across - from;
+                if (into_crop || darkness(i) < 95 || span < .0025 * along || span > .032 * along ||
+                    extent(i) < .004 * along || extent(i) > .033 * along ||
+                    inside < .13 * extent(i) || span < .23 * extent(i) || span > 2.5 * extent(i) ||
+                    coverage < .12 || coverage > .76)
+                    continue;
+                const int position =
+                    stats.at<int>(i, horizontal ? cv::CC_STAT_LEFT : cv::CC_STAT_TOP);
+                if (std::min(position, along - position - span) < .012 * along)
+                    continue;
+                const cv::Rect glyph(
+                    stats.at<int>(i, cv::CC_STAT_LEFT), stats.at<int>(i, cv::CC_STAT_TOP),
+                    stats.at<int>(i, cv::CC_STAT_WIDTH), stats.at<int>(i, cv::CC_STAT_HEIGHT));
+                const int pad = std::max(3, cvRound(.002 * along));
+                const cv::Rect surround = glyph + cv::Size(2 * pad, 2 * pad) - cv::Point(pad, pad);
+                if (surround != (surround & cv::Rect({}, gray.size())))
+                    continue;
+                cv::Mat frame(surround.size(), CV_8U, cv::Scalar(1));
+                frame(glyph - surround.tl()).setTo(0);
+                cv::Scalar paper, variation;
+                cv::meanStdDev(gray(surround), paper, variation, frame);
+                if (paper[0] < 102. || variation[0] > .24 * paper[0] ||
+                    cv::mean(gray(glyph), labels(glyph) == i)[0] > .47 * paper[0])
+                    continue;
+            }
             if (within) {
-                const cv::Rect2d mark(strip.origin +
-                                          cv::Point2d(stats.at<int>(i, cv::CC_STAT_LEFT),
-                                                      stats.at<int>(i, cv::CC_STAT_TOP)) *
-                                              (1. / native),
+                const cv::Rect2d mark(edge + cv::Point2d(stats.at<int>(i, cv::CC_STAT_LEFT),
+                                                         stats.at<int>(i, cv::CC_STAT_TOP)) *
+                                                 (1. / native),
                                       cv::Size2d(stats.at<int>(i, cv::CC_STAT_WIDTH) / native,
                                                  stats.at<int>(i, cv::CC_STAT_HEIGHT) / native));
                 if ((mark & *within).area() <= 0.)
@@ -2735,6 +3044,8 @@ Canvas glyphExactSides(const Document &document, const detail::PageProjection &p
         }
         const double density = horizontal ? canvas.yppu : canvas.ppu;
         double reach = std::abs(outermost - across) / native;
+        if (tight && reach > 0.)
+            reach += .002 * along / native;
         if (page) {
             const double bound = horizontal
                                      ? (low_side ? page->y - grid_band : page->br().y + grid_band)
@@ -2769,7 +3080,8 @@ std::vector<cv::Point2d> contentPage(const Document &document,
                                      detail::PreparedRenderPage &prepared,
                                      bool layer_page_rejected) {
     std::vector<cv::Point2d> page;
-    if (!(layer_page_rejected && scannedPage(document, physical, prepared)))
+    if (!layer_page_rejected ||
+        (document.pages.size() != 2 && !scannedPage(document, physical, prepared)))
         page = flatPoints(projection, layers.outline);
     if (page.size() < 3 && physical)
         page = flatPoints(projection, physical->boundary);
@@ -2796,6 +3108,402 @@ detail::EvidenceView contentMarksView(const Document &document,
     }
     return fine;
 }
+Canvas sampledPaper(const Document &document, const detail::PageProjection &projection,
+                    const detail::CanvasGeometry &geometry, Canvas canvas, nlohmann::json &report) {
+    using namespace detail;
+    if (document.pages.size() != 1 || !document.pages.front().staves.empty() ||
+        document.pages.front().folds || projection.hasEdits() || document.options.boundary ||
+        !canvas.crop.value("content_conflict", false) ||
+        !canvas.crop.contains("layer_page_check") ||
+        !canvas.crop.contains("protected_content_bounds_flat"))
+        return canvas;
+    const auto &check = canvas.crop.at("layer_page_check");
+    if (!check.value("clear_print", false) ||
+        !check.value("paper_corroborates_layer_page", false) ||
+        !check.contains("content_bounds_flat") || check.at("content_bounds_flat").size() != 2)
+        return canvas;
+    const auto content = check.at("content_bounds_flat");
+    const auto size = analysisSize(document);
+    const double native = canvasForGeometry(geometry, Options{}).ppu * document.analysis_scale;
+    const double length = (canvas.size.width - 1.) / canvas.ppu;
+    if (!(native * length >= 900. && native * length < 16000.))
+        return canvas;
+    for (const auto side : {CropSide::Top, CropSide::Bottom}) {
+        const bool top = side == CropSide::Top;
+        const int end = top ? 0 : 1, sign = top ? 1 : -1;
+        const double edge = canvas.origin.y + (top ? 0. : (canvas.size.height - 1.) / canvas.yppu);
+        const double mark = content[end][1].get<double>();
+        const double gap = sign * (mark - edge);
+        if (gap < length * .01)
+            continue;
+        double inset = 0.;
+        for (int j = 0; j <= 64; ++j) {
+            const auto p =
+                projection.forward(cv::Point2d(canvas.origin.x + length * j / 64., edge));
+            const double limit = top ? 0. : size.height - 1.;
+            if (sign * (p.y - limit) >= 0.)
+                continue;
+            const auto q = projection.inverse(cv::Point2d(p.x, limit));
+            inset = std::max(inset, sign * (q.y - edge));
+        }
+        if (!(inset * native >= 4. && inset < .03 * length && inset + 8. / native < gap))
+            continue;
+        const int expected = cvRound(inset * native);
+        Canvas strip;
+        strip.origin = {canvas.origin.x, top ? edge : edge - (expected + 15.) / native};
+        strip.size = {cvRound(length * native) + 1, expected + 16};
+        strip.ppu = (strip.size.width - 1.) / length;
+        strip.yppu = native;
+        auto band =
+            renderRows(analysisPixels(document), projection, 1., strip, 0, strip.size.height);
+        if (!top)
+            cv::flip(band, band, 0);
+        const int trim = blankFrameInset(band, expected);
+        if (!trim)
+            continue;
+        const int pixels = cvCeil(trim * canvas.yppu / native);
+        if (pixels / canvas.yppu + 2. / native >= gap)
+            continue;
+        const double to = edge + sign * pixels / canvas.yppu;
+        canvas = movedSide(std::move(canvas), side, to);
+        report["unsampled_pixels"][sideName(side)] = pixels;
+        auto &bounds = canvas.crop.at("protected_content_bounds_flat");
+        if (sign * (to - bounds[end][1].get<double>()) > 0.) {
+            if (!report.contains("engines_protected_content_bounds_flat"))
+                report["engines_protected_content_bounds_flat"] = bounds;
+            bounds[end][1] = to;
+        }
+    }
+    return canvas;
+}
+
+Canvas pairedMusicEdges(const Document &document, std::size_t page,
+                        const detail::PageProjection &projection,
+                        const detail::CanvasGeometry &geometry, Canvas canvas,
+                        nlohmann::json &report) {
+    using namespace detail;
+    const auto &fit = document.pages.at(page);
+    if (document.pages.size() != 2 || fit.staves.size() < 4 || fit.folds || projection.hasEdits() ||
+        !canvas.crop.contains("protected_content_bounds_flat") ||
+        !canvas.crop.contains("layer_page_check") || canvas.crop.contains("layer_page_rejected"))
+        return canvas;
+    const auto &check = canvas.crop.at("layer_page_check");
+    if (!check.value("clear_print", false) || check.value("physical_confidence", 0.) < .75)
+        return canvas;
+    const auto &marks = canvas.crop.at("protected_content_bounds_flat");
+    const bool bounded = check.value("layer_page_bounded_by_paper", false);
+    const auto &support =
+        check.at(bounded ? "layer_outline_bounds_flat" : "paper_outline_bounds_flat");
+    if (!bounded && !canvas.crop.value("content_conflict", false))
+        return canvas;
+    const double native = canvasForGeometry(geometry, Options{}).ppu * document.analysis_scale;
+    const auto first = canvas.origin;
+    const auto last = first + cv::Point2d((canvas.size.width - 1.) / canvas.ppu,
+                                          (canvas.size.height - 1.) / canvas.yppu);
+    const double unit = native * std::min(last.x - first.x, last.y - first.y);
+    if (!(unit >= 900. && unit < 20000.))
+        return canvas;
+    const int edge = cvRound(.039 * unit);
+    for (const auto side : kCropSides) {
+        const bool horizontal = horizontalSide(side), low = lowSide(side);
+        if (bounded && (horizontal || low != (page == 0)))
+            continue;
+        const int end = low ? 0 : 1, axis = horizontal ? 1 : 0;
+        const double at = horizontal ? (low ? first.y : last.y) : (low ? first.x : last.x);
+        const double mark = marks[end][axis].get<double>();
+        const double extent = (support[end][axis].get<double>() - at) * (low ? -native : native);
+        if (std::abs(mark - at) * native > .006 * unit || extent < .86 * edge)
+            continue;
+        const double length = horizontal ? last.x - first.x : last.y - first.y;
+        if (!(length * native < 20000.))
+            continue;
+        const int along = cvRound(length * native) + 1;
+        const double start = at - (low ? edge : edge - 1) / native;
+        Canvas strip;
+        strip.origin = horizontal ? cv::Point2d(first.x, start) : cv::Point2d(start, first.y);
+        strip.size = horizontal ? cv::Size(along, 2 * edge) : cv::Size(2 * edge, along);
+        strip.ppu = strip.yppu = native;
+        cv::Mat gray;
+        cv::cvtColor(
+            renderRows(analysisPixels(document), projection, 1., strip, 0, strip.size.height), gray,
+            cv::COLOR_BGR2GRAY);
+        if (horizontal)
+            cv::transpose(gray, gray);
+        if (!low)
+            cv::flip(gray, gray, 1);
+        const int add = clippedMusicEdge(gray, !bounded);
+        if (add <= 0 || add >= extent)
+            continue;
+        const double density = horizontal ? canvas.yppu : canvas.ppu;
+        const int pixels = cvCeil(add * density / native - 1e-6);
+        const double to = at + (low ? -pixels : pixels) / density;
+        canvas = movedSide(std::move(canvas), side, to);
+        report["paired_print_pixels"][sideName(side)] = pixels;
+    }
+    return canvas;
+}
+Canvas facingPrint(const Document &document, std::size_t page,
+                   const detail::PageProjection &projection, const LayerMeasurements &layers,
+                   Canvas canvas, nlohmann::json &report) {
+    using namespace detail;
+    if (document.pages.size() != 2 || document.pages[page].staves.size() < 4 ||
+        projection.hasEdits() || document.pages[page].folds ||
+        !layers.diagnostics.contains("leaf_sides"))
+        return canvas;
+    const bool left = page == 1;
+    const auto side = left ? CropSide::Left : CropSide::Right;
+    const auto &sides = layers.diagnostics.at("leaf_sides");
+    const auto key = sideName(side);
+    if (!sides.contains(key))
+        return canvas;
+    const auto &edge = sides.at(key);
+    if (edge.value("beyond", "") != "facing" || edge.value("confidence", 0.) < .85 ||
+        !edge.contains("line") || edge.at("line").size() < 12)
+        return canvas;
+    bool fold = false;
+    if (layers.diagnostics.contains("folds"))
+        for (const auto &v : layers.diagnostics.at("folds"))
+            fold |= v.value("bounds_page", false) && v.value("support", 0.) > .75;
+    if (!fold)
+        return canvas;
+    const double at = canvas.origin.x + (left ? 0. : (canvas.size.width - 1.) / canvas.ppu);
+    const double sign = left ? -1. : 1.;
+    std::vector<double> distances;
+    for (const auto &p : edge.at("line")) {
+        const auto flat = projection.inverse(cv::Point2d(p[0].get<double>(), p[1].get<double>()));
+        const double y = (flat.y - canvas.origin.y) * canvas.yppu;
+        if (std::isfinite(flat.x) && y >= 0. && y < canvas.size.height)
+            distances.push_back((flat.x - at) * sign * canvas.ppu);
+    }
+    if (distances.size() < 12)
+        return canvas;
+    std::sort(distances.begin(), distances.end());
+    const int span = canvas.size.width;
+    const double low = distances[distances.size() / 10];
+    const double high = distances[distances.size() * 9 / 10];
+    if (distances.front() < 0. || low < .002 * span || high > .075 * span ||
+        high - low > .018 * span)
+        return canvas;
+    const double guard = low < .004 * span ? .001 : .0016;
+    const int add = cvFloor(std::min(low - guard * span, distances.front() - 2.));
+    const double native = canvas.ppu * document.analysis_scale;
+    if (add < 4 || !(native > 0.))
+        return canvas;
+    const int across = cvRound(add * native / canvas.ppu);
+    const int along = cvRound((canvas.size.height - 1.) * native / canvas.yppu) + 1;
+    if (across < 3 || across > 800 || along < 600 || along > 20000)
+        return canvas;
+    const int inside = std::max(across, cvRound(.04 * along));
+    Canvas strip;
+    strip.ppu = strip.yppu = native;
+    strip.size = {across + inside + 1, along};
+    strip.origin = {at - (left ? across : inside) / native, canvas.origin.y};
+    cv::Mat gray;
+    cv::cvtColor(renderRows(analysisPixels(document), projection, 1., strip, 0, along), gray,
+                 cv::COLOR_BGR2GRAY);
+    if (!left)
+        cv::flip(gray, gray, 1);
+    if (!cutAtGutter(gray, across))
+        return canvas;
+    const double to = at + sign * add / canvas.ppu;
+    canvas = movedSide(std::move(canvas), side, to);
+    report["facing_print_pixels"][key] = add;
+    return canvas;
+}
+Canvas folioCrop(const Document &document, const detail::PageProjection &projection,
+                 const detail::CanvasGeometry &geometry, Canvas canvas, nlohmann::json &report) {
+    using namespace detail;
+    if (document.pages.size() != 1 || document.pages.front().staves.size() < 4 ||
+        document.pages.front().folds || projection.hasEdits() ||
+        !canvas.crop.value("content_conflict", false) ||
+        !canvas.crop.contains("protected_content_bounds_flat"))
+        return canvas;
+    const double native = canvasForGeometry(geometry, Options{}).ppu * document.analysis_scale;
+    const double width = (canvas.size.width - 1.) * native / canvas.ppu;
+    const double height = (canvas.size.height - 1.) * native / canvas.yppu;
+    if (!(std::min(width, height) >= 900. && std::max(width, height) < 20000.))
+        return canvas;
+    const int edge = cvRound(.012 * std::min(width, height));
+    const auto marks = canvas.crop.at("protected_content_bounds_flat");
+    for (const auto side : {CropSide::Left, CropSide::Right}) {
+        const bool left = side == CropSide::Left;
+        const double at = canvas.origin.x + (left ? 0. : (canvas.size.width - 1.) / canvas.ppu);
+        const double mark = marks[left ? 0 : 1][0].get<double>();
+        if (std::abs(at - mark) * native > .75 * edge)
+            continue;
+        Canvas strip;
+        strip.ppu = strip.yppu = native;
+        strip.size = {5 * edge + 1, cvRound(height) + 1};
+        strip.origin = {at - (left ? edge : 4 * edge) / native, canvas.origin.y};
+        auto band =
+            renderRows(analysisPixels(document), projection, 1., strip, 0, strip.size.height);
+        if (!left)
+            cv::flip(band, band, 1);
+        const int pixels = cvCeil(clippedFolio(band, edge) * canvas.ppu / native - 1e-6);
+        if (pixels > 0) {
+            const double to = at + (left ? -pixels : pixels) / canvas.ppu;
+            canvas = movedSide(std::move(canvas), side, to);
+            report["folio_pixels"][sideName(side)] = pixels;
+        }
+    }
+    return canvas;
+}
+Canvas repairedGutter(const Document &document, const detail::PageProjection &projection,
+                      const LayerMeasurements &layers, Canvas canvas, nlohmann::json &report) {
+    using namespace detail;
+    if (document.pages.size() != 1 || document.pages.front().staves.size() < 6 ||
+        document.pages.front().folds || projection.hasEdits() || document.options.boundary ||
+        !layers.diagnostics.contains("sides") || !canvas.crop.contains("layer_page_check"))
+        return canvas;
+    const auto &check = canvas.crop.at("layer_page_check");
+    if (!check.value("clear_print", false) ||
+        !check.value("paper_corroborates_layer_page", false) ||
+        !check.contains("content_bounds_flat") || check.at("content_bounds_flat").size() != 2)
+        return canvas;
+    const double width = (canvas.size.width - 1.) / canvas.ppu;
+    const double height = (canvas.size.height - 1.) / canvas.yppu;
+    const double scale = kBindingWidth / width;
+    if (!(height * scale >= 900. && height * scale < 2100.))
+        return canvas;
+    for (const auto side : {CropSide::Left, CropSide::Right}) {
+        const auto &sides = layers.diagnostics.at("sides");
+        const auto key = sideName(side);
+        if (!sides.contains(key))
+            continue;
+        const auto &found = sides.at(key);
+        if (found.value("leaf_choice", "") != "background beyond" || !found.contains("leaf"))
+            continue;
+        const auto &leaf = found.at("leaf");
+        const double ratio = numberAt(leaf, "ratio");
+        if (!(ratio >= .48 && ratio <= .85 && numberAt(leaf, "hue_step") >= 14. &&
+              numberAt(leaf, "support") >= .62))
+            continue;
+        const bool left = side == CropSide::Left;
+        Canvas view;
+        view.origin = canvas.origin - cv::Point2d(left ? kBindingMargin / scale : 0., 0.);
+        view.ppu = scale;
+        view.size = {kBindingWidth + kBindingMargin, cvRound(height * scale) + 1};
+        view.yppu = (view.size.height - 1.) / height;
+        auto frame =
+            renderRows(analysisPixels(document), projection, 1., view, 0, view.size.height);
+        if (left)
+            cv::flip(frame, frame, 1);
+        const auto kept = repairedBinding(frame);
+        if (kept.empty())
+            continue;
+        const int add = cvFloor((kept.width - kBindingWidth) * canvas.ppu / scale);
+        const int top = cvCeil(kept.y * canvas.yppu / view.yppu);
+        const int bottom = cvCeil((view.size.height - kept.br().y) * canvas.yppu / view.yppu);
+        if (add <= 0 || top + bottom >= canvas.size.height)
+            continue;
+        const auto &marks = check.at("content_bounds_flat");
+        if ((top && canvas.origin.y + (top + 2.) / canvas.yppu >= marks[0][1].get<double>()) ||
+            (bottom &&
+             canvas.origin.y + height - (bottom + 2.) / canvas.yppu <= marks[1][1].get<double>()))
+            continue;
+        canvas.origin += cv::Point2d(left ? -add / canvas.ppu : 0., top / canvas.yppu);
+        canvas.size += cv::Size(add, -top - bottom);
+        if (canvas.crop.contains("protected_content_bounds_flat")) {
+            auto &bounds = canvas.crop.at("protected_content_bounds_flat");
+            const double last = canvas.origin.y + (canvas.size.height - 1.) / canvas.yppu;
+            if (bounds[0][1] < canvas.origin.y || bounds[1][1] > last) {
+                report["engines_protected_content_bounds_flat"] = bounds;
+                bounds[0][1] = std::max(bounds[0][1].get<double>(), canvas.origin.y);
+                bounds[1][1] = std::min(bounds[1][1].get<double>(), last);
+            }
+        }
+        report["binding_pixels"] = {{key, add}, {"top", -top}, {"bottom", -bottom}};
+        break;
+    }
+    return canvas;
+}
+Canvas printedEdgeCrop(const Document &document, const detail::PageProjection &projection,
+                       const detail::CanvasGeometry &geometry, const PaperOutline &paper,
+                       Canvas canvas, nlohmann::json &report) {
+    using namespace detail;
+    if (document.pages.size() != 1 || projection.hasEdits() ||
+        !canvas.crop.contains("interior_bounds_flat") || paper.confidence < .75)
+        return canvas;
+    const auto &fit = document.pages.front();
+    if (!fit.evidence || fit.folds || !fit.staves.empty())
+        return canvas;
+    const bool frame = fit.model.diagnostics.contains("paired_frame_alignment") &&
+                       paper.diagnostics.contains("paired_frame_sides");
+    const double native = canvasForGeometry(geometry, Options{}).ppu * document.analysis_scale;
+    const double unit = native * std::min((canvas.size.width - 1.) / canvas.ppu,
+                                          (canvas.size.height - 1.) / canvas.yppu);
+    const double guard = canvas.crop.value("inward_guard_flat", 0.) * native;
+    if (!(unit >= 900. && unit < 20000.) || (!frame && guard < .003 * unit))
+        return canvas;
+    const auto marks = canvas.crop.at("protected_content_bounds_flat");
+    const int width = cvRound(frame ? .006 * unit : std::min(.004 * unit, .5 * guard));
+    if (width < 3 || paper.boundary.size() < 3)
+        return canvas;
+    const cv::Mat source = analysisPixels(document);
+    std::vector<cv::Point2f> outline(paper.boundary.begin(), paper.boundary.end());
+    for (const auto side : kCropSides) {
+        if (frame &&
+            fit.model.diagnostics.at("paired_frame_alignment").value("unpaired_side", "") ==
+                sideName(side))
+            continue;
+        const bool horizontal = horizontalSide(side), low = lowSide(side);
+        const auto first = canvas.origin;
+        const auto last = first + cv::Point2d((canvas.size.width - 1.) / canvas.ppu,
+                                              (canvas.size.height - 1.) / canvas.yppu);
+        const auto edge = low ? first : last;
+        const double at = horizontal ? edge.y : edge.x;
+        const double length = horizontal ? last.x - first.x : last.y - first.y;
+        if (!(length > 0. && length * native < 20000.))
+            continue;
+        if (!frame) {
+            const double mark = marks[low ? 0 : 1][horizontal ? 1 : 0].get<double>();
+            if (std::abs(mark - at) * native > guard + 1.)
+                continue;
+            const double outer = at + (low ? -width : width) / native;
+            bool outside = false;
+            for (int k = 0; k <= 128 && !outside; ++k) {
+                const double offset = k * length / 128.;
+                const cv::Point2d p = horizontal ? cv::Point2d(first.x + offset, outer)
+                                                 : cv::Point2d(outer, first.y + offset);
+                const auto point = projection.forward(p);
+                outside = !std::isfinite(point.x) || !std::isfinite(point.y) ||
+                          cv::pointPolygonTest(outline, cv::Point2f(point), true) < -1.;
+            }
+            if (outside)
+                continue;
+        }
+        Canvas strip;
+        const int along = cvRound(length * native) + 1;
+        const double start = at - (low ? width : 2 * width - 1) / native;
+        strip.origin = horizontal ? cv::Point2d(first.x, start) : cv::Point2d(start, first.y);
+        strip.size = horizontal ? cv::Size(along, 3 * width) : cv::Size(3 * width, along);
+        strip.ppu = horizontal ? (along - 1.) / length : native;
+        strip.yppu = horizontal ? native : (along - 1.) / length;
+        auto band = renderRows(source, projection, 1., strip, 0, strip.size.height);
+        if (!horizontal)
+            cv::transpose(band, band);
+        if (!low)
+            cv::flip(band, band, 0);
+        const int inset = printedEdgeInset(band, frame);
+        const double density = horizontal ? canvas.yppu : canvas.ppu;
+        const int pixels = cvRound(inset * density / native);
+        if (pixels) {
+            const double to = at + (low ? pixels : -pixels) / density;
+            canvas = movedSide(std::move(canvas), side, to);
+            report["printed_edge_pixels"][sideName(side)] = -pixels;
+            if (frame && pixels > 0) {
+                auto &bounds = canvas.crop.at("protected_content_bounds_flat");
+                auto &bound = bounds[low ? 0 : 1][horizontal ? 1 : 0];
+                if (low ? bound.get<double>() < to : bound.get<double>() > to) {
+                    report["engines_protected_content_bounds_flat"] = marks;
+                    bound = to;
+                }
+            }
+        }
+    }
+    return canvas;
+}
+
 Canvas evidenceCheckedCrop(const Document &document, std::size_t page, Canvas engines,
                            const std::function<std::optional<cv::Rect2d>()> &classic_crop,
                            const PaperOutline *physical, const LayerMeasurements &layers,
@@ -2857,6 +3565,48 @@ Canvas evidenceCheckedCrop(const Document &document, std::size_t page, Canvas en
             if (!added.empty())
                 report["glyph_exact_pixels"] = added;
         }
+        if (options.crop == "tight" && checks.corrections.empty() &&
+            engines.crop.value("content_conflict", false)) {
+            const auto check = engines.crop.value("layer_page_check", nlohmann::json::object());
+            const auto bounds = check.value("content_bounds_flat", nlohmann::json());
+            if (check.value("clear_print", false) && bounds.is_array() && bounds.size() == 2) {
+                const cv::Rect2d marks(
+                    cv::Point2d(bounds[0][0].get<double>(), bounds[0][1].get<double>()),
+                    cv::Point2d(bounds[1][0].get<double>(), bounds[1][1].get<double>()));
+                const std::array<bool, 4> sides{
+                    marks.x<box.x, marks.y<box.y, marks.br().x> box.br().x, marks.br().y> box.br()
+                        .y};
+                nlohmann::json added = nlohmann::json::object();
+                canvas = glyphExactSides(document, projection, *canvas_geometry, std::move(canvas),
+                                         sides, {}, marks, {}, added, true);
+                if (!added.empty())
+                    report["glyph_exact_pixels"] = added;
+            }
+        }
+        if (options.crop == "tight" && !for_content && physical && checks.corrections.empty() &&
+            engines.crop.contains("layer_page_rejected") &&
+            engines.crop.contains("protected_content_bounds_flat") &&
+            !engines.crop.value("content_conflict", false) &&
+            engines.crop.value("layer_page_check", nlohmann::json::object())
+                .value("clear_print", false))
+            canvas = printedEdgeCrop(document, projection, *canvas_geometry, *physical,
+                                     std::move(canvas), report);
+        if (options.crop == "tight" && !for_content && checks.corrections.empty())
+            canvas = facingPrint(document, page, projection, layers, std::move(canvas), report);
+        if (options.crop == "tight" && !for_content && checks.corrections.empty() &&
+            engines.origin == canvas.origin && engines.size == canvas.size)
+            canvas = pairedMusicEdges(document, page, projection, *canvas_geometry,
+                                      std::move(canvas), report);
+        if (options.crop == "tight" && !for_content && engines.origin.x == canvas.origin.x &&
+            engines.size.width == canvas.size.width)
+            canvas = folioCrop(document, projection, *canvas_geometry, std::move(canvas), report);
+        if (options.crop == "tight" && !for_content && checks.corrections.empty() &&
+            engines.origin == canvas.origin && engines.size == canvas.size)
+            canvas = repairedGutter(document, projection, layers, std::move(canvas), report);
+        if (options.crop == "tight" && !for_content && checks.corrections.empty() &&
+            engines.origin == canvas.origin && engines.size == canvas.size)
+            canvas =
+                sampledPaper(document, projection, *canvas_geometry, std::move(canvas), report);
         if (canvas.origin == engines.origin && canvas.size == engines.size) {
             Canvas kept = engines;
             kept.crop["evidence"] = report;
@@ -2947,6 +3697,9 @@ Canvas evidenceCheckedCrop(const Document &document, std::size_t page, Canvas en
     inputs.beyond_folds = evidence->beyond_folds;
     inputs.folds_bound_page = folds_bound_page;
     inputs.tight = options.crop == "tight";
+    inputs.clipped_cover = !for_content && document.pages.size() == 1 && !fit.folds &&
+                           fit.evidence && !projection.hasEdits() && !projection.keystone() &&
+                           engines.crop.value("content_conflict", false);
     inputs.staves = staff_boxes;
     inputs.marks = [&]() -> std::vector<cv::Point2d> {
         try {
@@ -2976,7 +3729,18 @@ Canvas evidenceCheckedCrop(const Document &document, std::size_t page, Canvas en
         }
         return {};
     };
-    return apply(checkCrop(evidence->view, box, inputs, *models));
+    CropCheckRules rules;
+    if (rejected && physical &&
+        (physical->diagnostics.contains("paired_frame_sides") ||
+         physical->diagnostics.contains("projecting_frame"))) {
+        rules.background_inside = false;
+        rules.other_page = false;
+        rules.better_engine = false;
+    }
+    if (!rejected && layers.diagnostics.contains("page_support") &&
+        layers.diagnostics.at("page_support").contains("document_frame"))
+        rules.other_page = false;
+    return apply(checkCrop(evidence->view, box, inputs, *models, rules));
 }
 Canvas planLayerCrop(const Document &document, std::size_t page, Canvas canvas,
                      const detail::Options &combined, const RenderOptions &options,
@@ -3187,6 +3951,8 @@ Canvas planClassicCrop(const Document &document, std::size_t page, Canvas canvas
                 canvas.crop["enclosing_because"] = enclosing;
         }
     }
+    if (paper->diagnostics.contains("light_print_scan") && !canvas.crop.is_null())
+        canvas.crop["light_print_scan"] = true;
     if (croppedToPage(canvas)) {
         canvas.page_mask = *cachedMeasurement(prepared, prepared.page_mask, [&] {
             return outlinePageMask(analysisSize(document), paper->boundary);
@@ -3244,8 +4010,51 @@ std::vector<NonMusicLine> detail::nonMusicLines(const cv::Mat &gray,
 PaperOutline detail::measureCropPaper(const Document &document, std::size_t page,
                                       const PipelineCallbacks &callbacks) {
     const auto analysis = analysisPixels(document);
-    return clippedAtFolds(document, page, analysis,
-                          detectedPaper(document, page, analysis, callbacks), callbacks);
+    const auto &fit = document.pages.at(page);
+    const bool check_bed = document.pages.size() == 1 && fit.staves.empty() && !fit.folds &&
+                           !fit.seen_by_facing && !fit.custom_crop_active && !fit.keystone &&
+                           std::none_of(fit.controls.begin(), fit.controls.end(),
+                                        [](const auto &point) { return point.edited; });
+    cv::Rect frame;
+    const auto &model = fit.model.diagnostics;
+    if (check_bed && lightPrintOnBlack(grayPixels(document)) &&
+        bilevelPixels(sourceImage(document).bgr)) {
+        PaperOutline paper;
+        paper.boundary = perimeter({0., 0., analysis.cols - 1., analysis.rows - 1.}, 128);
+        paper.confidence = 1.;
+        paper.uncertainty_px = 0.;
+        paper.diagnostics = {{"frame_filled", true}, {"light_print_scan", true}};
+        return paper;
+    }
+    if (check_bed && model.contains("projecting_frame")) {
+        const auto box = model.at("projecting_frame").get<std::array<int, 4>>();
+        frame = {box[0], box[1], box[2], box[3]};
+    }
+    const auto finish = [&](PaperOutline paper) {
+        auto clipped = clippedAtFolds(document, page, analysis, std::move(paper), callbacks);
+        if (check_bed && clipped.diagnostics.contains("clipped_at_folds") &&
+            !clipped.diagnostics.contains("platen_strip") && clipped.boundary.size() >= 3 &&
+            outlineArea(clipped.boundary) < .17 * analysis.total())
+            checkPlatenOutline(analysis, clipped, frame);
+        return clipped;
+    };
+    PaperOutline outline;
+    try {
+        outline = detectedPaper(document, page, analysis, callbacks);
+    } catch (const PaperAreaNotFound &) {
+        if (!check_bed)
+            throw;
+        checkPlatenOutline(analysis, outline, frame);
+        if (outline.boundary.empty())
+            throw;
+        return finish(std::move(outline));
+    }
+    if (check_bed) {
+        checkPlatenOutline(analysis, outline, frame);
+        if (fit.evidence && fit.evidence->reference_boundary == "paper edges")
+            checkPairedFrame(analysis, fit.evidence->page_edges, outline);
+    }
+    return finish(std::move(outline));
 }
 
 Canvas planCanvas(const Document &document, std::size_t page, const RenderOptions &options,
@@ -3323,8 +4132,7 @@ Preview renderPreview(const Document &document, std::size_t page, const RenderOp
     cv::Size output_size = canvas.size;
     if (directPassthrough(document, options)) {
         const auto planned = canvas;
-        canvas = resizedRegionCanvas(planned, {{0, 0}, planned.size},
-                                     reducedCanvas(planned, maximum.width, maximum.height).size);
+        canvas = reducedCanvas(planned, maximum.width, maximum.height);
         pixels = passthroughRegion(document, options, planned.size, {{0, 0}, planned.size},
                                    canvas.size, callbacks);
     } else if (options.diagnostic && canvas.crop.is_null()) {
@@ -3371,7 +4179,6 @@ Preview renderRegion(const Document &document, std::size_t page, const RenderOpt
     auto part = regionCanvas(canvas, region, density);
     cv::Mat pixels;
     if (directPassthrough(document, options)) {
-        part = resizedRegionCanvas(canvas, region, part.size);
         pixels = passthroughRegion(document, options, canvas.size, region, part.size, callbacks);
     } else {
         const auto projection = preparedProjection(document, page);

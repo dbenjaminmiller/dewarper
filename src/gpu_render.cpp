@@ -117,7 +117,7 @@ struct Params {
     std::uint32_t win_rows = 0;
     float scale = 1;
     std::uint32_t has_mask = 0, test_count = 0;
-    std::uint32_t mask_w = 0, mask_h = 0, mask_step = 0, pad0 = 0;
+    std::uint32_t mask_w = 0, mask_h = 0, mask_step = 0, outside = 255;
     std::uint32_t n_table = 0, grid_n = 0;
     float grid_first = 0, grid_scale = 0;
     std::uint32_t series_terms = 0, has_z = 0, has_d = 0, has_keystone = 0;
@@ -634,6 +634,7 @@ Job::Job(std::shared_ptr<Gpu> owner, const cv::Mat &source, const PageProjection
         backdrop_ = *backdrop;
     auto &p = params_;
     const auto unrotated = canvas.unrotated_size.empty() ? canvas.size : canvas.unrotated_size;
+    p.outside = canvas.crop.contains("light_print_scan") ? 0 : 255;
     p.out_width = static_cast<std::uint32_t>(canvas.size.width);
     p.turns = static_cast<std::uint32_t>((canvas.quarter_turns % 4 + 4) % 4);
     p.unrot_w = static_cast<std::uint32_t>(unrotated.width);

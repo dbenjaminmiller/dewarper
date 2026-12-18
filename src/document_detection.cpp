@@ -15,6 +15,7 @@
 #include "detection_spatial_index.hpp"
 #include "gpu_analysis.hpp"
 #include "page_visibility.hpp"
+#include "page_support.hpp"
 #include "parallel.hpp"
 #include <opencv2/imgproc.hpp>
 #include <opencv2/calib3d.hpp>
@@ -354,6 +355,49 @@ std::vector<Edges> closedPanels(const cv::Mat &gray, const cv::Mat &ink, bool ho
     }
     return frames;
 }
+Edges projectingBorder(const cv::Mat &gray, cv::Rect &extent) {
+    const int unit = std::min(gray.cols, gray.rows);
+    if (unit < 700)
+        return {};
+    const int width = std::max(3, cvRound(unit * .0017)) | 1;
+    const auto kernel = cv::Mat::ones(width, width, CV_8U);
+    for (int level : {148, 172}) {
+        cv::Mat ink;
+        cv::morphologyEx(gray < level, ink, cv::MORPH_CLOSE, kernel);
+        std::vector<std::vector<cv::Point>> contours;
+        std::vector<cv::Vec4i> hierarchy;
+        cv::findContours(ink, contours, hierarchy, cv::RETR_CCOMP, cv::CHAIN_APPROX_SIMPLE);
+        for (std::size_t i = 0; i < contours.size(); ++i) {
+            const int parent = hierarchy[i][3];
+            if (parent < 0)
+                continue;
+            const auto hole = cv::boundingRect(contours[i]);
+            if (hole.width < .45 * gray.cols || hole.height < .45 * gray.rows ||
+                cv::contourArea(contours[i]) < .91 * hole.area())
+                continue;
+            const auto box = cv::boundingRect(contours[parent]);
+            const std::array<int, 4> tips{hole.x - box.x, hole.y - box.y, box.br().x - hole.br().x,
+                                          box.br().y - hole.br().y};
+            if (*std::min_element(tips.begin(), tips.end()) < .009 * unit ||
+                *std::max_element(tips.begin(), tips.end()) > .06 * unit ||
+                std::abs(tips[1] - tips[3]) > .012 * unit)
+                continue;
+            cv::Mat mask = cv::Mat::zeros(box.size(), CV_8U);
+            cv::drawContours(mask, contours, static_cast<int>(i), 255, cv::FILLED, cv::LINE_8,
+                             cv::noArray(), 0, -box.tl());
+            auto edges = paperEdges(mask, false);
+            if (edges.size() != 4)
+                continue;
+            for (auto &[_, points] : edges)
+                for (auto &point : points)
+                    point += cv::Point2d(box.x, box.y);
+            extent = box;
+            return edges;
+        }
+    }
+    return {};
+}
+
 std::vector<Edges> printedInsetBorders(const cv::Mat &gray, const cv::Mat &prepared_ink = {}) {
     const cv::Mat raw = prepared_ink.empty() ? detail::printedBorderInk(gray) : prepared_ink;
     const int closing = std::max(3, roundedPixel(std::min(gray.rows, gray.cols) * .002)) | 1;
@@ -789,12 +833,50 @@ bool rowsOnDarkStock(const cv::Mat &gray, const std::vector<Points> &rows) {
     }
     return !backgrounds.empty() && median(backgrounds) <= 160.;
 }
+void excludeDarkSurround(const cv::Mat &gray, std::vector<Points> &rows,
+                         std::vector<Points> &extents) {
+    if (rows.empty() || rows.size() != extents.size() || std::min(gray.rows, gray.cols) < 600)
+        return;
+    const auto center = cv::Rect(gray.cols / 4, gray.rows / 4, gray.cols / 2, gray.rows / 2);
+    const double paper = cv::mean(gray(center))[0];
+    if (paper < 82.)
+        return;
+    const double limit = std::min(63., .51 * paper);
+    const int step = std::max(1, gray.rows / 1000);
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        int count = 0, light = 0;
+        double sum = 0.;
+        for (const auto &point : rows[i]) {
+            const int x = roundedPixel(point.x), y = roundedPixel(point.y);
+            if (x < 0 || x >= gray.cols)
+                continue;
+            for (int j = std::max(0, y - 10 * step); j <= y + 10 * step && j < gray.rows;
+                 j += step) {
+                const int value = gray.at<uchar>(j, x);
+                sum += value;
+                light += value >= 124;
+                ++count;
+            }
+        }
+        if (count >= 50 && sum < count * limit && 30 * light < count)
+            continue;
+        if (kept != i) {
+            rows[kept] = std::move(rows[i]);
+            extents[kept] = std::move(extents[i]);
+        }
+        ++kept;
+    }
+    rows.resize(kept);
+    extents.resize(kept);
+}
 DocumentTextAnalysis analyzeDocumentText(const cv::Mat &gray,
                                          TextScript script = TextScript::Latin) {
     auto [mask, boundary] = pageMask(gray);
     DocumentTextAnalysis result{gray, mask, boundary, false, {}, {}, detail::textContrast(gray)};
     const auto native_contrast = result.contrast;
     result.rows = textBaselines(gray, mask, &result.extents, false, native_contrast, {}, script);
+    excludeDarkSurround(gray, result.rows, result.extents);
     int best_score = coherentTextRowCount(result.rows, gray.size());
     if (hasCoherentTextLayout(result.rows, gray.size()))
         return result;
@@ -808,6 +890,7 @@ DocumentTextAnalysis analyzeDocumentText(const cv::Mat &gray,
                  {dark_mask, dark_boundary}, {full_mask, false}}) {
             std::vector<Points> extents;
             auto rows = textBaselines(image, candidate_mask, &extents, false, contrast, {}, script);
+            excludeDarkSurround(gray, rows, extents);
             const int score = coherentTextRowCount(rows, gray.size());
             if (light_ink && !rowsOnDarkStock(gray, rows))
                 continue;
@@ -1499,6 +1582,128 @@ nlohmann::json DocumentEvidence::toJson() const {
 }
 
 namespace {
+Points dottedRule(const cv::Mat &band, int offset, bool vertical = false) {
+    const int w = band.cols;
+    cv::Mat smooth, contrast, peak;
+    cv::GaussianBlur(band, smooth, {5, 5}, 1.);
+    const int radius = std::max(3, roundedPixel(.012 * w));
+    cv::morphologyEx(smooth, contrast, cv::MORPH_BLACKHAT, cv::Mat::ones(2 * radius + 1, 1, CV_8U));
+    cv::dilate(contrast, peak, cv::Mat::ones(radius, radius, CV_8U));
+    peak.convertTo(peak, CV_8U, vertical ? .58 : .55);
+    cv::max(peak, vertical ? 11. : 19., peak);
+    std::vector<std::vector<cv::Point>> contours;
+    cv::findContours(contrast > peak, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+    struct Dash {
+        cv::Point2d point;
+        double width, height;
+        int previous = -1, count = 1;
+        double slope = 0.;
+    };
+    std::vector<Dash> marks;
+    for (const auto &contour : contours) {
+        const auto r = cv::boundingRect(contour);
+        if (r.width < .005 * w || r.width > .04 * w || r.height < (vertical ? .0012 : .003) * w ||
+            r.height > .019 * w || r.width < .85 * r.height ||
+            r.width > (vertical ? 9. : 3.5) * r.height)
+            continue;
+        const auto m = cv::moments(contour);
+        if (m.m00 >= .48 * r.area())
+            marks.push_back({{m.m10 / m.m00, offset + m.m01 / m.m00},
+                             static_cast<double>(r.width),
+                             static_cast<double>(r.height)});
+    }
+    if (marks.size() < 16 || marks.size() > 1500)
+        return {};
+    std::sort(marks.begin(), marks.end(),
+              [](const auto &a, const auto &b) { return a.point.x < b.point.x; });
+    int best = 0;
+    for (int i = 1; i < static_cast<int>(marks.size()); ++i) {
+        auto &b = marks[i];
+        for (int j = i - 1; j >= 0; --j) {
+            const auto &a = marks[j];
+            const auto d = b.point - a.point;
+            if (d.x > 3.2 * b.width)
+                break;
+            if (a.count < b.count || std::abs(d.y) > .55 * d.x ||
+                std::abs(a.height - b.height) > .41 * b.height ||
+                std::abs(a.width - b.width) > .43 * b.width)
+                continue;
+            const double pitch = 2 * d.x / (a.width + b.width);
+            if (pitch < .91 || pitch > 2.65 || (pitch > 1.45 && pitch < 1.86))
+                continue;
+            const double slope = d.y / d.x;
+            if (a.count > 1 && std::abs(slope - a.slope) > .18)
+                continue;
+            b.previous = j;
+            b.count = a.count + 1;
+            b.slope = a.count == 1 ? slope : .6 * slope + .4 * a.slope;
+        }
+        if (b.count > marks[best].count)
+            best = i;
+    }
+    Points row;
+    for (int i = best; i >= 0; i = marks[i].previous)
+        row.push_back(marks[i].point);
+    if (row.size() >= 10) {
+        const auto fit = robustLine(row);
+        std::vector<double> widths;
+        for (int i = best; i >= 0; i = marks[i].previous)
+            widths.push_back(marks[i].width);
+        const double width = median(widths);
+        Points extended;
+        for (const auto &mark : marks) {
+            const auto p = mark.point;
+            const double predicted = fit.intercept + fit.slope * (p.x - fit.center);
+            if (std::abs(p.y - predicted) < .24 * width &&
+                std::abs(mark.width - width) < .3 * width &&
+                (extended.empty() || p.x > extended.back().x + .65 * width))
+                extended.push_back(p);
+        }
+        if ((vertical || extended.size() > row.size()) && extended.size() * width > .42 * w) {
+            std::reverse(extended.begin(), extended.end());
+            row = std::move(extended);
+        }
+    }
+    if (row.size() < 16 || row.front().x - row.back().x < .55 * w)
+        return {};
+    std::reverse(row.begin(), row.end());
+    return row;
+}
+
+void appendDottedFrame(const cv::Mat &gray, std::vector<DocumentReferenceLine> &rules) {
+    if (gray.cols < 480 || gray.rows < 480)
+        return;
+    const int height = gray.rows / 4, bottom = gray.rows - height;
+    auto top_row = dottedRule(gray.rowRange(0, height), 0);
+    if (top_row.empty())
+        return;
+    auto bottom_row = dottedRule(gray.rowRange(bottom, gray.rows), bottom);
+    if (bottom_row.empty() ||
+        std::abs(top_row.front().x - bottom_row.front().x) > .12 * gray.cols ||
+        std::abs(top_row.back().x - bottom_row.back().x) > .12 * gray.cols ||
+        std::min(top_row.size(), bottom_row.size()) <
+            .76 * std::max(top_row.size(), bottom_row.size()))
+        return;
+    rules.push_back({"dotted_frame_top", 1, std::move(top_row)});
+    rules.push_back({"dotted_frame_bottom", 1, std::move(bottom_row)});
+    for (bool right : {false, true}) {
+        const int extent = gray.cols / 4, start = right ? gray.cols - extent : 0;
+        cv::Mat side;
+        cv::transpose(gray.colRange(start, start + extent), side);
+        auto column = dottedRule(side, start, true);
+        if (column.empty())
+            continue;
+        for (auto &point : column)
+            std::swap(point.x, point.y);
+        const auto &a = right ? rules[0].points.back() : rules[0].points.front();
+        const auto &b = right ? rules[1].points.back() : rules[1].points.front();
+        if (cv::norm(column.front() - a) < .09 * gray.cols &&
+            cv::norm(column.back() - b) < .09 * gray.cols)
+            rules.push_back(
+                {right ? "dotted_frame_right" : "dotted_frame_left", 0, std::move(column)});
+    }
+}
+
 struct DocumentObservations {
     DocumentTextAnalysis analysis;
     Edges physical_edges;
@@ -1506,10 +1711,47 @@ struct DocumentObservations {
     cv::Mat border_ink;
     std::vector<Edges> borders;
     Edges printed_edges;
+    cv::Rect projecting_frame;
     std::vector<Points> text;
     std::vector<DocumentReferenceLine> rules, stems, ornaments, aligned_blocks, block_margins;
-    std::vector<DocumentReferenceLine> compact_guides;
+    std::vector<DocumentReferenceLine> compact_guides, dotted_frame;
 };
+
+void discardDiagonalRules(DocumentObservations &observed) {
+    if (!observed.text.empty() || observed.physical_edges.size() != 4)
+        return;
+    const bool isolated = observed.rules.size() == 1 && observed.printed_edges.empty() &&
+                          observed.stems.empty() && observed.ornaments.empty();
+    if (!isolated && (!observed.physical_rectangle || observed.rules.size() < 5))
+        return;
+    const auto slope = [](const Points &points, int axis) {
+        const auto v = points.back() - points.front();
+        const double span = axis ? v.x : v.y;
+        return std::abs(span) > 1. ? (axis ? v.y : v.x) / span : nan;
+    };
+    const auto &edges = observed.physical_edges;
+    for (int axis : {0, 1}) {
+        const double a = slope(edges.at(axis ? "top" : "left"), axis);
+        const double b = slope(edges.at(axis ? "bottom" : "right"), axis);
+        if (!std::isfinite(a + b) || std::abs(a - b) > .035)
+            continue;
+        const auto deviation = [&](const DocumentReferenceLine &line) {
+            return std::abs(slope(line.points, axis) - .5 * (a + b));
+        };
+        auto &rules = observed.rules;
+        const auto aligned = std::count_if(rules.begin(), rules.end(), [&](const auto &line) {
+            return line.orientation == axis && line.points.size() >= 4 && deviation(line) < .028;
+        });
+        if (aligned < 3 && !isolated)
+            continue;
+        rules.erase(std::remove_if(rules.begin(), rules.end(),
+                                   [&](const auto &line) {
+                                       return line.orientation == axis && line.points.size() >= 4 &&
+                                              deviation(line) > .085;
+                                   }),
+                    rules.end());
+    }
+}
 
 DocumentObservations gatherObservations(const cv::Mat &gray, const Edges &fold_edges,
                                         const detail::FitCheckpoints &check, TextScript script) {
@@ -1525,18 +1767,37 @@ DocumentObservations gatherObservations(const cv::Mat &gray, const Edges &fold_e
         physical_edges[side] = points;
     observed.border_ink = detail::printedBorderInk(analysis.image);
     observed.borders = printedBorders(analysis.image, analysis.mask, .45, observed.border_ink);
-    if (!observed.borders.empty())
+    if (!observed.borders.empty()) {
         observed.printed_edges = observed.borders.front();
+        auto frame = projectingBorder(analysis.image, observed.projecting_frame);
+        if (!frame.empty()) {
+            observed.borders.front() = frame;
+            observed.printed_edges = std::move(frame);
+        }
+    }
     check();
     text = analysis.rows;
     eraseIrregularShortRows(text);
     const auto stroke_contrast = detail::strokeContrast(analysis.image);
     observed.rules = traceDocumentRules(analysis.image, analysis.mask, stroke_contrast);
+    if (observed.printed_edges.empty() && text.size() < 16)
+        appendDottedFrame(analysis.image, observed.dotted_frame);
     observed.stems = documentStemGuides(analysis.image, analysis.mask, text, stroke_contrast);
     observed.ornaments =
         ornamentBoxGuides(analysis.image, analysis.mask, text, observed.border_ink);
     observed.block_margins = textBlockMarginGuides(analysis.image, analysis.mask, analysis.contrast,
                                                    &observed.aligned_blocks);
+    const auto divider = [&](const auto &rule) {
+        return rule.orientation == 0 && range(pointCoordinates(rule.points, 1)) >= .4 * gray.rows;
+    };
+    if (text.size() >= 16 && std::any_of(observed.rules.begin(), observed.rules.end(), divider)) {
+        auto &margins = observed.block_margins;
+        margins.erase(std::remove_if(margins.begin(), margins.end(),
+                                     [&](const auto &m) {
+                                         return detail::steppedMargin(m.points, gray.rows);
+                                     }),
+                      margins.end());
+    }
     eraseStemsContradictingBlocks(observed.stems, observed.aligned_blocks);
     observed.compact_guides = observed.aligned_blocks;
     observed.compact_guides.insert(observed.compact_guides.end(), observed.ornaments.begin(),
@@ -1559,6 +1820,7 @@ DocumentObservations gatherObservations(const cv::Mat &gray, const Edges &fold_e
         (physical_edges.count("top") || physical_edges.count("bottom")) &&
         std::none_of(text.begin(), text.end(), isPrintedLine))
         text.clear();
+    discardDiagonalRules(observed);
     return observed;
 }
 
@@ -1819,6 +2081,27 @@ std::vector<double> CameraObservations::residuals(const std::vector<double> &p) 
                                      std::max(0., std::fma(1.5, std::abs(p[6]), -std::abs(p[5]))) *
                                          reference_width * .2,
                                      (p[7] - std::log(focal)) * .2});
+    if (!stems.empty() && !edges.count("left") && !edges.count("right") &&
+        observed.block_margins.empty() && observed.ornaments.empty() && observed.rules.empty() &&
+        inset_frames.empty() && !observed.text.empty()) {
+        double top = image_height, bottom = 0.;
+        for (const auto &line : observed.text)
+            for (const auto &point : line) {
+                top = std::min(top, static_cast<double>(point.y));
+                bottom = std::max(bottom, static_cast<double>(point.y));
+            }
+        double left = image_width, right = 0.;
+        for (const auto &guide : observed.aligned_blocks)
+            if (guide.orientation == 0)
+                for (const auto &point : guide.points) {
+                    left = std::min(left, static_cast<double>(point.x));
+                    right = std::max(right, static_cast<double>(point.x));
+                }
+        const double span = std::max((bottom - top) / image_height, (right - left) / image_width);
+        const double scarcity = std::clamp(.55 - span, 0., .4);
+        if (scarcity > 0.)
+            residual.insert(residual.end(), 12, p[0] * .035 * scarcity * image_height);
+    }
     if (p.size() > 8)
         residual.push_back(p[8] * .03);
     return residual;
@@ -2177,6 +2460,28 @@ CameraFit fitCamera(const CameraObservations &camera, const detail::FitCheckpoin
         fit.mode = has_opposite_sides
                        ? "pinhole camera and planar document"
                        : "pinhole camera constrained by horizontal and vertical lines";
+        if (!has_opposite_sides && edges.empty() &&
+            std::max(std::abs(plane[0]), std::abs(plane[1])) > .7) {
+            const double w = camera.size.width - 1., h = camera.size.height - 1.;
+            const auto flat = fit.model.inverse(Points{{0., 0.}, {w, 0.}, {w, h}, {0., h}});
+            const double spread =
+                range(pointCoordinates(flat, 0)) * range(pointCoordinates(flat, 1));
+            if (spread * reference_width * reference_width > 3.5 * w * h) {
+                std::vector<double> slopes;
+                for (const auto &row : text)
+                    if (row.size() >= 8 && range(pointCoordinates(row, 0)) > .22 * reference_width)
+                        slopes.push_back(robustLine(row).slope);
+                if (slopes.size() >= 3)
+                    initial[2] = std::atan(median(slopes));
+                else if (slopes.empty() && text.size() <= 1 && inset_frames.empty() &&
+                         std::none_of(rules.begin(), rules.end(),
+                                      [](const auto &rule) { return rule.orientation == 1; }))
+                    throw InsufficientDocumentGeometry(
+                        "a single short line cannot establish document perspective");
+                fit.model = camera.model(initial);
+                fit.mode = "orientation only, unsupported perspective magnifies the frame";
+            }
+        }
         fitBend(camera, plane, lower, upper, options, fit, check);
     }
     if (!wholeFrameVisible(fit.model, camera.size))
@@ -2347,7 +2652,61 @@ ReliefConstraints reliefConstraints(const PageModel &model, const CameraObservat
     return constraints;
 }
 
-void refineAndReport(PageModel &model, DocumentEvidence &evidence,
+bool improvesFrame(const PageModel &ordinary, const PageModel &candidate,
+                   const CameraObservations &camera) {
+    const auto &observed = camera.observed;
+    const double scale = camera.reference_width;
+    const auto before = textRowDeviations(ordinary, observed.text, scale);
+    const auto after = textRowDeviations(candidate, observed.text, scale);
+    if (before.size() != after.size() ||
+        (!before.empty() && (quantile(after, .5) > quantile(before, .5) + .1 ||
+                             quantile(after, .95) > quantile(before, .95) + .15)))
+        return false;
+    double initial = 0., corrected = 0.;
+    for (const auto &line : observed.dotted_frame) {
+        const auto deviation = [&](const PageModel &model) {
+            auto v = finiteValues(pointCoordinates(model.inverse(line.points), line.orientation));
+            if (v.size() != line.points.size())
+                return std::numeric_limits<double>::infinity();
+            return quantile(absoluteDeviations(v, median(v)), .90) * scale;
+        };
+        const double a = deviation(ordinary), b = deviation(candidate);
+        if (!std::isfinite(a) || !std::isfinite(b) || b > a + .5)
+            return false;
+        initial += a;
+        corrected += b;
+    }
+    return corrected < .85 * initial;
+}
+
+void reportGeometry(PageModel &model, const std::vector<Points> &text, const Edges &edges,
+                    double width) {
+    const auto line_errors = textRowDeviations(model, text, width);
+    model.diagnostics["text_residual_median_px"] = quantileOrNull(line_errors, .5);
+    model.diagnostics["text_residual_p95_px"] = quantileOrNull(line_errors, .95);
+    if (!model.height_grid.empty()) {
+        model.diagnostics["curvature_estimated"] = true;
+        model.diagnostics["confidence"] =
+            "camera projection plus one shared 3D mesh; held-out geometry improves";
+        model.diagnostics["limitations"] = {
+            "Shallow crinkles use material coordinates with bounded metric strain.",
+            "One image does not uniquely determine physical crinkle depth; residual bends can "
+            "remain."};
+    }
+    model.diagnostics["reference_edge_residuals"] = Json::object();
+    for (const auto &[side, points] : edges) {
+        auto values =
+            finiteValues(pointCoordinates(model.inverse(points), isVerticalSide(side) ? 0 : 1));
+        for (double &v : values)
+            v *= width;
+        model.diagnostics["reference_edge_residuals"][side] = {
+            {"p05_p95_range_px", detail::finiteInterpolatedQuantile(values, .95) -
+                                     detail::finiteInterpolatedQuantile(values, .05)},
+            {"observed_range_px", range(values)}};
+    }
+}
+
+void refineAndReport(PageModel &model, DocumentEvidence &evidence, const cv::Mat &gray,
                      const ReliefConstraints &constraints, const CameraObservations &camera,
                      std::optional<bool> crinkled, const FitCheckpoint &checkpoint) {
     const auto &observed = camera.observed;
@@ -2355,6 +2714,10 @@ void refineAndReport(PageModel &model, DocumentEvidence &evidence,
     const auto &text = observed.text;
     const auto &edges = reference.edges;
     const bool border_only = observed.printed_edges.size() == 4;
+    if (!observed.projecting_frame.empty()) {
+        const auto r = observed.projecting_frame;
+        model.diagnostics["projecting_frame"] = {r.x, r.y, r.width, r.height};
+    }
     model.diagnostics["glyph_stem_guide_count"] = observed.stems.size();
     model.diagnostics["text_block_margin_guide_count"] = observed.block_margins.size();
     model.diagnostics["aligned_block_guide_count"] = observed.aligned_blocks.size();
@@ -2379,7 +2742,37 @@ void refineAndReport(PageModel &model, DocumentEvidence &evidence,
             lines.push_back(line.points);
             orientations.push_back(line.orientation);
         }
-        model = refineDocumentAlignment(model, lines, orientations, camera.size, checkpoint);
+        auto ordinary =
+            refineDocumentAlignment(model, lines, orientations, camera.size, checkpoint);
+        const auto &frame = observed.dotted_frame;
+        if (frame.size() >= 2) {
+            auto framed =
+                refineFrameAlignment(model, frame[0].points, frame[1].points, text, camera.size);
+            if (framed.diagnostics.contains("frame_alignment")) {
+                for (const auto &row : frame) {
+                    lines.push_back(row.points);
+                    orientations.push_back(row.orientation);
+                }
+                auto candidate =
+                    refineDocumentAlignment(framed, lines, orientations, camera.size, checkpoint);
+                if (improvesFrame(ordinary, candidate, camera)) {
+                    ordinary = std::move(candidate);
+                }
+            }
+        }
+        if (frame.empty() && !border_only && text.size() >= 3)
+            if (auto corrected = refineRuledExamples(ordinary, gray, text))
+                ordinary = std::move(*corrected);
+        if (frame.empty() && text.size() >= 8 && !ordinary.diagnostics.contains("ruled_examples"))
+            if (auto candidate = refinePanelRules(ordinary, gray, lines, orientations))
+                ordinary = std::move(*candidate);
+        model = std::move(ordinary);
+    }
+    if (model.diagnostics.contains("frame_alignment") ||
+        (observed.physical_rectangle && observed.dotted_frame.size() >= 3)) {
+        const auto &frame = observed.dotted_frame;
+        evidence.reference_lines.insert(evidence.reference_lines.end(), frame.begin(), frame.end());
+        model.diagnostics["additional_reference_line_count"] = evidence.reference_lines.size();
     }
     evidence.reference_lines.insert(evidence.reference_lines.end(), observed.compact_guides.begin(),
                                     observed.compact_guides.end());
@@ -2393,29 +2786,101 @@ void refineAndReport(PageModel &model, DocumentEvidence &evidence,
         model.diagnostics["text_validation_before"] = {
             {"median_px", model.diagnostics["text_residual_median_px"]},
             {"p95_px", model.diagnostics["text_residual_p95_px"]}};
-    const auto line_errors = textRowDeviations(model, text, camera.reference_width);
-    model.diagnostics["text_residual_median_px"] = quantileOrNull(line_errors, .5);
-    model.diagnostics["text_residual_p95_px"] = quantileOrNull(line_errors, .95);
-    if (!model.height_grid.empty()) {
-        model.diagnostics["curvature_estimated"] = true;
-        model.diagnostics["confidence"] =
-            "camera projection plus one shared 3D mesh; held-out geometry improves";
-        model.diagnostics["limitations"] = {
-            "Shallow crinkles use material coordinates with bounded metric strain.",
-            "One image does not uniquely determine physical crinkle depth; residual bends can "
-            "remain."};
+    reportGeometry(model, text, edges, camera.reference_width);
+}
+
+void panelAspect(PageModel &model, const std::vector<Edges> &frames, cv::Size frame,
+                 cv::Point2d center) {
+    if (frames.size() < 2 || model.height_scale != 1. || model.curvature != 0.)
+        return;
+    std::vector<double> scales, focals;
+    const double extent = std::max(frame.width, frame.height);
+    for (const auto &panel : frames) {
+        std::map<std::string, cv::Vec3d> lines;
+        for (const auto &[side, points] : panel) {
+            const bool vertical = isVerticalSide(side);
+            if (points.size() < 12 ||
+                range(pointCoordinates(points, vertical ? 1 : 0)) < .10 * extent)
+                continue;
+            const auto fit = robustLine(points, vertical ? 0 : 1);
+            if (quantile(absoluteDeviations(fit.error), .9) > .0012 * extent)
+                continue;
+            const double c = fit.intercept - fit.slope * fit.center;
+            lines[side] = vertical ? cv::Vec3d{-1., fit.slope, c} : cv::Vec3d{fit.slope, -1., c};
+        }
+        if (lines.size() != 4)
+            continue;
+        const auto meet = [&](const char *a, const char *b) {
+            const auto v = lines.at(a).cross(lines.at(b));
+            if (std::abs(v[2]) < 1e-9)
+                return cv::Point2d(nan, nan);
+            return cv::Point2d(v[0], v[1]) / v[2] - center;
+        };
+        const auto u = meet("left", "right"), v = meet("top", "bottom");
+        const double square = -u.dot(v);
+        if (!(square > .42 * extent * extent && square < 3.24 * extent * extent))
+            continue;
+        const double focal = std::sqrt(square);
+        const auto ray = [&](const char *a, const char *b) {
+            const auto p = meet(a, b);
+            return cv::Vec3d(p.x, p.y, focal);
+        };
+        const auto a = ray("left", "top"), b = ray("right", "top");
+        const auto c = ray("left", "bottom"), d = ray("right", "bottom");
+        const auto n = a.cross(d);
+        const double across = b.cross(d).dot(c), down = c.cross(d).dot(b);
+        if (!(std::abs(across) > 1e-6 && std::abs(down) > 1e-6))
+            continue;
+        const double w = cv::norm((n.dot(c) / across) * b - a);
+        const double h = cv::norm((n.dot(b) / down) * c - a);
+        const double dx =
+            flatMedian(model, panel.at("right"), 0) - flatMedian(model, panel.at("left"), 0);
+        const double dy =
+            flatMedian(model, panel.at("bottom"), 1) - flatMedian(model, panel.at("top"), 1);
+        if (!(dx > 0. && dy > 0. && w > 0. && h > 0.))
+            continue;
+        const double scale = dx * h / (dy * w);
+        if (scale > .76 && scale < 1.3) {
+            scales.push_back(scale);
+            focals.push_back(focal);
+        }
     }
-    model.diagnostics["reference_edge_residuals"] = Json::object();
-    for (const auto &[side, points] : edges) {
-        auto values =
-            finiteValues(pointCoordinates(model.inverse(points), isVerticalSide(side) ? 0 : 1));
-        for (double &v : values)
-            v *= camera.reference_width;
-        model.diagnostics["reference_edge_residuals"][side] = {
-            {"p05_p95_range_px", detail::finiteInterpolatedQuantile(values, .95) -
-                                     detail::finiteInterpolatedQuantile(values, .05)},
-            {"observed_range_px", range(values)}};
-    }
+    if (scales.size() < 2 || range(focals) > .12 * median(focals) || range(scales) > .035 ||
+        std::abs(1. - median(scales)) < .065)
+        return;
+    model.height_scale = median(scales);
+    model.diagnostics["height_scale"] = model.height_scale;
+    model.diagnostics["panel_aspect"] = {{"focal_px", focals}, {"height_ratios", scales}};
+}
+
+void documentAspect(PageModel &model, cv::Size frame, cv::Point2d center) {
+    const double extent = std::max(frame.width, frame.height);
+    if (model.height_scale != 1. || model.focal < 1.8 * extent || std::abs(model.curvature) > .15 ||
+        std::abs(model.slope(0.)) > .05 || std::abs(model.slope(-.3)) > .1 ||
+        std::abs(model.slope(.3)) > .1)
+        return;
+    const auto ray = [&](int axis, double focal) {
+        const auto &r = model.rotation;
+        return cv::Vec3d{r(0, axis) * model.focal + (model.principal.x - center.x) * r(2, axis),
+                         r(1, axis) * model.focal + (model.principal.y - center.y) * r(2, axis),
+                         r(2, axis) * focal};
+    };
+    const auto axes = [&](double focal) {
+        const auto u = ray(0, focal), v = ray(1, focal);
+        const double w = cv::norm(u), h = cv::norm(v);
+        return std::pair{std::log(h / w), std::abs(u.dot(v)) / (w * h)};
+    };
+    const double skew = axes(model.focal).second;
+    const auto [short_lens, short_skew] = axes(.9 * extent);
+    const auto [long_lens, long_skew] = axes(1.5 * extent);
+    if (!(skew > .03 && std::max(short_skew, long_skew) < std::min(.05, .7 * skew) &&
+          short_lens * long_lens > 0. && std::abs(long_lens) > .06 && std::abs(short_lens) < .36))
+        return;
+    model.height_scale = std::exp(.5 * (short_lens + long_lens));
+    model.diagnostics["height_scale"] = model.height_scale;
+    model.diagnostics["document_aspect"] = {
+        {"focal_bounds_px", {.9 * extent, 1.5 * extent}},
+        {"height_range", {std::exp(short_lens), std::exp(long_lens)}}};
 }
 
 void requireGray(const cv::Mat &gray) {
@@ -2424,9 +2889,167 @@ void requireGray(const cv::Mat &gray) {
 }
 } // namespace
 
+void detail::alignPairedFrame(DocumentFit &fit, const cv::Mat &image,
+                              const FitCheckpoint &checkpoint) {
+    auto &[model, evidence] = fit;
+    const auto &edges = evidence.page_edges;
+    const auto &text = evidence.text_baselines;
+    const int unit = std::min(image.cols, image.rows);
+    if (unit < 900 || image.type() != CV_8UC3 || edges.size() != 4 ||
+        !model.diagnostics.value("physical_rectangle_fallback", false) ||
+        evidence.reference_boundary != "paper edges" || !model.height_grid.empty() ||
+        !evidence.reference_lines.empty() || text.size() >= 8)
+        return;
+    const auto before = textRowDeviations(model, text, model.pixel_scale);
+    if (!before.empty() && quantile(before, .9) < .003 * unit)
+        return;
+    std::vector<Points> lines;
+    std::vector<int> axes;
+    std::string unpaired;
+    for (const auto &[side, points] : edges) {
+        if (points.size() < 16)
+            return;
+        const bool vertical = isVerticalSide(side);
+        const int direction = side == "left" || side == "top" ? 1 : -1;
+        auto paired = pairedFrameEdge(image, points, vertical, direction, false);
+        axes.push_back(vertical ? 0 : 1);
+        if (paired.size() < .75 * points.size()) {
+            if (!unpaired.empty())
+                return;
+            unpaired = side;
+            lines.push_back(points);
+            continue;
+        }
+        cv::Vec4f line;
+        cv::fitLine(paired, line, cv::DIST_HUBER, 0., .01, .01);
+        Points inliers;
+        for (const auto &p : paired)
+            if (std::abs((p.x - line[2]) * line[1] - (p.y - line[3]) * line[0]) < .003 * unit)
+                inliers.emplace_back(p);
+        if (inliers.size() < .72 * points.size() ||
+            range(pointCoordinates(inliers, 1 - axes.back())) < .55 * unit)
+            return;
+        lines.push_back(std::move(inliers));
+    }
+    auto candidate = refineDocumentAlignment(model, lines, axes, image.size(), checkpoint);
+    if (candidate.height_grid.empty())
+        return;
+    const auto &check = candidate.diagnostics.at("document_line_alignment");
+    if (check.at("selected_validation_rms_px").get<double>() >
+        .65 * check.at("base_validation_rms_px").get<double>())
+        return;
+    const auto after = textRowDeviations(candidate, text, model.pixel_scale);
+    if (before.size() != after.size() ||
+        (!before.empty() &&
+         (median(after) > median(before) + .5 || quantile(after, .9) > quantile(before, .9) + .75)))
+        return;
+    candidate.diagnostics["paired_frame_alignment"] = {
+        {"supported_sides", unpaired.empty() ? 4 : 3}, {"unpaired_side", unpaired}};
+    reportGeometry(candidate, text, edges, model.pixel_scale);
+    model = std::move(candidate);
+}
+
+std::vector<Points> detail::alignedTextBand(const std::vector<Points> &rows, double width) {
+    std::vector<LineFit> lines;
+    for (const auto &row : rows)
+        lines.push_back(row.size() < 6 ? LineFit{} : robustLine(row));
+    std::vector<Points> best;
+    for (const auto &anchor : lines) {
+        std::vector<Points> group;
+        std::vector<double> xs;
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            const auto &row = rows[i];
+            const auto &line = lines[i];
+            if (row.size() < 6 || std::abs(line.slope - anchor.slope) > .009 ||
+                std::abs(line.intercept - anchor.intercept) > .08 * width ||
+                quantile(absoluteDeviations(line.error), .9) > .0015 * width)
+                continue;
+            const auto [left, right] = horizontalExtent(row);
+            if (right - left < width * .075)
+                continue;
+            xs.push_back(left);
+            xs.push_back(right);
+            group.push_back(row);
+        }
+        if (group.size() >= 3 && group.size() > best.size() && range(xs) >= width * .55)
+            best = std::move(group);
+    }
+    return best;
+}
+
+static void refineFoldedSheet(PageModel &model, const CameraObservations &camera, cv::Size frame,
+                              cv::Point2d origin, const cv::Mat &gray, std::optional<bool> crinkled,
+                              const FitCheckpoint &checkpoint) {
+    const auto &ref = camera.reference;
+    const auto &obs = camera.observed;
+    if (frame.width < 1.45 * gray.cols || frame.height != gray.rows ||
+        model.focal > .27 * camera.focal || !ref.reliable_fold_sides || !ref.uses_physical_edges ||
+        ref.edges.size() != 4 || !ref.inset_frames.empty() || !ref.frame_segments.empty() ||
+        !obs.rules.empty() || !obs.stems.empty() || obs.text.size() < 4 || obs.text.size() > 14)
+        return;
+    const double width = camera.reference_width;
+    const auto edgeError = [&](const PageModel &fit) {
+        const auto errors = physicalHorizontalErrors(fit, ref.edges, width);
+        return std::max(errors[0], errors[1]);
+    };
+    const double initial = edgeError(model);
+    if (!std::isfinite(initial) || initial < width * .01)
+        return;
+    auto rows = detail::alignedTextBand(obs.text, width);
+    if (rows.empty() || rows.size() * 2 < obs.text.size() || rows.size() == obs.text.size())
+        return;
+    const auto before = textRowDeviations(model, rows, width);
+    if (median(before) < 1.)
+        return;
+    auto subset = obs;
+    subset.text = std::move(rows);
+    auto reference = ref;
+    reference.horizontal_boundary_weight = 1.;
+    CameraObservations full(subset, reference, gray.size());
+    full.principal = cv::Point2d(.5 * frame.width, .5 * frame.height) - origin;
+    full.focal = std::max(frame.width, frame.height);
+    const detail::FitCheckpoints check(checkpoint);
+    CameraFit fit;
+    try {
+        fit = fitCamera(full, check);
+    } catch (const Error &) {
+        return;
+    }
+    auto &candidate = fit.model;
+    if (candidate.focal < full.focal * .60 || candidate.focal > full.focal * 1.75)
+        return;
+    describeFit(fit, full);
+    DocumentEvidence evidence{subset.text, ref.edges, obs.physical_edges, ref.name, {}};
+    const auto constraints = reliefConstraints(candidate, full, evidence);
+    refineAndReport(candidate, evidence, gray, constraints, full, crinkled, checkpoint);
+    const double corrected = edgeError(candidate);
+    const auto after = textRowDeviations(candidate, subset.text, width);
+    if (!(corrected < .70 * initial) || before.size() != after.size() ||
+        median(after) > .55 * median(before) || quantile(after, .9) > .7 * quantile(before, .9))
+        return;
+    const auto old_rows = textRowDeviations(model, obs.text, width);
+    const auto new_rows = textRowDeviations(candidate, obs.text, width);
+    if (new_rows.size() != old_rows.size() || median(new_rows) > median(old_rows) ||
+        quantile(new_rows, .95) > quantile(old_rows, .95) + .5)
+        return;
+    auto spread = candidate;
+    spread.principal += origin;
+    spread.rebuild();
+    if (!wholeFrameVisible(spread, frame))
+        return;
+    reportGeometry(candidate, obs.text, ref.edges, width);
+    candidate.diagnostics["folded_sheet_alignment"] = {{"printed_rows", subset.text.size()},
+                                                       {"edge_before_px", initial},
+                                                       {"edge_after_px", corrected},
+                                                       {"median_before_px", median(before)},
+                                                       {"median_after_px", median(after)}};
+    model = std::move(candidate);
+}
+
 static DocumentFit fitDocumentWithFolds(const cv::Mat &gray, std::optional<bool> crinkled,
                                         const Edges &fold_edges, const FitCheckpoint &checkpoint,
-                                        TextScript script) {
+                                        TextScript script, cv::Size frame = {},
+                                        cv::Point2d origin = {}) {
     const detail::FitCheckpoints check(checkpoint);
     check();
     requireGray(gray);
@@ -2439,7 +3062,16 @@ static DocumentFit fitDocumentWithFolds(const cv::Mat &gray, std::optional<bool>
     DocumentEvidence evidence{
         observed.text, reference.edges, observed.physical_edges, reference.name, {}};
     const auto constraints = reliefConstraints(fit.model, camera, evidence);
-    refineAndReport(fit.model, evidence, constraints, camera, crinkled, checkpoint);
+    refineAndReport(fit.model, evidence, gray, constraints, camera, crinkled, checkpoint);
+    if (frame.empty())
+        frame = gray.size();
+    refineFoldedSheet(fit.model, camera, frame, origin, gray, crinkled, checkpoint);
+    if (camera.has_opposite_sides && observed.text.size() >= 3 &&
+        fit.model.focal > 2.7 * camera.focal)
+        documentAspect(fit.model, frame, cv::Point2d(frame.width * .5, frame.height * .5) - origin);
+    else if (!camera.has_opposite_sides && observed.text.size() >= 3)
+        panelAspect(fit.model, reference.inset_frames, frame,
+                    cv::Point2d(frame.width * .5, frame.height * .5) - origin);
     fit.model.diagnostics["measured_fold_guide_count"] = fold_edges.size();
     return {std::move(fit.model), std::move(evidence)};
 }
@@ -2535,7 +3167,8 @@ DocumentFit fitDocumentRegion(const cv::Mat &gray, const cv::Rect &region,
     const cv::Point2d offset(observed_region.x, observed_region.y);
     for (auto &[side, points] : folds)
         translatePoints(points, -offset);
-    auto result = fitDocumentWithFolds(gray(observed_region), crinkled, folds, checkpoint, script);
+    auto result = fitDocumentWithFolds(gray(observed_region), crinkled, folds, checkpoint, script,
+                                       gray.size(), offset);
     auto &[model, evidence] = result;
     model.principal += offset;
     model.rebuild();

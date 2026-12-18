@@ -81,6 +81,26 @@ void checkMixedSizesAndRaisedFacingLeaf() {
     }
 }
 
+void checkDetachedStaff() {
+    auto image =
+        raster({17, 620, 870, 1170, 1480, 1750, 2010, 2310, 2550}, 10, {190, 190, 190, 190, 190});
+    image(cv::Rect(440, 0, 280, 120)).setTo(245);
+    require(dewarper::detectStaves(image).size() == 9,
+            "large whitespace removed an isolated staff");
+    auto band = image.rowRange(180, 420);
+    band.setTo(174);
+    require(dewarper::detectStaves(image).size() == 9, "flat panel mistaken for a second sheet");
+    band.rowRange(0, 18).setTo(84);
+    band.rowRange(222, 240).setTo(86);
+    auto staves = dewarper::detectStaves(image);
+    require(staves.size() == 8 && std::abs(staves.front().y.front()[2] - 640) < 1,
+            "a loose leaf above the page was included in the fit");
+    cv::flip(image, image, 0);
+    staves = dewarper::detectStaves(image);
+    require(staves.size() == 8 && std::abs(staves.back().y.front()[2] - 2359) < 1,
+            "a loose leaf below the page was included in the fit");
+}
+
 void checkOverlappingLedgerAlias() {
     auto image = raster({960, 1100, 1300, 1500, 1700, 1900}, 8, {190, 190, 190, 190, 190});
     for (int line = 1; line <= 3; ++line)
@@ -507,6 +527,8 @@ int main(int argc, char **argv) {
         std::cout << "PASS: shortened final systems retain both right-edge alignments\n";
         checkAlignedNotationGaps();
         std::cout << "PASS: aligned notation gaps do not split a continuous page\n";
+        checkDetachedStaff();
+        std::cout << "PASS: isolated music across a desk gap is excluded from the page\n";
         checkOverlappingLedgerAlias();
         std::cout << "PASS: ledger lines overlapping a longer staff are not extra staves\n";
         checkThickStaffCenters();

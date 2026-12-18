@@ -399,7 +399,7 @@ InteriorCrop measureInteriorCrop(const PhysicalCropGeometry &geometry,
                      !(result.filled_area > 0 &&
                        constrained.rectangle.area() < .7 * result.filled_area))
                 result = std::move(constrained);
-            else if (cutsMarks(result.rectangle, protected_content->protected_samples, padding)) {
+            else if (cutsMarks(result.rectangle, protected_content->protected_samples, 0.)) {
                 result.rectangle |= required;
                 result.beyond_page =
                     reachBeyond(geometry.flat, result.rectangle) > geometry.uncertainty + padding;
@@ -797,8 +797,12 @@ cv::Mat blockLevels(const PageProjection &model, double scale, const Canvas &can
     parallelChunks(levels.rows, 1, [&](int begin, int end) {
         for (int j = begin; j < end; ++j)
             for (int i = 0; i < levels.cols; ++i) {
+                const auto centre = [](int block, int extent) {
+                    const int first = block * kLevelBlock;
+                    return first + .5 * (std::min(kLevelBlock, extent - first) - 1);
+                };
                 const auto pixel =
-                    unrotatedPixel((i + .5) * kLevelBlock - .5, (j + .5) * kLevelBlock - .5,
+                    unrotatedPixel(centre(i, canvas.size.width), centre(j, canvas.size.height),
                                    canvas.quarter_turns, unrotated);
                 const auto [dx, dy] = jacobian(model, canvas.origin.x + pixel.x / canvas.ppu,
                                                canvas.origin.y + pixel.y / canvas.yppu);
@@ -839,7 +843,7 @@ struct RenderScratch {
     cv::Mat map_x, map_y, page_x, page_y, level_x, level_y, sample;
 };
 void sampleLevels(const std::vector<cv::Mat> &pyramid, const cv::Mat &levels, const cv::Mat &map_x,
-                  const cv::Mat &map_y, cv::Mat out, RenderScratch &scratch) {
+                  const cv::Mat &map_y, cv::Mat out, RenderScratch &scratch, int outside) {
     const auto [first, last] = levelRange(levels);
     for (int level = first; level <= last; ++level) {
         if (level) {
@@ -849,7 +853,7 @@ void sampleLevels(const std::vector<cv::Mat> &pyramid, const cv::Mat &levels, co
         cv::Mat &sample = level == first ? out : scratch.sample;
         cv::remap(pyramid[level], sample, level ? scratch.level_x : map_x,
                   level ? scratch.level_y : map_y, cv::INTER_CUBIC, cv::BORDER_CONSTANT,
-                  cv::Scalar::all(255));
+                  cv::Scalar::all(outside));
         if (level > first)
             blended(out, sample, levels, level).copyTo(out);
     }
@@ -896,7 +900,7 @@ void renderInto(const std::vector<cv::Mat> &pyramid, const cv::Mat &levels,
                 }
             });
             sampleLevels(pyramid, levels.empty() ? levels : levels(tile), tile_map_x, tile_map_y,
-                         out(tile), scratch);
+                         out(tile), scratch, canvas.crop.contains("light_print_scan") ? 0 : 255);
             if (!page_mask.empty()) {
                 tile_map_x.convertTo(scratch.page_x, CV_32F, scale);
                 tile_map_y.convertTo(scratch.page_y, CV_32F, scale);
@@ -1060,27 +1064,14 @@ cv::Mat CanvasRows::rows(int first_row, int row_count) {
                        backdrop_);
 }
 Canvas reducedCanvas(Canvas canvas, int width, int height) {
-    double ratio =
+    const double ratio =
         std::min({1., double(width) / canvas.size.width, double(height) / canvas.size.height});
-    canvas.ppu *= ratio;
-    canvas.yppu *= ratio;
-    canvas.size = {std::max(1, cvRound(canvas.size.width * ratio)),
-                   std::max(1, cvRound(canvas.size.height * ratio))};
-    canvas.unrotated_size =
-        canvas.quarter_turns % 2 ? cv::Size(canvas.size.height, canvas.size.width) : canvas.size;
-    return canvas;
+    return regionCanvas(canvas, {{0, 0}, canvas.size}, ratio);
 }
 Canvas regionCanvas(Canvas canvas, cv::Rect region, double density) {
-    const auto unrotated = canvas.unrotated_size.empty() ? canvas.size : canvas.unrotated_size;
-    const auto part = unrotatedRect(region, canvas.quarter_turns, unrotated);
-    canvas.origin += cv::Point2d(part.x / canvas.ppu, part.y / canvas.yppu);
-    canvas.ppu *= density;
-    canvas.yppu *= density;
-    const cv::Size size{std::max(1, cvRound(part.width * density)),
-                        std::max(1, cvRound(part.height * density))};
-    canvas.unrotated_size = size;
-    canvas.size = canvas.quarter_turns % 2 ? cv::Size(size.height, size.width) : size;
-    return canvas;
+    const cv::Size size{std::max(1, cvRound(region.width * density)),
+                        std::max(1, cvRound(region.height * density))};
+    return resizedRegionCanvas(canvas, region, size);
 }
 Canvas detailCanvas(Canvas canvas, const PageProjection &model, cv::Size analysis_size) {
     const int turns = canvas.quarter_turns;
@@ -1153,6 +1144,8 @@ json straightness(const PageProjection &model, const std::vector<StaffTrace> &st
             line_errors.push_back(p90);
             lines.push_back({{"staff", staff_index},
                              {"line", line},
+                             {"coordinate_flat", median},
+                             {"x_range_flat", {flat.front().x, flat.back().x}},
                              {"observations", observed.size()},
                              {"rms_pixels", std::sqrt(sum_squares / deviations.size())},
                              {"p90_absolute_pixels", p90},
@@ -1194,6 +1187,7 @@ json straightness(const PageProjection &model, const std::vector<StaffTrace> &st
                 accepted.push_back(offset);
         }
         sides[side ? "right" : "left"] = {
+            {"coordinate_flat", model.music_bounds[side ? 2 : 0]},
             {"observations", observed.size()},
             {"indented", indented},
             {"rejected", rejected},
@@ -1278,6 +1272,47 @@ std::vector<cv::Point2d> jsonPoints(const json &values) {
         result.emplace_back(value[0].get<double>(), value[1].get<double>());
     return result;
 }
+json projectionScale(const PageProjection &model, const Canvas &canvas, double scale) {
+    if (!canvas.crop.contains("physical_boundary_source") || !(scale > 0.))
+        return nullptr;
+    const auto paper = jsonPoints(canvas.crop.at("physical_boundary_source"));
+    if (paper.size() < 4)
+        return nullptr;
+    auto lo = paper.front(), hi = lo;
+    for (auto p : paper) {
+        if (!finite(p))
+            return nullptr;
+        lo.x = std::min(lo.x, p.x);
+        lo.y = std::min(lo.y, p.y);
+        hi.x = std::max(hi.x, p.x);
+        hi.y = std::max(hi.y, p.y);
+    }
+    if (hi.x - lo.x < 32. || hi.y - lo.y < 32.)
+        return nullptr;
+    std::vector<double> ratios;
+    const auto size =
+        canvas.quarter_turns % 2 ? cv::Size(canvas.size.height, canvas.size.width) : canvas.size;
+    for (int j = -5; j <= 5; ++j)
+        for (int i = -5; i <= 5; ++i) {
+            const cv::Point2d p{lo.x + (.5 + i * .0475) * (hi.x - lo.x),
+                                lo.y + (.5 + j * .0475) * (hi.y - lo.y)};
+            const auto q = model.inverse(p);
+            if (!finite(q) || q.x < canvas.origin.x || q.y < canvas.origin.y ||
+                (q.x - canvas.origin.x) * canvas.ppu >= size.width ||
+                (q.y - canvas.origin.y) * canvas.yppu >= size.height)
+                continue;
+            const auto [dx, dy] = jacobian(model, q.x, q.y);
+            const double area = dx.cross(dy) / (canvas.ppu * canvas.yppu);
+            if (area > 0. && std::isfinite(area))
+                ratios.push_back(std::sqrt(area) / scale);
+        }
+    if (ratios.size() < 60)
+        return nullptr;
+    const double median = detail::selectedInterpolatedQuantileOrZero(ratios, .5);
+    const double spread = detail::selectedInterpolatedQuantileOrZero(ratios, .9) -
+                          detail::selectedInterpolatedQuantileOrZero(ratios, .1);
+    return {{"source_per_flat", median}, {"spread", spread / median}, {"samples", ratios.size()}};
+}
 } // namespace
 
 cv::Mat overlay(const cv::Mat &gray, const std::vector<StaffTrace> &staves,
@@ -1345,6 +1380,9 @@ fs::path saveDiagnostics(const fs::path &folder, const fs::path &source_path, co
     json report = straightness(model, staves, canvas);
     report["model"] = model.diagnostics;
     report["canvas"] = canvas.report();
+    report["analysis_scale"] = scale;
+    if (auto local = projectionScale(model, canvas, scale); !local.is_null())
+        report["projection_scale"] = std::move(local);
     if (model.diagnostics.contains("vertical_rules")) {
         report["vertical_lines"] = json::array();
         for (const auto &rule : model.diagnostics["vertical_rules"]) {
@@ -1477,8 +1515,11 @@ cv::Mat resizedRows(const std::vector<cv::Mat> &pyramid, cv::Size size, int row,
     return resizedRegion(pyramid, size, {0, row, size.width, count}, {size.width, count}, {});
 }
 Canvas resizedRegionCanvas(const Canvas &full, cv::Rect region, cv::Size size) {
-    auto result = regionCanvas(full, region, 1.);
-    const auto old = result.unrotated_size;
+    auto result = full;
+    const auto unrotated = full.unrotated_size.empty() ? full.size : full.unrotated_size;
+    const auto part = unrotatedRect(region, full.quarter_turns, unrotated);
+    result.origin += cv::Point2d(part.x / full.ppu, part.y / full.yppu);
+    const auto old = part.size();
     const auto next = result.quarter_turns % 2 ? cv::Size(size.height, size.width) : size;
     const double rx = double(next.width) / old.width, ry = double(next.height) / old.height;
     result.origin +=

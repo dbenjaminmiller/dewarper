@@ -1577,6 +1577,30 @@ void checkLayerPageCheck() {
                 wide_check.value("paper_sides_beyond_layer_page", 0) == 4 &&
                 !wide_check.value("layer_page_suspect", true),
             "a paper reaching beyond the layers' page all round was taken for a reference");
+    for (int sides : {0, 3, 4}) {
+        OutlinedPage cover(size, sheet);
+        cover.paper->confidence = .9;
+        cover.paper->content_boundary = cover.paper->boundary;
+        cover.draw([&](cv::Mat &image) {
+            for (int y = 160; y <= 640; y += 60)
+                cv::putText(image, "Overture", {145, y}, cv::FONT_HERSHEY_SIMPLEX, .9,
+                            cv::Scalar::all(20), 2);
+            cv::rectangle(image, {83, 83}, {517, 717}, cv::Scalar::all(44), 1);
+            if (sides) {
+                cv::rectangle(image, {101, 101}, {499, 699}, cv::Scalar::all(40), 3);
+                if (sides == 3)
+                    image(cv::Rect(96, 690, 410, 16)).setTo(cv::Scalar::all(235));
+            }
+        });
+        withLayers(cover, {{105, 105}, {495, 105}, {495, 695}, {105, 695}});
+        const auto planned = planCanvas(cover.document, 0, options);
+        const auto check = planned.crop.value("layer_page_check", nlohmann::json::object());
+        const auto bounds = canvasBounds(planned, PageProjection(cover.document.pages[0]));
+        require(check.value("clipped_printed_frame", false) == (sides == 4) &&
+                    (sides < 4 || (bounds.x < 83. && bounds.y < 83. && bounds.br().x > 517. &&
+                                   bounds.br().y > 717.)),
+                ("the double border of a photographed cover was misread " + check.dump()).c_str());
+    }
     OutlinedPage whole(size, sheet);
     lettered(whole);
     withLayers(whole, sheet);

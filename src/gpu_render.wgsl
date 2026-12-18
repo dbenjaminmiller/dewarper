@@ -4,7 +4,7 @@ struct Params {
     cubic_variant: u32, linear_variant: u32, fused: u32, zero: u32,
     src_w: u32, src_h: u32, src_step: u32, win_row0: u32,
     win_rows: u32, scale: f32, has_mask: u32, test_count: u32,
-    mask_w: u32, mask_h: u32, mask_step: u32, pad0: u32,
+    mask_w: u32, mask_h: u32, mask_step: u32, outside: u32,
     n_table: u32, grid_n: u32, grid_first: f32, grid_scale: f32,
     series_terms: u32, has_z: u32, has_d: u32, has_keystone: u32,
     z_nx: u32, z_ny: u32, d_nx: u32, d_ny: u32,
@@ -509,7 +509,7 @@ fn source_row4(x: i32, y: i32) -> array<vec3<u32>, 4> {
 
 fn source_pixel(x: i32, y: i32) -> vec3<u32> {
     if (u32(x) >= P.src_w || u32(y) >= P.src_h) {
-        return vec3<u32>(255u);
+        return vec3<u32>(P.outside);
     }
     if (u32(y) < P.win_row0 || u32(y) - P.win_row0 >= P.win_rows) {
         atomicAdd(&status[0], 1u);
@@ -541,7 +541,7 @@ fn cubic_fixed(m: vec2<f32>) -> vec3<u32> {
     let h_ = i32(P.src_h);
     let inside = u32(sx) < u32(max(w_ - 3, 0)) && u32(sy) < u32(max(h_ - 3, 0));
     if (!inside && (sx >= w_ || sx + 4 <= 0 || sy >= h_ || sy + 4 <= 0)) {
-        return vec3<u32>(255u);
+        return vec3<u32>(P.outside);
     }
     var sum = vec3<i32>(0);
     for (var i = 0; i < 4; i++) {
@@ -586,7 +586,7 @@ fn cubic_cell(m: vec2<f32>) -> CubicCell {
 fn cubic_float(m: vec2<f32>) -> vec3<u32> {
     let cell = cubic_cell(m);
     if (cell.outside) {
-        return vec3<u32>(255u);
+        return vec3<u32>(P.outside);
     }
     let wx = weights32(cell.fraction.x);
     let wy = weights32(cell.fraction.y);
@@ -622,7 +622,7 @@ fn weights16(a: f32) -> vec4<f32> {
 fn cubic_half(m: vec2<f32>) -> vec3<u32> {
     let cell = cubic_cell(m);
     if (cell.outside) {
-        return vec3<u32>(255u);
+        return vec3<u32>(P.outside);
     }
     let wx = weights16(half(cell.fraction.x));
     let wy = weights16(half(cell.fraction.y));
@@ -696,7 +696,7 @@ fn page_mask(m: vec2<f32>) -> u32 {
 
 fn pixel(x: u32, y: u32) -> vec4<u32> {
     let point = source_point(x, y);
-    var bgr = vec3<u32>(255u);
+    var bgr = vec3<u32>(P.outside);
     var page = 0u;
     if (point.valid && abs(point.point.x) < 1.0e7 && abs(point.point.y) < 1.0e7) {
         bgr = cubic(point.point);

@@ -10,6 +10,21 @@
 #include <vector>
 
 namespace dewarper::detail {
+std::vector<std::vector<cv::Point2d>>
+alignedTextBand(const std::vector<std::vector<cv::Point2d>> &rows, double width);
+
+inline bool steppedMargin(const std::vector<cv::Point2d> &points, double height) {
+    if (points.size() < 6)
+        return false;
+    for (std::size_t i = 1; i < points.size(); ++i) {
+        const auto step = points[i] - points[i - 1];
+        if (step.y > 0. && step.y < .035 * height &&
+            std::abs(step.x) > std::max(.007 * height, .55 * step.y))
+            return true;
+    }
+    return false;
+}
+
 inline cv::Mat printedBorderInk(const cv::Mat &gray) {
     cv::Mat blur, difference, ink;
     detail::gaussianBlur(gray, blur, {0, 0}, std::max(6., gray.cols * .005));

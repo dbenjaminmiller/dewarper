@@ -1,6 +1,7 @@
 #include "dewarper/document_detection.hpp"
 #include "dewarper/pipeline.hpp"
 #include "../src/geometry_math.hpp"
+#include "../src/document_analysis.hpp"
 #include "../src/pipeline_internal.hpp"
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -31,6 +32,31 @@ cv::Mat spread(bool supported_right) {
             }
     return image;
 }
+void checkAlignedTextBand() {
+    using Line = std::vector<cv::Point2d>;
+    const Line column{{10., 5.}, {14., 44.}, {18., 86.}, {19., 107.}, {25., 164.}, {33., 242.}};
+    Line indented = column;
+    for (std::size_t i = 3; i < indented.size(); ++i)
+        indented[i].x += 23.;
+    require(!detail::steppedMargin(column, 1000.) && detail::steppedMargin(indented, 1000.),
+            "an indent was treated as a continuous perspective guide");
+    const auto row = [](double x, double y, double slope) {
+        Line points;
+        for (int i = 0; i < 12; ++i)
+            points.emplace_back(x + i * 12., y + i * 12. * slope);
+        return points;
+    };
+    const auto left = row(110., 600., .018), center = row(450., 640., .023),
+               right = row(730., 625., .021), mark = row(460., 660., -.021),
+               heading = row(600., 105., .019);
+    require(detail::alignedTextBand({heading, left, center, mark, right}, 1000.) ==
+                std::vector<Line>{left, center, right},
+            "isolated title or handwritten mark influenced the aligned print band");
+    require(detail::alignedTextBand({heading, left, center, mark}, 1000.).empty() &&
+                detail::alignedTextBand({left, center, row(280., 610., .018)}, 1000.).empty(),
+            "short or narrow text cluster acquired a full-width reference");
+}
+
 void checkRegionFallback() {
     const cv::Mat image = spread(true);
     bool rejected_without_fallback = false;
@@ -284,6 +310,29 @@ double widthError(const PageModel &fit, const PageModel &truth) {
                                          (row[i].x - row.front().x)));
     return worst;
 }
+void checkLongLens() {
+    const auto rotation = geometry_math::rotationFromVector(cv::Vec3d(-.61, .04, .022));
+    cv::Mat page(1200, 900, CV_8U, cv::Scalar(227));
+    for (int i = 0; i < 22; ++i)
+        cv::putText(page,
+                    i % 2 ? "Over the river, the moon is rising." : "Paper and song on the shelf.",
+                    {150, 180 + i * 38}, 0, .85, cv::Scalar(25), 2, cv::LINE_AA);
+    const cv::Matx33d camera(5250., 0., 630., 0., 5250., 750., 0., 0., 1.);
+    const cv::Matx33d plane(rotation(0, 0), rotation(0, 1), 0., rotation(1, 0), rotation(1, 1), 0.,
+                            rotation(2, 0), rotation(2, 1), 5250. * 1.13);
+    const cv::Matx33d offset(1., 0., -450., 0., 1., -600., 0., 0., 1.);
+    cv::Mat seen;
+    cv::warpPerspective(page, seen, camera * plane * offset, {1260, 1500}, cv::INTER_LINEAR,
+                        cv::BORDER_CONSTANT, 55);
+    const auto fit = fitDocument(seen).first;
+    const std::vector<cv::Point2d> paper{{0., 0.}, {900., 0.}, {0., 1200.}};
+    std::vector<cv::Point2d> image;
+    cv::perspectiveTransform(paper, image, camera * plane * offset);
+    const auto points = fit.inverse(image);
+    const double aspect =
+        cv::norm(points[1] - points[0]) / (cv::norm(points[2] - points[0]) * fit.height_scale);
+    require(std::abs(aspect / .75 - 1.) < .04, "strong perspective stretched a long-lens view");
+}
 void checkGutterCurl() {
     const PageModel truth(geometry_math::rotationFromVector(cv::Vec3d(.22, -.06, .01)),
                           {0., 0., 1600. / 760.}, 1600., {600., 800.}, .1, 0., 760., 7.);
@@ -376,10 +425,12 @@ int main(int argc, char **argv) {
         const auto folder = argc > 1 ? std::filesystem::path(argv[1])
                                      : std::filesystem::current_path() / "document-support";
         std::filesystem::create_directories(folder);
+        checkAlignedTextBand();
         checkRegionFallback();
         checkUnstableLeaf();
         checkSmallPrint();
         checkNonMusicFlatness();
+        checkLongLens();
         checkGutterCurl();
         checkLongLineCurl();
         checkThinStrips(folder);

@@ -172,11 +172,13 @@ enum Kernel {
     kMorphLevelDown,
     kMorphApply,
     kMorphApplyDown,
+    kFloatRows,
+    kFloatColumns,
     kKernelCount
 };
-constexpr const char *kEntryPoints[kKernelCount] = {"blur_rows",   "blur_columns",
-                                                    "morph_level", "morph_level_down",
-                                                    "morph_apply", "morph_apply_down"};
+constexpr const char *kEntryPoints[kKernelCount] = {
+    "blur_rows",   "blur_columns",     "morph_level", "morph_level_down",
+    "morph_apply", "morph_apply_down", "float_rows",  "float_columns"};
 
 WGPUStringView view(const char *text) { return {text, std::strlen(text)}; }
 
@@ -479,6 +481,35 @@ void blurOnGpu(const GpuDevice &d, const cv::Mat &src, cv::Mat &dst,
     work.read(out, src.size(), dst);
 }
 
+void floatBlurOnGpu(const GpuDevice &d, const cv::Mat &src, cv::Mat &dst, int size, double sigma) {
+    const auto taps = cv::getGaussianKernel(size, sigma, CV_32F);
+    const std::size_t bytes = src.total() * src.elemSize();
+    Work work(d);
+    Params p;
+    p.width = static_cast<std::uint32_t>(src.cols);
+    p.height = static_cast<std::uint32_t>(src.rows);
+    p.border = cv::BORDER_REFLECT_101;
+    p.ksize_x = static_cast<std::uint32_t>(size);
+    p.anchor_x = p.ksize_x / 2;
+    p.in_step = static_cast<std::uint32_t>(src.channels());
+    p.words = p.width * p.in_step;
+    constexpr auto upload = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
+    const auto table = work.buffer(taps.total() * sizeof(float), upload);
+    work.write(table, taps.data, taps.total() * sizeof(float));
+    const auto in = work.buffer(bytes, upload);
+    work.write(in, src.data, bytes);
+    const auto sums = work.buffer(bytes, WGPUBufferUsage_Storage);
+    const auto out = work.buffer(bytes, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
+    work.run(kFloatRows, p, table, in, sums, out, {(p.width + 255) / 256, p.height * p.in_step});
+    work.run(kFloatColumns, p, table, in, sums, out, {(p.height + 255) / 256, p.words});
+    work.read(out, bytes, [&](const unsigned char *data) {
+        dst.create(src.size(), src.type());
+        const std::size_t row = src.cols * src.elemSize();
+        for (int y = 0; y < src.rows; ++y)
+            std::memcpy(dst.ptr(y), data + row * y, row);
+    });
+}
+
 void morphologyOnGpu(const GpuDevice &d, const cv::Mat &src, cv::Mat &dst, int op,
                      const cv::Mat &kernel, const Runs &runs) {
     std::vector<std::uint32_t> steps;
@@ -692,6 +723,12 @@ bool fixedPointKernels(const cv::Mat &src, cv::Size ksize, double sigma_x, doubl
 bool gaussianBlur(const cv::Mat &src, cv::Mat &dst, cv::Size ksize, double sigma_x, double sigma_y,
                   int border) {
 #if DEWARPER_GPU
+    if ((src.type() == CV_32FC1 || src.type() == CV_32FC3) && src.isContinuous() &&
+        !src.isSubmatrix() && !src.empty() && src.total() * src.elemSize() <= (64u << 20) &&
+        border == cv::BORDER_REFLECT_101 && sigma_x > 0 && (sigma_y == 0 || sigma_y == sigma_x) &&
+        ksize.width == ksize.height && ksize.width > 1 && ksize.width <= 1793 && ksize.width % 2)
+        return onGpu([&](const GpuDevice &d) { floatBlurOnGpu(d, src, dst, ksize.width, sigma_x); },
+                     true);
     std::vector<std::uint32_t> across, down;
     return fixedPointBlur(src, ksize, sigma_x, sigma_y, border, across, down) &&
            onGpu([&](const GpuDevice &d) { blurOnGpu(d, src, dst, across, down, border); }, true);

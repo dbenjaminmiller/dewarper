@@ -20,6 +20,33 @@ cv::Mat textPage(bool landscape = false) {
                     cv::FONT_HERSHEY_SIMPLEX, .65, cv::Scalar(25, 25, 25), 1, cv::LINE_AA);
     return image;
 }
+cv::Mat lowParts(bool clefs) {
+    cv::Mat image(1500, 1160, CV_8UC3, cv::Scalar::all(232));
+    const auto ink = cv::Scalar::all(28);
+    for (int top = 84; top < 1370; top += 112) {
+        for (int j = 0; j < 5; ++j)
+            cv::line(image, {110, top + j * 12}, {1050, top + j * 12}, ink, 1, cv::LINE_AA);
+        for (int x : {110, 396, 643, 844, 1050})
+            cv::line(image, {x, top}, {x, top + 48}, ink, 2);
+        for (int x = 215; x < 990; x += 80) {
+            cv::ellipse(image, {x, top + 18}, {7, 5}, -20, 0, 360, ink, cv::FILLED, cv::LINE_AA);
+            cv::line(image, {x - 6, top + 18}, {x - 6, top + 54}, ink, 2);
+        }
+        if (clefs) {
+            cv::circle(image, {122, top + 12}, 6, ink, cv::FILLED, cv::LINE_AA);
+            cv::ellipse(image, {128, top + 13}, {12, 13}, 0, 184, 380, ink, 3, cv::LINE_AA);
+            cv::line(image, {139, top + 9}, {139, top + 21}, ink, 4, cv::LINE_AA);
+            cv::line(image, {139, top + 21}, {118, top + 41}, ink, 2, cv::LINE_AA);
+            for (int y : {6, 18})
+                cv::circle(image, {149, top + y}, 3, ink, cv::FILLED, cv::LINE_AA);
+        } else {
+            cv::line(image, {1038, top}, {1038, top + 48}, ink, 4);
+            for (int y : {18, 30})
+                cv::circle(image, {1026, top + y}, 3, ink, cv::FILLED, cv::LINE_AA);
+        }
+    }
+    return image;
+}
 cv::Mat musicPage() {
     auto image = textPage();
     image.setTo(cv::Scalar(245, 245, 245));
@@ -76,6 +103,26 @@ cv::Mat bareScore(ScoreLettering lettering) {
         cv::putText(image, "Allegretto", {100, 72}, cv::FONT_HERSHEY_DUPLEX, 1., ink, 2,
                     cv::LINE_AA);
     return image;
+}
+cv::Mat unfinishedScore(int used, bool title = false) {
+    cv::Mat sheet(1540, 1060, CV_8UC3, cv::Scalar(215, 229, 240));
+    const cv::Scalar ink(24, 27, 29);
+    for (int i = 0; i < 12; ++i) {
+        const int y = 116 + 114 * i;
+        for (int row = 0; row < 5; ++row)
+            cv::line(sheet, {154, y + row * 10}, {906, y + row * 10}, ink, 1, cv::LINE_AA);
+        if (title && (i == 3 || i == 4))
+            cv::ellipse(sheet, {465, y - 16}, {66, 14}, 0, 0, 360, ink, 3, cv::LINE_AA);
+        if (i >= used)
+            continue;
+        for (int x = 218; x < 870; x += 58) {
+            cv::ellipse(sheet, {x, y + 18}, {6, 4}, -20, 0, 360, ink, cv::FILLED, cv::LINE_AA);
+            cv::line(sheet, {x + 5, y + 17}, {x + 5, y - 17}, ink, 2);
+        }
+    }
+    cv::Mat photo(2200, 1460, CV_8UC3, cv::Scalar(35, 30, 35));
+    sheet.copyTo(photo(cv::Rect(200, 330, sheet.cols, sheet.rows)));
+    return photo;
 }
 cv::Mat paleScore() {
     cv::Mat image;
@@ -140,8 +187,6 @@ int main(int argc, char **argv) {
             const auto score = bareScore(lettering);
             require(detectQuarterTurn(score) == 0, "an upright score with " + name + " was turned");
             for (int turn : {-1, 1, 2}) {
-                if (turn == 2 && lettering != ScoreLettering::Tempo)
-                    continue;
                 cv::Mat turned = score.clone();
                 applyQuarterTurn(turned, turn);
                 require(detectQuarterTurn(turned) == (turn == 2 ? 2 : -turn),
@@ -149,6 +194,99 @@ int main(int argc, char **argv) {
                             " was not set upright");
             }
         }
+        for (int turn : {-1, 1}) {
+            auto sheet = unfinishedScore(9);
+            applyQuarterTurn(sheet, turn);
+            require(detectQuarterTurn(sheet) == -turn, "the unused staves did not end the score");
+            auto sparse = unfinishedScore(0, true);
+            applyQuarterTurn(sparse, turn);
+            require(detectQuarterTurn(sparse) == -turn, "writing between staves was overlooked");
+            auto blank = unfinishedScore(0);
+            applyQuarterTurn(blank, turn);
+            require(!detectQuarterTurn(blank), "a blank ruled sheet supplied a direction");
+        }
+        auto bass = lowParts(true);
+        require(detectQuarterTurn(bass) == 0, "upright bass parts were inverted");
+        applyQuarterTurn(bass, 2);
+        require(detectQuarterTurn(bass) == 2, "inverted bass clefs were ignored");
+        require(detectQuarterTurn(lowParts(false)) == 0, "repeat dots were treated as clefs");
+        cv::Mat dense;
+        const auto fragment = bareScore(ScoreLettering::None);
+        cv::vconcat(fragment, fragment, dense);
+        require(detectQuarterTurn(dense) == 0, "repeated upright systems were reversed");
+        applyQuarterTurn(dense, 2);
+        require(detectQuarterTurn(dense) == 2, "consistent inverted clefs were ignored");
+        auto plate = dense.clone();
+        cv::putText(plate, "PLATE 3486", {260, 80}, cv::FONT_HERSHEY_DUPLEX, 1.2,
+                    cv::Scalar::all(25), 2, cv::LINE_AA);
+        for (int turn : {-1, 1}) {
+            auto sideways = plate.clone();
+            applyQuarterTurn(sideways, turn);
+            require(detectQuarterTurn(sideways) == turn,
+                    "a short inverted imprint overruled repeated clefs");
+        }
+        for (int turn : {-1, 1}) {
+            cv::Mat short_page(2160, 1220, CV_8UC3, cv::Scalar::all(245));
+            fragment.rowRange(0, 856).copyTo(short_page(cv::Rect(100, 100, fragment.cols, 856)));
+            applyQuarterTurn(short_page, turn);
+            require(detectQuarterTurn(short_page) == -turn,
+                    "six repeated clefs on a short final page failed to orient the music");
+        }
+        auto unused = unfinishedScore(0);
+        applyQuarterTurn(unused, 2);
+        require(detectQuarterTurn(unused) == 0, "unused manuscript paper forced a half turn");
+        auto bracketed = fragment.clone();
+        for (int system = 0; system < 4; ++system) {
+            const int top = 110 + system * 270;
+            cv::line(bracketed, {81, top}, {81, top + 158}, cv::Scalar::all(25), 5);
+            for (int y : {top, top + 110}) {
+                cv::rectangle(bracketed, {96, y - 18}, {129, y + 68}, cv::Scalar::all(245),
+                              cv::FILLED);
+                for (int line = 0; line < 5; ++line)
+                    cv::line(bracketed, {96, y + line * 12}, {129, y + line * 12},
+                             cv::Scalar::all(25), 1);
+                cv::ellipse(bracketed, {108, y + 19}, {9, 16}, 0., -120., 80., cv::Scalar::all(25),
+                            4);
+            }
+        }
+        require(!detectQuarterTurn(bracketed), "paired staves were turned upside down");
+        applyQuarterTurn(bracketed, 2);
+        require(detectQuarterTurn(bracketed) == 2, "repeated system brackets were ignored");
+        auto final_bars = fragment.clone();
+        const cv::Scalar ink(25, 25, 25);
+        for (int system = 0; system < 4; ++system)
+            for (int staff = 0; staff < 2; ++staff) {
+                const int y = 110 + system * 270 + staff * 110;
+                cv::rectangle(final_bars, {60, y - 28}, {190, y + 84}, cv::Scalar(245, 245, 245),
+                              cv::FILLED);
+                for (int line = 0; line < 5; ++line)
+                    cv::line(final_bars, {90, y + line * 12}, {191, y + line * 12}, ink, 1);
+                cv::line(final_bars, {765, y - 14}, {765, y + 62}, ink, 6);
+                cv::line(final_bars, {776, y - 14}, {776, y + 62}, ink, 3);
+            }
+        require(!detectQuarterTurn(final_bars), "a repeated final bar was mistaken for a clef");
+
+        cv::Mat skewed;
+        const cv::Matx23d shear(1., -.055, 33., 0., 1., 0.);
+        cv::warpAffine(final_bars, skewed, shear, final_bars.size(), cv::INTER_LINEAR,
+                       cv::BORDER_CONSTANT, cv::Scalar::all(245));
+        require(!detectQuarterTurn(skewed), "slanting final bars were mistaken for clefs");
+        for (int system = 0; system < 4; ++system) {
+            const int top = 110 + system * 270;
+            cv::rectangle(final_bars, {741, top - 25}, {824, top + 185}, cv::Scalar::all(245),
+                          cv::FILLED);
+            for (int y : {top, top + 110})
+                for (int line = 0; line < 5; ++line)
+                    cv::line(final_bars, {740, y + line * 12}, {789, y + line * 12}, ink, 1);
+            cv::line(final_bars, {779, top}, {779, top + 158}, ink, 2);
+            cv::line(final_bars, {789, top}, {789, top + 158}, ink, 7);
+        }
+        require(!detectQuarterTurn(final_bars), "connected final bars were mistaken for brackets");
+        cv::Mat ambiguous;
+        cv::Mat inverted = fragment.clone();
+        applyQuarterTurn(inverted, 2);
+        cv::vconcat(fragment, inverted, ambiguous);
+        require(detectQuarterTurn(ambiguous) == 0, "conflicting system directions forced a turn");
         require(detectQuarterTurn(paleScore()) == 0,
                 "an upright pale score beside dark surroundings was turned");
         for (const int value : {0, 245, 255})
