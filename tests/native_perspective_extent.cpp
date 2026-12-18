@@ -1060,16 +1060,21 @@ void checkSpreadTopOrnaments() {
                                      " cut the plume at the right page's top-left corner at "
                                      "analysis size " +
                                      std::to_string(size));
-        const auto at = document.pages.at(1).model.inverse(tip);
+        const auto &model = document.pages.at(1).model;
+        const auto at = model.inverse(tip);
+        const auto opposite = model.inverse(cv::Point2d(7003., 763.) * document.analysis_scale);
+        if (!(std::abs(opposite.y - at.y) < .01 * (opposite.x - at.x)))
+            throw std::runtime_error("the two top ornaments of " + photograph->u8string() +
+                                     " are not level at analysis size " + std::to_string(size));
         RenderOptions content;
         content.crop = "content";
         const auto box = planCanvas(document, 1, content).crop.at("bounds_flat");
         for (const auto &[crop, low] :
              {std::pair{"Tight crop", bounds[0]}, std::pair{"Content Box", box[0]}})
-            if (at.x < low[0].get<double>() || at.y < low[1].get<double>())
+            if (at.x < low[0].get<double>() || std::min(at.y, opposite.y) < low[1].get<double>())
                 throw std::runtime_error(std::string("the ") + crop + " of " +
                                          photograph->u8string() +
-                                         " cut the plume at the right page's top-left corner at "
+                                         " cut the ornaments at the right page's top at "
                                          "analysis size " +
                                          std::to_string(size));
     }

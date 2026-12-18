@@ -278,6 +278,7 @@ json modelJson(const PageModel &model) {
             {"curvature", model.curvature},
             {"skew", model.skew},
             {"pixel_scale", model.pixel_scale},
+            {"sampling_floor", model.sampling_floor},
             {"bend_rate", model.bend_rate},
             {"radial", model.radial},
             {"aspect", model.aspect},
@@ -323,6 +324,9 @@ PageModel readModel(const json &value) {
             throw Error("nonfinite session geometry");
     }
     model.height_scale = value.value("height_scale", 1.);
+    model.sampling_floor = value.value("sampling_floor", 0.);
+    if (!std::isfinite(model.sampling_floor) || model.sampling_floor < 0.)
+        throw Error("invalid session sampling scale");
     if (model.focal <= 0 || model.pixel_scale <= 0 || !(model.height_scale > 0) ||
         !std::isfinite(model.height_scale))
         throw Error("invalid session geometry scale");

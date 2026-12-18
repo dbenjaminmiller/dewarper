@@ -440,7 +440,7 @@ class Gpu : public std::enable_shared_from_this<Gpu> {
     Message open();
     GpuOwned<WGPUAdapter> chosenAdapter();
     GpuOwned<WGPUAdapter> defaultAdapter(WGPUBackendType backend);
-    Message calibrate();
+    Message calibrate(bool native_half);
     Message selfTest();
 
     std::mutex state_mutex_;
@@ -470,6 +470,9 @@ class Job {
     void release();
     void pass(int first, int count, cv::Mat destination, const PipelineCallbacks &callbacks);
     void cpu(int first, int count, cv::Mat destination) const;
+    void resolveRounding(int first, cv::Mat destination,
+                         const std::vector<std::uint32_t> &positions) const;
+    static constexpr std::size_t status_bytes = 4096;
     std::pair<int, int> footprint(int first, int count) const;
 
     const std::shared_ptr<Gpu> owner_;
@@ -710,10 +713,11 @@ Job::Job(std::shared_ptr<Gpu> owner, const cv::Mat &source, const PageProjection
         const std::uint64_t output_bytes = row_bytes_ * pass_rows_;
         output_buffer_ =
             gpu.ownedBuffer(output_bytes, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
-        status_buffer_ = gpu.ownedBuffer(16, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst |
-                                                 WGPUBufferUsage_CopySrc);
-        read_buffer_ =
-            gpu.ownedBuffer(output_bytes + 16, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
+        status_buffer_ =
+            gpu.ownedBuffer(status_bytes, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst |
+                                              WGPUBufferUsage_CopySrc);
+        read_buffer_ = gpu.ownedBuffer(output_bytes + status_bytes,
+                                       WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
         group_ = ownGpu(gpu.group({params_buffer_, tables_buffer_, source_buffer_, mask_buffer_,
                                    output_buffer_, status_buffer_}),
                         gpu.api.BindGroupRelease);
@@ -779,6 +783,37 @@ void Job::cpu(int first, int count, cv::Mat destination) const {
         .copyTo(destination);
 }
 
+void Job::resolveRounding(int first, cv::Mat destination,
+                          const std::vector<std::uint32_t> &positions) const {
+    const auto unrotated = canvas_.unrotated_size.empty() ? canvas_.size : canvas_.unrotated_size;
+    cv::Mat mx(1, static_cast<int>(positions.size()), CV_32F), my(mx.size(), CV_32F), colors, mask;
+    for (int i = 0; i < mx.cols; ++i) {
+        const int pos = static_cast<int>(positions[i]);
+        const auto pixel = unrotatedPixel(pos % destination.cols, first + pos / destination.cols,
+                                          canvas_.quarter_turns, unrotated);
+        const auto point = projection_.forward(cv::Point2d(
+            canvas_.origin.x + pixel.x / canvas_.ppu, canvas_.origin.y + pixel.y / canvas_.yppu));
+        const bool known = std::isfinite(point.x) && std::isfinite(point.y);
+        mx.at<float>(0, i) = known ? static_cast<float>(point.x / scale_) : -1e6f;
+        my.at<float>(0, i) = known ? static_cast<float>(point.y / scale_) : -1e6f;
+    }
+    cv::remap(source_, colors, mx, my, cv::INTER_CUBIC, cv::BORDER_CONSTANT,
+              cv::Scalar::all(params_.outside));
+    if (backdrop_) {
+        mx.convertTo(mx, CV_32F, scale_);
+        my.convertTo(my, CV_32F, scale_);
+        cv::remap(backdrop_->page, mask, mx, my, cv::INTER_LINEAR, cv::BORDER_CONSTANT, 0);
+    }
+    for (int i = 0; i < mx.cols; ++i) {
+        const int pos = static_cast<int>(positions[i]);
+        auto *to = destination.ptr<unsigned char>(pos / destination.cols) +
+                   (pos % destination.cols) * channels_;
+        std::memcpy(to, colors.at<cv::Vec3b>(0, i).val, 3);
+        if (backdrop_)
+            to[3] = mask.at<std::uint8_t>(0, i);
+    }
+}
+
 void Job::pass(int first, int count, cv::Mat destination, const PipelineCallbacks &callbacks) {
     checkCancelled(callbacks);
     std::pair<int, int> needed{0, source_.rows};
@@ -793,6 +828,7 @@ void Job::pass(int first, int count, cv::Mat destination, const PipelineCallback
             return;
         }
     }
+    std::vector<std::uint32_t> held;
     bool outside_window = false;
     {
         std::lock_guard<std::mutex> lock(gpu_.work);
@@ -818,18 +854,29 @@ void Job::pass(int first, int count, cv::Mat destination, const PipelineCallback
         gpu_.run(gpu_.render_pipeline, group_,
                  {(((p.out_width + 3) / 4) + 15) / 16, (static_cast<std::uint32_t>(count) + 7) / 8},
                  {{output_buffer_, 0, read_buffer_, 0, bytes},
-                  {status_buffer_, 0, read_buffer_, status_at, 4}});
+                  {status_buffer_, 0, read_buffer_, status_at, status_bytes}});
         GpuReadMapping mapping(gpu_.api, gpu_.instance, gpu_.device, read_buffer_, gpu_.lost);
-        const auto *data = mapping.read(status_at + 4);
+        const auto *data = mapping.read(status_at + status_bytes);
         copyRows(destination.data, destination.step, data, row_bytes_, count,
                  std::size_t{p.out_width} * channels_);
         std::uint32_t missed = 0;
         std::memcpy(&missed, data + status_at, 4);
         gpu_.check();
-        outside_window = missed != 0;
+        std::uint32_t n = 0;
+        std::memcpy(&n, data + status_at + 4, 4);
+        outside_window = missed != 0 || n > status_bytes / sizeof(n) - 2;
+        if (!outside_window && n != 0) {
+            held.resize(n);
+            std::memcpy(held.data(), data + status_at + 8, n * sizeof(n));
+            for (auto pos : held)
+                if (pos >= destination.total())
+                    outside_window = true;
+        }
     }
     if (outside_window)
         cpu(first, count, destination);
+    else if (!held.empty())
+        resolveRounding(first, destination, held);
 }
 
 #ifdef __APPLE__
@@ -1064,7 +1111,11 @@ Message Gpu::open() {
     WGPUPipelineLayout layout = api.DeviceCreatePipelineLayout(device, &layout_descriptor);
     WGPUShaderSourceWGSL wgsl{};
     wgsl.chain.sType = WGPUSType_ShaderSourceWGSL;
-    wgsl.code = view(gpuShaderSource());
+    const bool native_half = api.AdapterHasFeature(adapter, WGPUFeatureName_ShaderF16);
+    std::string source =
+        native_half ? "enable f16;\nalias CubicScalar = f16;\n" : "alias CubicScalar = f32;\n";
+    source += gpuShaderSource();
+    wgsl.code = view(source.c_str());
     WGPUShaderModuleDescriptor module_descriptor{};
     module_descriptor.nextInChain = &wgsl.chain;
     WGPUShaderModule module = api.DeviceCreateShaderModule(device, &module_descriptor);
@@ -1085,14 +1136,14 @@ Message Gpu::open() {
                        std::exchange(error, {}));
     if (GpuStart::stopping())
         return Message("the program is closing");
-    if (auto problem = calibrate(); !problem.empty())
+    if (auto problem = calibrate(native_half); !problem.empty())
         return problem;
     if (GpuStart::stopping())
         return Message("the program is closing");
     return selfTest();
 }
 
-Message Gpu::calibrate() {
+Message Gpu::calibrate(bool native_half) {
     Random random{20260930};
     const cv::Size size(61, 37);
     cv::Mat image(size, CV_8UC3), mask(size, CV_8UC1);
@@ -1102,12 +1153,16 @@ Message Gpu::calibrate() {
                 image.at<cv::Vec3b>(y, x)[c] = static_cast<std::uint8_t>(random.next() & 255);
             mask.at<std::uint8_t>(y, x) = static_cast<std::uint8_t>(random.next() & 255);
         }
-    constexpr int count = 8192;
+    constexpr int samples = 8192, phases = 32;
+    constexpr int count = samples + phases * phases;
     cv::Mat map_x(1, count, CV_32F), map_y(1, count, CV_32F);
     for (int i = 0; i < count; ++i) {
         double x = -6 + random.uniform() * (size.width + 12),
                y = -6 + random.uniform() * (size.height + 12);
-        if (i % 4 == 1) {
+        if (i >= samples) {
+            x = 3 + (i - samples) % phases / double(phases);
+            y = 4 + (i - samples) / phases / double(phases);
+        } else if (i % 4 == 1) {
             x = std::floor(x) + (random.next() % 3) * .5;
             y = std::floor(y) + (random.next() % 3) * .5;
         } else if (i % 4 == 2) {
@@ -1153,8 +1208,8 @@ Message Gpu::calibrate() {
         bind_group =
             group({buffers[0], buffers[1], buffers[2], buffers[3], buffers[4], buffers[5]});
         check();
-        constexpr std::uint32_t variants = 3;
-        std::array<std::pair<Agreement, Agreement>, variants> results;
+        const std::uint32_t variants = native_half ? 4 : 3;
+        std::array<std::pair<Agreement, Agreement>, 4> results;
         for (std::uint32_t variant = 0; variant < variants; ++variant) {
             params.cubic_variant = variant;
             params.linear_variant = std::min(variant, 1u);
@@ -1365,7 +1420,7 @@ GpuResampling gpuResampling() {
     if (!gpu->ready())
         return GpuResampling::Unknown;
     return gpu->cubic_variant == 0   ? GpuResampling::FixedPoint
-           : gpu->cubic_variant == 2 ? GpuResampling::Half
+           : gpu->cubic_variant >= 2 ? GpuResampling::Half
                                      : GpuResampling::Float;
 }
 bool withGpuDevice(const std::shared_ptr<Gpu> &gpu,

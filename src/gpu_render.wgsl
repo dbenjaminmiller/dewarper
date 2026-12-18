@@ -450,6 +450,11 @@ struct Mapped {
     valid: bool,
 }
 
+fn rounding_edge(a: df) -> bool {
+    let step = bitcast<f32>(bitcast<u32>(abs(a.x)) & 0x7f800000u) * 0.000000059604644775390625;
+    return step > 0.0 && abs(abs(a.y) - step) <= step * 0.000004;
+}
+
 fn source_point(x: u32, y: u32) -> Mapped {
     var px = x;
     var py = y;
@@ -477,7 +482,15 @@ fn source_point(x: u32, y: u32) -> Mapped {
         return Mapped(vec2<f32>(0.0), false);
     }
     let scale = cst(C_SCALE);
-    return Mapped(vec2<f32>(df_div(analysis.x, scale).x, df_div(analysis.y, scale).x), true);
+    let sx = df_div(analysis.x, scale);
+    let sy = df_div(analysis.y, scale);
+    if (P.cubic_variant == 3u && (rounding_edge(sx) || rounding_edge(sy))) {
+        let index = 2u + atomicAdd(&status[1], 1u);
+        if (index < arrayLength(&status)) {
+            atomicStore(&status[index], (y-P.row0)*P.out_width+x);
+        }
+    }
+    return Mapped(vec2<f32>(sx.x, sy.x), true);
 }
 
 fn funnel(lo: u32, hi: u32, shift: u32) -> u32 {
@@ -638,6 +651,25 @@ fn cubic_half(m: vec2<f32>) -> vec3<u32> {
     return vec3<u32>(clamp(round(acc), vec3<f32>(0.0), vec3<f32>(255.0)));
 }
 
+fn cubic_native(m: vec2<f32>) -> vec3<u32> {
+    let cell = cubic_cell(m);
+    if (cell.outside) {
+        return vec3<u32>(P.outside);
+    }
+    let wx = vec4<CubicScalar>(weights16(half(cell.fraction.x)));
+    let wy = vec4<CubicScalar>(weights16(half(cell.fraction.y)));
+    var acc = vec3<CubicScalar>(0.0);
+    for (var r = 0; r < 4; r++) {
+        let row = border_row4(cell.x, cell.y + r);
+        var sum = vec3<CubicScalar>(row[0]) * wx.x;
+        sum = fma(vec3<CubicScalar>(row[1]), vec3<CubicScalar>(wx.y), sum);
+        sum = fma(vec3<CubicScalar>(row[2]), vec3<CubicScalar>(wx.z), sum);
+        sum = fma(vec3<CubicScalar>(row[3]), vec3<CubicScalar>(wx.w), sum);
+        acc = fma(sum, vec3<CubicScalar>(wy[r]), acc);
+    }
+    return vec3<u32>(clamp(round(vec3<f32>(acc)), vec3<f32>(0.0), vec3<f32>(255.0)));
+}
+
 fn cubic(m: vec2<f32>) -> vec3<u32> {
     switch P.cubic_variant {
         case 0u: {
@@ -645,6 +677,9 @@ fn cubic(m: vec2<f32>) -> vec3<u32> {
         }
         case 2u: {
             return cubic_half(m);
+        }
+        case 3u: {
+            return cubic_native(m);
         }
         default: {
             return cubic_float(m);

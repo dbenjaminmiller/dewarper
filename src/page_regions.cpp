@@ -1,5 +1,6 @@
 #include "dewarper/page_regions.hpp"
 #include "statistics.hpp"
+#include "gpu_analysis.hpp"
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
 #include <array>
@@ -150,7 +151,7 @@ double foldScore(const cv::Mat &horizontal_gradient, int first_row, int last_row
 int detectLocalContourFold(const cv::Mat &gray) {
     const int analysis_height = analysisHeight(gray);
     cv::Mat reduced;
-    cv::resize(gray, reduced, {analysis_width, analysis_height}, 0., 0., cv::INTER_AREA);
+    detail::resizeArea(gray, reduced, {analysis_width, analysis_height});
     reduced.convertTo(reduced, CV_32F);
     cv::GaussianBlur(reduced, reduced, {0, 0}, 2.);
     double best_score = 1.;
@@ -252,7 +253,7 @@ std::optional<FoldSearch> searchFold(const cv::Mat &gray) {
     FoldSearch search;
     const int analysis_height = search.analysis_height = analysisHeight(gray);
     cv::Mat reduced, smooth, horizontal_gradient, vertical_gradient;
-    cv::resize(gray, reduced, {analysis_width, analysis_height}, 0., 0., cv::INTER_AREA);
+    detail::resizeArea(gray, reduced, {analysis_width, analysis_height});
     reduced.convertTo(smooth, CV_32F);
     cv::GaussianBlur(smooth, smooth, {0, 0}, 4.);
     cv::Sobel(smooth, horizontal_gradient, CV_32F, 1, 0, 3, 1. / 8.);
@@ -374,7 +375,7 @@ bool facingLeafAtFold(const cv::Mat &gray, double fold_column, int side) {
         return false;
     const int analysis_height = analysisHeight(gray);
     cv::Mat reduced, smooth, vertical_gradient;
-    cv::resize(gray, reduced, {analysis_width, analysis_height}, 0., 0., cv::INTER_AREA);
+    detail::resizeArea(gray, reduced, {analysis_width, analysis_height});
     reduced.convertTo(smooth, CV_32F);
     cv::GaussianBlur(smooth, smooth, {0, 0}, 4.);
     cv::Sobel(smooth, vertical_gradient, CV_32F, 0, 1, 3, 1. / 8.);

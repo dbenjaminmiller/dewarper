@@ -3,7 +3,7 @@
 %global debug_package %{nil}
 
 Name:           dewarper
-Version:        1.1.2
+Version:        1.1.3
 Release:        1%{?dist}
 Summary:        Automatic page dewarping software
 License:        0BSD AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND MIT AND MPL-2.0 AND Zlib
@@ -89,6 +89,9 @@ DESTDIR=%{buildroot} cmake --install build
 %{_datadir}/dewarper/models
 
 %changelog
+* Fri Dec 18 2026 Daniel Benjamin Miller <dbmiller@dbmiller.org> - 1.1.3-1
+- Improved dewarping and cropping algorithms.
+
 * Fri Dec 18 2026 Daniel Benjamin Miller <dbmiller@dbmiller.org> - 1.1.2-1
 - Fixes issue with session mesh formats.
 

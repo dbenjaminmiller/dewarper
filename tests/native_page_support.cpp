@@ -104,6 +104,29 @@ int main() {
         require(!blankFrameInset(band, 48), "a sloped edge clipped a pencil mark");
     }
     {
+        using dewarper::detail::clippedBracket;
+        const cv::Scalar paper(129, 131, 132), dark(21, 23, 29);
+        cv::Mat strip(3200, 241, CV_8UC3, paper);
+        cv::rectangle(strip, {47, 300, 19, 920}, dark, cv::FILLED);
+        require(!clippedBracket(strip, 40), "a single binding changed the page");
+        cv::rectangle(strip, {77, 300, 7, 920}, dark, cv::FILLED);
+        require(!clippedBracket(strip, 40), "two binding lines changed the page");
+        for (int k = 0; k < 5; ++k)
+            cv::line(strip, {62, 300 + 30 * k}, {240, 300 + 30 * k}, dark, 3);
+        const int add = clippedBracket(strip, 40);
+        require(add >= 37 && add <= 41, "an outer bracket was clipped");
+        strip.colRange(37, 46).setTo(dark);
+        require(!clippedBracket(strip, 40), "a binding entered with a bracket");
+        strip.setTo(paper);
+        cv::rectangle(strip, {124, 300, 17, 920}, dark, cv::FILLED);
+        cv::rectangle(strip, {149, 300, 6, 920}, dark, cv::FILLED);
+        for (int k = 0; k < 5; ++k)
+            cv::line(strip, {154, 330 + 30 * k}, {240, 330 + 30 * k}, dark, 3);
+        cv::ellipse(strip, {117, 456}, {33, 142}, 0., 90., 270., dark, 8);
+        const int tip = clippedBracket(strip, 40);
+        require(tip >= 5 && tip <= 9, "a brace touched the boundary");
+    }
+    {
         using dewarper::detail::clippedFolio;
         const cv::Scalar paper(210, 218, 229), pencil(153, 169, 174);
         cv::Mat strip(2700, 121, CV_8UC3, paper);

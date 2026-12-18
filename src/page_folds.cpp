@@ -2,6 +2,7 @@
 #include "page_boundary.hpp"
 #include "dewarper/page_folds.hpp"
 #include "parallel.hpp"
+#include "gpu_analysis.hpp"
 #include <opencv2/imgproc.hpp>
 #if __has_include(<opencv2/geometry.hpp>)
 #include <opencv2/geometry.hpp>
@@ -979,8 +980,8 @@ std::vector<PageFold> findPageFolds(const cv::Mat &bgr) {
     if (cvRound(gray.cols * scale) < 64 || cvRound(gray.rows * scale) < 64)
         return {};
     cv::Mat small, small_bgr;
-    cv::resize(gray, small, {}, scale, scale, cv::INTER_AREA);
-    cv::resize(bgr, small_bgr, small.size(), 0, 0, cv::INTER_AREA);
+    detail::resizeArea(gray, small, {}, scale);
+    detail::resizeArea(bgr, small_bgr, small.size());
     if (std::min(small.cols, small.rows) < 64)
         return {};
     cv::Mat full, level;
@@ -988,7 +989,7 @@ std::vector<PageFold> findPageFolds(const cv::Mat &bgr) {
     const cv::Mat print = printMarks(gray, level);
     cv::Mat marks, ink;
     print.convertTo(marks, CV_32F, 1. / 255);
-    cv::resize(marks, ink, small.size(), 0, 0, cv::INTER_AREA);
+    detail::resizeArea(marks, ink, small.size());
     ink = ink > .1f;
     cv::Mat above, below;
     cv::Mat up_kernel = cv::Mat::zeros(4, 1, CV_8U), down_kernel = cv::Mat::zeros(4, 1, CV_8U);
@@ -1000,7 +1001,7 @@ std::vector<PageFold> findPageFolds(const cv::Mat &bgr) {
     const int run = std::max(7, static_cast<int>(.003 * gray.cols));
     cv::morphologyEx(ruled, ruled, cv::MORPH_OPEN, cv::Mat::ones(1, run, CV_8U));
     ruled.convertTo(ruled, CV_32F, 1. / 255);
-    cv::resize(ruled, rules, small.size(), 0, 0, cv::INTER_AREA);
+    detail::resizeArea(ruled, rules, small.size());
     rules = rules > .1f;
     small.convertTo(small, CV_32F);
     cv::GaussianBlur(small, small, {0, 0}, .7);

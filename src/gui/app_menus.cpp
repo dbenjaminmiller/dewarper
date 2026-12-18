@@ -20,7 +20,7 @@ wxString historyItemLabel(bool redo, const wxString &action) {
         label = wxString::Format(_("&Redo %s"), action);
     else
         label = wxString::Format(_("&Undo %s"), action);
-#ifdef __WXOSX__
+#if defined(__WXOSX__) || defined(__WXGTK__)
     return withShortcut(label, redo ? "Ctrl+Shift+Z" : "Ctrl+Z");
 #else
     return withShortcut(label, redo ? "Ctrl+Y" : "Ctrl+Z");

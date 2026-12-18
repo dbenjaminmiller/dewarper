@@ -117,6 +117,74 @@ inline int blankFrameInset(const cv::Mat &band, int expected) {
     return std::max(missing, expected) + 2;
 }
 
+inline int clippedBracket(const cv::Mat &strip, int edge) {
+    if (strip.type() != CV_8UC3 || edge < 10 || strip.cols != 6 * edge + 1 ||
+        strip.rows < 30 * edge)
+        return 0;
+    cv::Mat gray, light, ink;
+    cv::cvtColor(strip, gray, cv::COLOR_BGR2GRAY);
+    cv::GaussianBlur(gray, gray, {3, 3}, .7);
+    cv::morphologyEx(gray, light, cv::MORPH_CLOSE, cv::Mat::ones(edge | 1, edge | 1, CV_8U));
+    ink = (gray < light * .68) & (light > 85);
+    cv::Mat labels, stats, centers;
+    const int count = cv::connectedComponentsWithStats(ink, labels, stats, centers);
+    const int cut = 2 * edge;
+    const int gap = std::max(3, cvRound(.16 * edge));
+    int first = cut + gap;
+    for (int i = 1; i < count; ++i) {
+        const int *s = stats.ptr<int>(i);
+        const cv::Rect box(s[0], s[1], s[2], s[3]);
+        if (box.x < .85 * edge || box.x >= first || box.y < edge ||
+            box.br().y > strip.rows - edge || box.height < 4 * edge ||
+            box.height > .65 * strip.rows || box.width < .24 * edge ||
+            s[4] < .09 * edge * box.height)
+            continue;
+        const cv::Mat system = ink.rowRange(box.y, box.br().y);
+        cv::Mat mass;
+        cv::reduce(system, mass, 0, cv::REDUCE_AVG, CV_32F);
+        const auto present = [&](int x) { return x < strip.cols && mass.at<float>(0, x) > 178.; };
+        int x = box.x;
+        while (x < strip.cols && !present(x))
+            ++x;
+        const int start = x;
+        while (present(x))
+            ++x;
+        const int width = x - start;
+        if (width < .2 * edge || width > .74 * edge || start - box.x > 1.48 * edge)
+            continue;
+        if (start - box.x > .35 * edge &&
+            (box.br().x > start + .1 * edge || box.br().x < start - .5 * edge))
+            continue;
+        const int end = x;
+        while (x < strip.cols && !present(x))
+            ++x;
+        const int bar = x;
+        while (present(x))
+            ++x;
+        if (bar - end < .06 * edge || bar - end > .53 * edge || x - bar < .048 * edge ||
+            x - bar > .65 * width || x + edge >= strip.cols)
+            continue;
+        int joins = 0;
+        bool joined = false;
+        for (int y = 0; y < system.rows; ++y) {
+            const bool line = cv::countNonZero(system.row(y).colRange(x, x + edge)) >= .86 * edge;
+            if (line && !joined)
+                ++joins;
+            joined = line;
+        }
+        if (joins >= 4)
+            first = box.x;
+    }
+    if (first >= cut + gap)
+        return 0;
+    const auto margin = gray.colRange(first - 2 * gap, first);
+    if (cv::countNonZero(margin < 77) > .003 * margin.total() ||
+        cv::countNonZero(ink.colRange(first - 2 * gap, first)) > .003 * margin.total() ||
+        cv::countNonZero(margin > 251) > .015 * margin.total())
+        return 0;
+    return cut - first + gap;
+}
+
 inline int clippedFolio(const cv::Mat &strip, int edge) {
     if (strip.type() != CV_8UC3 || edge < 10 || strip.cols != 5 * edge + 1 ||
         strip.rows < 30 * edge)

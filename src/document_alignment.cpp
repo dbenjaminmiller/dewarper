@@ -986,6 +986,153 @@ struct PitchField {
     }
 };
 
+struct FoldProfile {
+    ProfileField field;
+    std::vector<Points> checks;
+};
+
+struct WidthField {
+    std::array<double, 4> bounds;
+    int side;
+    double pitch;
+    cv::Vec3d eye, fit{};
+    std::array<double, 33> extra{};
+    std::optional<FoldProfile> profile = std::nullopt;
+
+    double distance(double x) const { return (side ? 1. : -1.) * (bounds[2 * side] - x) / pitch; }
+
+    static cv::Vec3d basis(double d) {
+        if (d < 0.)
+            d = 2. * std::expm1(.5 * d);
+        const double t = std::max(0., 1. - d / 16.);
+        return {t * t, std::pow(t, 4), std::pow(t, 8)};
+    }
+
+    cv::Vec3d lift(cv::Vec3d point, double x) const {
+        return point + (point - eye) * fit.dot(basis(distance(x)));
+    }
+
+    bool limitStretch(const std::array<double, 33> &length) {
+        const auto &surface = profile->field;
+        const auto &rows = surface.rows;
+        const double step = .5 * pitch;
+        constexpr double bound = 1.34 * 1.34;
+        const double dx = (surface.bounds[2] - surface.bounds[0]) / (ProfileField::knots - 1);
+        std::array<double, 32> limits;
+        limits.fill(.32);
+        for (int k = 1; k < ProfileField::knots; ++k) {
+            const double x = surface.bounds[0] + k * dx;
+            const int first = std::max(0, cvFloor(2. * distance(side ? x : x - dx)));
+            const int last = std::min(32, cvCeil(2. * distance(side ? x - dx : x)));
+            if (first >= last)
+                continue;
+            double slope = 0., cross = 0.;
+            for (std::size_t j = 0; j < rows.size(); ++j) {
+                const auto &row = rows[j];
+                slope = std::max(slope, surface.strength *
+                                            std::abs(row.offset[k] - row.offset[k - 1]) / dx);
+                if (!j)
+                    continue;
+                const auto &prev = rows[j - 1];
+                for (int col : {k - 1, k}) {
+                    const double d = surface.strength * (row.offset[col] - prev.offset[col]);
+                    cross = std::max(cross, 1.5 * std::abs(d) / (row.y - prev.y + d));
+                }
+            }
+            const double scale = 1. + cross;
+            if (scale * scale >= bound)
+                return false;
+            const double limit =
+                bound * (1. - slope * slope * scale * scale / (bound - scale * scale));
+            if (limit < 1.)
+                return false;
+            for (int i = first; i < last; ++i)
+                limits[i] = std::min(limits[i], std::sqrt(limit) - 1.);
+        }
+        for (int i = 31; i >= 0; --i)
+            extra[i] = extra[i + 1] + std::min(length[i] - length[i + 1], step * limits[i]);
+        return extra[0] < length[0] && extra[0] > .75 * length[0];
+    }
+
+    cv::Point2d shift(cv::Point2d p, double scale) const {
+        const double d = 2. * distance(p.x);
+        if (d >= 32.)
+            return {};
+        const int i = std::max(0, int(d));
+        const double t = d < 0. ? 4. * std::expm1(.25 * d) : d - i;
+        return {(side ? -1. : 1.) * (extra[i] + t * (extra[i + 1] - extra[i])),
+                profile ? profile->field.shift(p, scale).y : 0.};
+    }
+};
+
+struct Opening {
+    double x, first, last, top, bottom, clearance;
+    std::vector<double> offsets;
+    Points checks;
+};
+
+struct OpeningField {
+    std::array<double, 4> bounds;
+    double pitch;
+    std::vector<Opening> bars;
+
+    cv::Point2d shift(cv::Point2d p, double) const {
+        if (p.x - bounds[0] > 22. * pitch)
+            return {};
+        for (const auto &bar : bars) {
+            if (p.y <= bar.top || p.y >= bar.bottom)
+                continue;
+            const double d = (p.x - bar.x) / pitch;
+            const double w = std::clamp(
+                d < 0. ? (d + bar.clearance) / (bar.clearance - .65) : (18. - d) / 15., 0., 1.);
+            const double scale = w * w * (3. - 2. * w);
+            const auto &z = bar.offsets;
+            if (p.y < bar.first)
+                return {scale * z.front() * (p.y - bar.top) / (bar.first - bar.top), 0.};
+            if (p.y > bar.last)
+                return {scale * z.back() * (bar.bottom - p.y) / (bar.bottom - bar.last), 0.};
+            const int n = int(z.size()) - 1;
+            const double u = n * (p.y - bar.first) / (bar.last - bar.first);
+            const int k = std::clamp(int(u), 0, n - 1);
+            return {scale * (z[k] + (u - k) * (z[k + 1] - z[k])), 0.};
+        }
+        return {};
+    }
+};
+
+struct ClosingBar {
+    double x, y, pitch, slope;
+    Points checks;
+    double clearance = 0.;
+};
+
+struct ClosingField {
+    std::array<double, 4> bounds;
+    int side;
+    double pitch, center;
+    std::vector<ClosingBar> bars;
+
+    cv::Point2d shift(cv::Point2d p, double) const {
+        const double sign = side ? 1. : -1.;
+        if (sign * (center - p.x) >= 17.5 * pitch)
+            return {};
+        double offset = 0.;
+        for (const auto &bar : bars) {
+            const double height =
+                std::min(6. * pitch, .20 * bar.clearance / std::max(.001, std::abs(bar.slope)));
+            const double v = (p.y - bar.y) / height;
+            if (std::abs(v) >= 1.)
+                continue;
+            const double distance = sign * (bar.x - p.x);
+            const double w = std::clamp(
+                std::min((16. - distance / pitch) / 14., 1. + distance / bar.clearance), 0., 1.);
+            const double u = 1. - v * v * v * v;
+            offset += (p.y - bar.y) * bar.slope * u * u * w * w * (3. - 2. * w);
+        }
+        return {offset, 0.};
+    }
+};
+
 struct CornerField {
     struct Corner {
         double x, y, depth, extent, amplitude, linear = 0., quadratic = 0.;
@@ -1129,6 +1276,32 @@ template <typename Map> PageModel composeAlignment(const PageModel &base, const 
         ny = knots(covered[3] - covered[1], bounds[3] - bounds[1]);
         bounds = covered;
     }
+    if constexpr (std::is_same_v<Map, WidthField>) {
+        bounds[2 * field.side] += (field.side ? 1. : -1.) * 4. * field.pitch;
+        nx = std::max(field.profile ? 224 : 144, base.height_grid.cols);
+        ny = std::max(32, base.height_grid.rows);
+        if (field.profile)
+            ny = std::max(
+                ny, std::clamp(static_cast<int>(field.profile->field.rows.size()) * 6, 56, 96));
+    }
+    if constexpr (std::is_same_v<Map, ClosingField> || std::is_same_v<Map, OpeningField>) {
+        bounds = *base.height_bounds;
+        nx = std::max(224, base.height_grid.cols);
+        ny = std::max(std::clamp(cvRound((bounds[3] - bounds[1]) / field.pitch), 96, 224),
+                      base.height_grid.rows);
+    }
+    if constexpr (std::is_same_v<Map, OpeningField>) {
+        double left = bounds[0];
+        for (const auto &bar : field.bars) {
+            const double x = bar.x - (bar.clearance + 1.) * field.pitch;
+            for (double y : {bar.top, bar.bottom})
+                left = std::min(left, flatToSurface(base, {x, y}).x);
+        }
+        const double step = (bounds[2] - bounds[0]) / (nx - 1);
+        const int extra = std::min(std::max(0, 256 - nx), cvCeil((bounds[0] - left) / step));
+        bounds[0] -= extra * step;
+        nx += extra;
+    }
     if constexpr (std::is_same_v<Map, FrameField>)
         nx = std::max(nx, 32);
     if constexpr (std::is_same_v<Map, OrnamentField>)
@@ -1172,7 +1345,9 @@ template <typename Map> PageModel composeAlignment(const PageModel &base, const 
             for (int iteration = 0; iteration < 12; ++iteration)
                 source = desired + field.shift(source, base.pixel_scale);
             const auto source_uv = flatToSurface(base, source);
-            const auto corrected = base.embedding(source_uv.x, source_uv.y)[0];
+            auto corrected = base.embedding(source_uv.x, source_uv.y)[0];
+            if constexpr (std::is_same_v<Map, WidthField>)
+                corrected = field.lift(corrected, source.x);
             const auto origin = primitive.embedding(uv.x, uv.y)[0];
             model.offset_grid.at<cv::Vec2d>(j, i) = {corrected[0] - origin[0],
                                                      corrected[1] - origin[1]};
@@ -1203,7 +1378,8 @@ bool isSafeCorrection(const PageModel &base, const PageModel &candidate, const M
             const auto singular = jacobian.jacobiSvd().singularValues();
             strain = std::max({strain, std::abs(singular[0] - 1), std::abs(singular[1] - 1)});
             if (strain > (std::is_same_v<Map, FrameField> || std::is_same_v<Map, ProfileField> ||
-                                  std::is_same_v<Map, OrnamentField>
+                                  std::is_same_v<Map, OrnamentField> ||
+                                  std::is_same_v<Map, WidthField>
                               ? .34
                               : .15))
                 return false;
@@ -1302,10 +1478,816 @@ std::optional<std::array<double, 5>> staffLevels(const PageModel &model, const S
     return level;
 }
 
+Points bindingPoints(const PageModel &base, double center, int side) {
+    Points binding;
+    if (base.diagnostics.contains("vertical_rules"))
+        for (const auto &rule : base.diagnostics.at("vertical_rules")) {
+            if (rule.at("kind") != "binding" || rule.at("points").size() < 16)
+                continue;
+            Points points;
+            for (const auto &p : rule.at("points"))
+                points.emplace_back(p[0].get<double>(), p[1].get<double>());
+            for (auto p : base.inverse(points))
+                if (isFinite(p) && (side ? 1. : -1.) * (p.x - center) > 0.)
+                    binding.push_back(p);
+        }
+    return binding;
+}
+
+std::optional<OpeningField> openingBars(const PageModel &base, const cv::Mat &gray,
+                                        const std::vector<std::array<double, 5>> &levels) {
+    std::vector<double> pitches;
+    for (const auto &row : levels)
+        pitches.push_back((row[4] - row[0]) / 4.);
+    const double pitch = detail::upperMedianOrZero(pitches);
+    if (pitch * base.pixel_scale < 12. || !(pitch > 0.))
+        return std::nullopt;
+    constexpr int unit = 20, step = 5;
+    const double top = levels.front()[0] - 2. * pitch, bottom = levels.back()[4] + 2. * pitch;
+    const double left = base.music_bounds[0] - 5. * pitch, scale = pitch / unit;
+    if (!(bottom - top > 20. * pitch && bottom - top < 600. * pitch))
+        return std::nullopt;
+    cv::Mat map(cvCeil((bottom - top) / (step * scale)), 12 * unit / step, CV_32FC2);
+    Points probes;
+    probes.reserve(map.total());
+    for (int y = 0; y < map.rows; ++y)
+        for (int x = 0; x < map.cols; ++x)
+            probes.emplace_back(left + (x + .5) * step * scale, top + (y + .5) * step * scale);
+    const auto raw = base.forward(probes);
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        if (!isFinite(raw[i]))
+            return std::nullopt;
+        map.ptr<cv::Vec2f>()[i] = {float(raw[i].x), float(raw[i].y)};
+    }
+    cv::Mat grid, image, paper, core, labels, stats, centers;
+    cv::resize(map, grid, {}, step, step);
+    cv::remap(gray, image, grid, {}, cv::INTER_LINEAR, cv::BORDER_CONSTANT, 255);
+    cv::dilate(image, paper, cv::Mat::ones(11, 2 * unit + 1, CV_8U));
+    const cv::Mat ink = image < .62 * paper;
+    cv::morphologyEx(ink, core, cv::MORPH_CLOSE, cv::Mat::ones(5, 1, CV_8U));
+    cv::morphologyEx(core, core, cv::MORPH_OPEN, cv::Mat::ones(25, 1, CV_8U));
+    const int count = cv::connectedComponentsWithStats(core, labels, stats, centers);
+    const auto binding = bindingPoints(base, base.music_bounds[0] + 4. * pitch, 0);
+    OpeningField field{base.music_bounds, pitch, {}};
+    for (int id = 1; id < count; ++id) {
+        const int *box = stats.ptr<int>(id);
+        const int x = box[0], y = box[1], w = box[2], h = box[3];
+        if (h < 8 * unit || x < unit || x + w > 9 * unit || w > 2 * unit || box[4] < 2 * h ||
+            box[4] > 13 * h)
+            continue;
+        const double first = top + y * scale, last = top + (y + h) * scale;
+        double low = first - 5. * pitch, high = last + 5. * pitch;
+        std::vector<int> joins;
+        for (const auto &row : levels) {
+            if (row[4] < first - pitch)
+                low = std::max(low, .5 * (row[4] + first));
+            else if (row[0] > last + pitch)
+                high = std::min(high, .5 * (row[0] + last));
+            else if (row[0] >= first - pitch && row[4] <= last + pitch)
+                for (double level : row)
+                    joins.push_back(cvRound((level - top) / scale));
+        }
+        if (joins.size() < 10 || std::abs(joins.front() - y) > .8 * unit ||
+            std::abs(joins.back() - y - h) > .8 * unit ||
+            std::min(first - low, high - last) < 1.1 * pitch)
+            continue;
+        Points samples;
+        std::vector<double> widths;
+        for (int j = y; j < y + h; ++j) {
+            const auto *row = labels.ptr<int>(j);
+            int l = x, r = x + w - 1;
+            while (l <= r && row[l] != id)
+                ++l;
+            while (r > l && row[r] != id)
+                --r;
+            if (l > r)
+                continue;
+            const auto *line = ink.ptr<uchar>(j);
+            l = r = (l + r) / 2;
+            if (!line[l])
+                continue;
+            while (l && line[l - 1])
+                --l;
+            while (r + 1 < ink.cols && line[r + 1])
+                ++r;
+            if (r - l < 1 || r - l >= 13)
+                continue;
+            widths.push_back(r + 1 - l);
+            samples.emplace_back(.5 * (l + r + 1), j + .5);
+        }
+        if (samples.size() < .60 * h)
+            continue;
+        const double thickness = detail::upperMedianOrZero(widths);
+        const int intervals = cvCeil(h / double(unit));
+        Points held;
+        std::vector<double> path;
+        const auto fit = [&](double tolerance) {
+            held.clear();
+            path.clear();
+            Points trace;
+            double gap = 0., previous = y;
+            for (std::size_t k = 0; k < samples.size(); ++k) {
+                if (std::abs(widths[k] - thickness) > tolerance)
+                    continue;
+                const auto point = samples[k];
+                gap = std::max(gap, point.y - previous);
+                previous = point.y;
+                if (int(point.y) % 4 == 1)
+                    held.emplace_back(left + point.x * scale, top + point.y * scale);
+                else
+                    trace.push_back(point);
+            }
+            if (std::max(gap, y + h - previous) > 2.3 * unit || trace.size() < .40 * h ||
+                held.size() < .12 * h)
+                return false;
+            for (int j = 0; j <= intervals; ++j) {
+                const double level = y + h * (double(j) / intervals);
+                double sw = 0., sx = 0., sy = 0., sxy = 0., syy = 0.;
+                for (auto p : trace) {
+                    const double t = (p.y - level) / unit;
+                    if (std::abs(t) > 2.3)
+                        continue;
+                    const double weight = std::exp(-.8 * t * t);
+                    sw += weight;
+                    sx += weight * p.x;
+                    sy += weight * t;
+                    sxy += weight * p.x * t;
+                    syy += weight * t * t;
+                }
+                const double det = sw * syy - sy * sy;
+                if (sw < 3. || det < .04 * sw * sw)
+                    break;
+                const double center = (sx * syy - sy * sxy) / det;
+                if (!path.empty() && std::abs(center - path.back()) > .11 * h / intervals)
+                    break;
+                path.push_back(center);
+            }
+            return int(path.size()) == intervals + 1;
+        };
+        if (!fit(std::max(1.6, .24 * thickness)) &&
+            (joins.size() < 20 || samples.size() <= .94 * h || !fit(std::max(2., .36 * thickness))))
+            continue;
+        const auto [a, b] = std::minmax_element(path.begin(), path.end());
+        const double drift = (*b - *a) * scale;
+        if (drift < std::max(.072 * pitch, 1.65 / base.pixel_scale) ||
+            drift > std::min(1.05 * pitch, .35 * std::min(first - low, high - last)))
+            continue;
+        const double mid = .5 * (*a + *b);
+        int confirmed = 0;
+        for (int level : joins) {
+            const int k = std::clamp(cvRound((level - y) * double(intervals) / h), 0, intervals);
+            const int col = cvRound(path[k]);
+            if (level < 5 || level + 5 >= ink.rows || col < unit || col + 2 * unit >= ink.cols)
+                continue;
+            cv::Mat columns;
+            cv::reduce(ink(cv::Rect(col + 7, level - 5, 24, 11)), columns, 0, cv::REDUCE_MAX);
+            if (cv::countNonZero(columns) >= 18)
+                ++confirmed;
+        }
+        if (confirmed < .78 * joins.size())
+            continue;
+        for (double &v : path)
+            v = (v - mid) * scale;
+        const double center = left + mid * scale;
+        double clearance = 9.;
+        for (const auto &p : binding)
+            if (p.y >= low - pitch && p.y <= high + pitch)
+                clearance = std::min(clearance, (center - p.x) / pitch - .6);
+        if (clearance < 1.6 || drift > .23 * (clearance - .65) * pitch)
+            continue;
+        field.bars.push_back(
+            {center, first, last, low, high, clearance, std::move(path), std::move(held)});
+    }
+    if (field.bars.empty())
+        return std::nullopt;
+    std::sort(field.bars.begin(), field.bars.end(),
+              [](const auto &a, const auto &b) { return a.first < b.first; });
+    for (std::size_t k = 1; k < field.bars.size(); ++k) {
+        auto &a = field.bars[k - 1];
+        auto &b = field.bars[k];
+        if (b.first - a.last < 2.2 * pitch)
+            return std::nullopt;
+        const double middle = .5 * (a.last + b.first);
+        a.bottom = std::min(a.bottom, middle);
+        b.top = std::max(b.top, middle);
+    }
+    return field;
+}
+
+std::optional<ClosingBar> closingBar(const PageModel &model, const cv::Mat &gray,
+                                     const std::array<double, 5> &levels, int side,
+                                     bool paired = false) {
+    constexpr int unit = 24, n = 6 * unit, step = 6;
+    const double pitch = (levels[4] - levels[0]) / 4.;
+    const double edge = model.music_bounds[2 * side];
+    const double sign = side ? 1. : -1.;
+    const auto point = [&](double x, double y) {
+        return cv::Point2d{edge + sign * pitch * x, levels[2] + pitch * y};
+    };
+    cv::Mat map(n / step, n / step, CV_32FC2);
+    Points probes;
+    for (int y = 0; y < map.rows; ++y)
+        for (int x = 0; x < map.cols; ++x)
+            probes.push_back(point((x + .5) * step / unit - 3., (y + .5) * step / unit - 3.));
+    const auto raw = model.forward(probes);
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        if (!isFinite(raw[i]))
+            return std::nullopt;
+        map.ptr<cv::Vec2f>()[i] = {float(raw[i].x), float(raw[i].y)};
+    }
+    cv::Mat grid, image, paper;
+    cv::resize(map, grid, {n, n});
+    cv::remap(gray, image, grid, {}, cv::INTER_LINEAR, cv::BORDER_REPLICATE);
+    const int kernel = paired ? unit + 1 : unit / 2 + 1;
+    cv::dilate(image, paper, cv::Mat::ones(kernel, kernel, CV_8U));
+    int separate = 0;
+    const cv::Mat ink = image < .69 * paper;
+    Points samples;
+    for (int y = unit; y < n - unit; ++y) {
+        if (y % unit < 6 || y % unit >= unit - 6)
+            continue;
+        const auto *line = ink.ptr<uchar>(y);
+        int last = paired ? n / 2 + unit : n - unit - 10;
+        while (last >= 0 && line[last])
+            --last;
+        while (last >= 0 && !line[last])
+            --last;
+        int first = last;
+        while (first > 0 && line[first - 1])
+            --first;
+        if (paired) {
+            const int width = last - first + 1;
+            if (first < unit || width < 4 || width > 19 || last + 3 >= n)
+                continue;
+            const auto *values = image.ptr<uchar>(y);
+            if (width <= 11) {
+                int stop = first - 1;
+                while (stop >= unit && !line[stop])
+                    --stop;
+                int start = stop;
+                while (start >= unit && line[start])
+                    --start;
+                if (first - stop > 7 || stop - start < 2 || stop - start > 8 || last - start < 9 ||
+                    last - start > 21 || stop - start > width)
+                    continue;
+                ++separate;
+            } else {
+                const auto divide =
+                    std::max_element(values + first + 2, values + first + width / 2);
+                const double trough = std::max(*std::min_element(values + first, divide),
+                                               *std::min_element(divide + 1, values + last + 1));
+                if (*divide - trough > .14 * paper.at<uchar>(y, last))
+                    ++separate;
+            }
+            const double threshold = .69 * paper.at<uchar>(y, last);
+            const double change = values[last + 1] - values[last];
+            if (change < 4.)
+                continue;
+            const double boundary =
+                last + .5 + std::clamp((threshold - values[last]) / change, 0., 1.);
+            samples.emplace_back((boundary - 3.) / unit - 3., (y + .5) / unit - 3.);
+            continue;
+        }
+        if (first < unit + 4 || last - first < 1 || last - first >= 10)
+            continue;
+        double sum = 0., mass = 0.;
+        for (int x = first; x <= last; ++x) {
+            const double w = paper.at<uchar>(y, x) - image.at<uchar>(y, x);
+            sum += (x + .5) * w;
+            mass += w;
+        }
+        samples.emplace_back(sum / (unit * mass) - 3., (y + .5) / unit - 3.);
+    }
+    if (samples.size() < 39 || (paired && separate < 12))
+        return std::nullopt;
+    double slope = 0., center = 0.;
+    const auto fit = [&](bool check) {
+        double xx = 0., xy = 0., x = 0., y = 0., count = 0.;
+        std::array<int, 4> spaces{};
+        for (const auto &p : samples) {
+            if ((static_cast<int>((p.y + 3.) * unit) % 2 != 0) != check ||
+                std::abs(p.x - center - slope * p.y) > .06)
+                continue;
+            ++spaces[static_cast<int>(p.y + 2.)];
+            xx += p.y * p.y;
+            xy += p.y * p.x;
+            x += p.y;
+            y += p.x;
+            ++count;
+        }
+        if (count < 18 || *std::min_element(spaces.begin(), spaces.end()) < 3)
+            return false;
+        slope = (count * xy - x * y) / (count * xx - x * x);
+        center = (y - slope * x) / count;
+        return std::abs(slope) < .095;
+    };
+    std::vector<double> top, bottom;
+    for (const auto &p : samples) {
+        if (static_cast<int>((p.y + 3.) * unit) % 2 != 0)
+            continue;
+        if (p.y < -1.)
+            top.push_back(p.x);
+        if (p.y > 1.)
+            bottom.push_back(p.x);
+    }
+    if (top.size() < 3 || bottom.size() < 3)
+        return std::nullopt;
+    const double a = detail::upperMedianOrZero(top), b = detail::upperMedianOrZero(bottom);
+    slope = (b - a) / 3.;
+    center = .5 * (a + b);
+    if (!fit(false))
+        return std::nullopt;
+    ClosingBar bar{point(center, 0).x, levels[2], pitch, sign * slope, {}};
+    for (const auto &p : samples)
+        if (static_cast<int>((p.y + 3.) * unit) % 2 && std::abs(p.x - center - slope * p.y) < .06)
+            bar.checks.push_back(point(p.x, p.y));
+    if (!fit(true) || std::abs(sign * slope - bar.slope) > .011 ||
+        std::abs(point(center, 0).x - bar.x) > .025 * pitch)
+        return std::nullopt;
+    int inside = 0, outside = 0;
+    for (int y = unit / 3; y < n - unit / 3; ++y) {
+        const int x = static_cast<int>((3. + center + slope * ((y + .5) / unit - 3.)) * unit);
+        if (x < 0 || x >= n || !ink.at<uchar>(y, x))
+            continue;
+        inside += y >= unit && y < n - unit;
+        outside += y < unit - 6 || y >= n - unit + 6;
+    }
+    if (inside < 3.4 * unit || outside > .18 * unit)
+        return std::nullopt;
+    int joined = 0;
+    for (int k = -2; k <= 2; ++k) {
+        const int x = static_cast<int>((3. + center + slope * k) * unit);
+        const int y = (k + 3) * unit;
+        if (x < unit || x + unit + unit / 2 - 4 > n)
+            return std::nullopt;
+        const auto hits = [&](int start) {
+            const cv::Rect region{start, y - 4, unit / 2, 8};
+            cv::Mat columns;
+            cv::reduce(ink(region), columns, 0, cv::REDUCE_MAX);
+            return cv::countNonZero(columns);
+        };
+        if (hits(x - unit + 3) >= 10 && hits(x + (paired ? unit / 2 - 1 : unit - 4)) <= 3)
+            ++joined;
+    }
+    return joined >= 4 ? std::optional<ClosingBar>(std::move(bar)) : std::nullopt;
+}
+
 struct MeasuredEnd {
     double level = 0., pitch = 0.;
     Points offsets;
 };
+
+std::optional<WidthField> fitFold(const PageModel &base, const std::vector<StaffTrace> &staves,
+                                  int side, double pitch, double width_ratio) {
+    WidthField field{base.music_bounds, side, pitch, -(base.rotation.t() * base.translation)};
+    const double edge = field.bounds[2 * side], step = side ? -pitch : pitch;
+    const auto point = [&](double x, double y) {
+        const auto uv = flatToSurface(base, {x, y});
+        return base.embedding(uv.x, uv.y)[0];
+    };
+    constexpr std::array<double, 8> stations{16., 12., 9., 7., 5., 3., 1.5, .25};
+    using Row = std::array<cv::Vec3d, stations.size()>;
+    std::vector<Row> rows;
+    std::vector<double> centers;
+    for (const auto &staff : staves) {
+        const auto &end = side ? staff.right : staff.left;
+        if (!end)
+            continue;
+        const auto tip = base.inverse(*end);
+        if (!isFinite(tip) || std::abs(tip.x - edge) > 2. * pitch)
+            continue;
+        const auto levels = staffLevels(base, staff);
+        if (!levels || std::abs(tip.y - (*levels)[2]) > .6 * pitch)
+            continue;
+        Points trace;
+        for (std::size_t j = 0; j < staff.x.size(); ++j) {
+            if (std::abs(staff.x[j] - end->x) > 32. * pitch * base.pixel_scale)
+                continue;
+            std::vector<double> xs, ys;
+            for (int k = 0; k < 5; ++k) {
+                if (!std::isfinite(staff.y[j][k]))
+                    continue;
+                const auto p = base.inverse(cv::Point2d{staff.x[j], staff.y[j][k]});
+                if (isFinite(p) && std::abs(p.y - (*levels)[k]) < .6 * pitch) {
+                    xs.push_back(field.distance(p.x));
+                    ys.push_back(p.y - (*levels)[k]);
+                }
+            }
+            if (xs.size() >= 3)
+                trace.emplace_back(detail::finiteInterpolatedQuantile(xs, .5),
+                                   detail::finiteInterpolatedQuantile(ys, .5));
+        }
+        const auto less = [](auto a, auto b) { return a.x < b.x; };
+        std::sort(trace.begin(), trace.end(), less);
+        if (trace.size() < 6 || trace.front().x > 3. || trace.back().x < 16.)
+            continue;
+        if (field.distance(tip.x) < trace.front().x)
+            trace.insert(trace.begin(), {field.distance(tip.x), tip.y - (*levels)[2]});
+        Row row;
+        bool valid = true;
+        for (std::size_t i = 0; i < stations.size(); ++i) {
+            const double d = stations[i];
+            auto b = std::lower_bound(trace.begin() + 1, trace.end(), cv::Point2d{d, 0}, less);
+            const auto a = b - 1;
+            if (b == trace.end() || !(b->x - a->x > 0. && b->x - a->x < 5.)) {
+                valid = false;
+                break;
+            }
+            const double t = std::clamp((d - a->x) / (b->x - a->x), 0., 1.);
+            row[i] = point(edge + step * d, (*levels)[2] + (1. - t) * a->y + t * b->y);
+        }
+        if (valid) {
+            rows.push_back(row);
+            centers.push_back((*levels)[2]);
+        }
+    }
+    if (rows.size() < 5)
+        return std::nullopt;
+    const auto median = [](const auto &v) { return detail::finiteInterpolatedQuantile(v, .5); };
+    const double span = field.bounds[3] - field.bounds[1];
+    bool steep = false;
+    const auto estimate = [&](double separation, double quantile) -> std::optional<WidthField> {
+        auto candidate = field;
+        Eigen::Matrix3d normal = .002 * Eigen::Matrix3d::Identity();
+        Eigen::Vector3d rhs = Eigen::Vector3d::Zero();
+        for (std::size_t i = 1; i < stations.size(); ++i) {
+            std::vector<double> samples;
+            for (std::size_t j = 0; j < rows.size(); ++j)
+                for (std::size_t k = 0; k < j; ++k) {
+                    if (std::abs(centers[j] - centers[k]) < separation * span)
+                        continue;
+                    const double ratio =
+                        cv::norm(rows[j][0] - rows[k][0]) / cv::norm(rows[j][i] - rows[k][i]);
+                    if (std::abs(ratio - 1.) < .075)
+                        samples.push_back(ratio - 1.);
+                }
+            if (samples.size() < rows.size())
+                return std::nullopt;
+            const auto terms = field.basis(stations[i]);
+            const Eigen::Vector3d t(terms[0], terms[1], terms[2]);
+            const double typical = median(samples);
+            if (i == stations.size() - 1 &&
+                (!(typical > .002) ||
+                 detail::finiteInterpolatedQuantile(samples, .25) < .15 * typical))
+                return std::nullopt;
+            const double value = detail::finiteInterpolatedQuantile(samples, quantile);
+            normal += t * t.transpose();
+            rhs += t * value;
+        }
+        const Eigen::Vector3d fit = normal.ldlt().solve(rhs);
+        candidate.fit = {fit[0], fit[1], fit[2]};
+        for (int i = 31; i >= 0; --i) {
+            const double x = edge + step * .5 * i;
+            std::vector<double> arc;
+            for (const double y : centers) {
+                const double next = x + .5 * step;
+                const auto a = candidate.lift(point(x, y), x),
+                           b = candidate.lift(point(next, y), next);
+                arc.push_back(2. * cv::norm(b - a) / pitch);
+            }
+            const double ratio = median(arc);
+            if (!(ratio > .93 && ratio < 1.6)) {
+                steep = ratio >= 1.6;
+                return std::nullopt;
+            }
+            candidate.extra[i] =
+                candidate.extra[i + 1] + .5 * pitch * std::clamp(ratio - 1., 0., .32);
+        }
+        if (candidate.extra[0] - candidate.extra[8] < .20 * pitch ||
+            candidate.extra[0] > 2.5 * pitch)
+            return std::nullopt;
+        return candidate;
+    };
+    if (auto fold = estimate(.35, .5 + std::clamp(.88 - width_ratio, 0., .18)))
+        return fold;
+    if (steep)
+        return estimate(.16, .35);
+    return std::nullopt;
+}
+
+std::optional<FoldProfile> foldProfile(const PageModel &base, const std::vector<StaffTrace> &staves,
+                                       const cv::Mat &gray, const WidthField &fold) {
+    const double pitch = fold.pitch;
+    auto strip = base;
+    const double edge = base.music_bounds[2 * fold.side];
+    strip.music_bounds[2 - 2 * fold.side] = edge + (fold.side ? -16. : 16.) * pitch;
+    strip.music_bounds[2 * fold.side] = edge + (fold.side ? 2. : -2.) * pitch;
+    const double width = strip.music_bounds[2] - strip.music_bounds[0];
+    FoldProfile profile{{strip.music_bounds, {}}, {}};
+    auto &rows = profile.field.rows;
+    constexpr int n = ProfileField::knots;
+    int active = 0;
+    for (const auto &staff : staves) {
+        const auto levels = staffLevels(base, staff);
+        if (!levels)
+            continue;
+        const double y = (*levels)[2];
+        if (!rows.empty() && y - rows.back().y < 5. * pitch)
+            return std::nullopt;
+        auto &row = rows.emplace_back(ProfileField::Row{y, Eigen::VectorXd::Zero(n)});
+        auto &check = profile.checks.emplace_back();
+        const auto &tip = fold.side ? staff.right : staff.left;
+        const bool located = tip && std::abs(base.inverse(*tip).x - edge) <= 2. * pitch;
+        const auto track = traceStaffProfile(strip, gray, y, ((*levels)[4] - (*levels)[0]) / 4.);
+        if (track.size() < (located ? 280u : 450u))
+            continue;
+        auto fit = fitProfile(track, pitch);
+        if (!fit.allFinite())
+            continue;
+        const auto index = [&](int i) { return fold.side ? n - 1 - i : i; };
+        int outer = n;
+        for (const auto &p : track)
+            if (!ProfileField::held(p.x))
+                outer = std::min(outer, index(static_cast<int>(std::lround((n - 1) * p.x))));
+        if (outer >= 11)
+            continue;
+        for (int i = 0; i < outer; ++i)
+            fit[index(i)] = fit[index(outer)];
+        const double end = fit.segment(fold.side ? n - 19 : 0, 19).cwiseAbs().maxCoeff();
+        if (fit.cwiseAbs().maxCoeff() > 1.7 * pitch)
+            continue;
+        if (end < .105 * pitch)
+            continue;
+        if (fit.segment(fold.side ? 0 : n - 16, 16).cwiseAbs().maxCoeff() > .14 * pitch) {
+            std::vector<double> shoulder;
+            for (const auto &p : track) {
+                const double d = fold.distance(strip.music_bounds[0] + p.x * width);
+                if (d >= 6. && d <= 11. && ProfileField::held(p.x))
+                    shoulder.push_back(std::abs(p.y));
+            }
+            if (shoulder.size() < 18 ||
+                detail::finiteInterpolatedQuantile(shoulder, .9) > .10 * pitch ||
+                fit.segment(fold.side ? n - 47 : 29, 18).cwiseAbs().maxCoeff() > .14 * pitch)
+                continue;
+        }
+        for (int i = 0; i < n; ++i) {
+            const double t = std::clamp((46. - i) / 18., 0., 1.);
+            fit[index(i)] *= t * t * (3. - 2. * t);
+        }
+        if ((fit.tail(n - 1) - fit.head(n - 1)).cwiseAbs().maxCoeff() > .54 * width / (n - 1))
+            continue;
+        double last = 16.;
+        for (const auto &p : track) {
+            if (!ProfileField::held(p.x))
+                continue;
+            const double x = strip.music_bounds[0] + p.x * width;
+            const double d = fold.distance(x);
+            if (d > 4.)
+                continue;
+            last = std::min(last, d);
+            check.emplace_back(x, y + p.y);
+        }
+        if (check.size() < (located ? 12u : 25u) || last > .65) {
+            check.clear();
+            continue;
+        }
+        row.offset = std::move(fit);
+        ++active;
+    }
+    if (active == 0)
+        return std::nullopt;
+    for (std::size_t i = 1; i < rows.size(); ++i)
+        if ((rows[i].offset - rows[i - 1].offset).cwiseAbs().maxCoeff() >
+            .16 * (rows[i].y - rows[i - 1].y))
+            return std::nullopt;
+    return profile;
+}
+
+bool improvesFold(const PageModel &base, const PageModel &candidate, const FoldProfile &profile) {
+    for (std::size_t j = 0; j < profile.checks.size(); ++j) {
+        const auto &pts = profile.checks[j];
+        if (pts.empty())
+            continue;
+        const auto result = candidate.inverse(base.forward(pts));
+        const double y = profile.field.rows[j].y;
+        std::vector<double> before, after;
+        for (std::size_t i = 0; i < pts.size(); ++i) {
+            if (!isFinite(result[i]))
+                return false;
+            before.push_back(std::abs(pts[i].y - y));
+            after.push_back(std::abs(result[i].y - y));
+        }
+        if (detail::finiteInterpolatedQuantile(after, .9) >
+            .59 * detail::finiteInterpolatedQuantile(before, .9))
+            return false;
+    }
+    return true;
+}
+
+struct Head {
+    double x, y, width, height;
+    int staff;
+};
+
+std::vector<Head> measureHeads(const PageModel &model, const std::vector<StaffTrace> &staves,
+                               const cv::Mat &gray) {
+    const auto &b = model.music_bounds;
+    constexpr int unit = 20, step = 10;
+    const cv::Mat kernel = cv::getStructuringElement(cv::MORPH_ELLIPSE, {9, 9});
+    std::vector<Head> heads;
+    for (int i = 0; i < static_cast<int>(staves.size()); ++i) {
+        const auto &staff = staves[i];
+        const auto levels = staffLevels(model, staff);
+        if (!levels || !staff.left || !staff.right)
+            continue;
+        const double pitch = ((*levels)[4] - (*levels)[0]) / 4.;
+        const double start = model.inverse(*staff.left).x;
+        const double end = model.inverse(*staff.right).x;
+        if (!std::isfinite(end - start) || end - start < .65 * (b[2] - b[0]) ||
+            pitch * model.pixel_scale < 11. || (end - start) / pitch > 320.)
+            continue;
+        const double left = start + 3. * pitch, top = (*levels)[0] - 2. * pitch;
+        const int cols = cvCeil((end - left) * unit / (pitch * step)) + 2;
+        if (cols < 64)
+            continue;
+        cv::Mat map(8 * unit / step, cols, CV_32FC2);
+        Points points;
+        for (int y = 0; y < map.rows; ++y)
+            for (int x = 0; x < cols; ++x)
+                points.emplace_back(left + (x + .5) * step * pitch / unit,
+                                    top + (y + .5) * step * pitch / unit);
+        const auto image = model.forward(points);
+        if (!std::all_of(image.begin(), image.end(), [](auto p) { return isFinite(p); }))
+            continue;
+        for (std::size_t j = 0; j < image.size(); ++j)
+            map.ptr<cv::Vec2f>()[j] = {float(image[j].x), float(image[j].y)};
+        cv::Mat grid, strip, paper, solid, labels, stats, centers;
+        cv::resize(map, grid, {cols * step, map.rows * step});
+        cv::remap(gray, strip, grid, {}, cv::INTER_LINEAR, cv::BORDER_CONSTANT, cv::Scalar(255));
+        cv::dilate(strip, paper, cv::Mat::ones(unit + 1, 2 * unit + 1, CV_8U));
+        cv::morphologyEx(strip < .64 * paper, solid, cv::MORPH_OPEN, kernel);
+        const int count = cv::connectedComponentsWithStats(solid, labels, stats, centers);
+        for (int k = 1; k < count; ++k) {
+            const auto *s = stats.ptr<int>(k);
+            const int w = s[cv::CC_STAT_WIDTH], h = s[cv::CC_STAT_HEIGHT];
+            const double density = double(s[cv::CC_STAT_AREA]) / (w * h);
+            const double x = left + (centers.at<double>(k, 0) + .5) * pitch / unit;
+            const double row = 2. * ((centers.at<double>(k, 1) + .5) / unit - 2.);
+            if (x < start + 4. * pitch || x > end - .25 * pitch || row > 10.5 || row < -2.5 ||
+                std::abs(row - std::round(row)) > .31)
+                continue;
+            if (w > .57 * unit && w < 1.85 * unit && h > .78 * unit && h < 1.25 * unit &&
+                density > .59 && density < .94)
+                heads.push_back(
+                    {x, top + (2. + .5 * row) * pitch, double(w) / unit, double(h) / unit, i});
+        }
+    }
+    return heads;
+}
+
+std::vector<Head> mapHeads(const PageModel &base, const PageModel &candidate,
+                           const std::vector<Head> &heads, double pitch) {
+    Points samples;
+    samples.reserve(4 * heads.size());
+    for (const auto &h : heads) {
+        samples.emplace_back(h.x - .5 * pitch * h.width, h.y);
+        samples.emplace_back(h.x + .5 * pitch * h.width, h.y);
+        samples.emplace_back(h.x, h.y - .5 * pitch * h.height);
+        samples.emplace_back(h.x, h.y + .5 * pitch * h.height);
+    }
+    const auto moved = candidate.inverse(base.forward(samples));
+    auto result = heads;
+    for (std::size_t i = 0; i < result.size(); ++i) {
+        const auto *p = moved.data() + 4 * i;
+        if (!isFinite(p[0]) || !isFinite(p[1]) || !isFinite(p[2]) || !isFinite(p[3]))
+            return {};
+        auto &h = result[i];
+        h.x = .5 * (p[0].x + p[1].x);
+        h.y = .5 * (p[2].y + p[3].y);
+        h.width = (p[1].x - p[0].x) / pitch;
+        h.height = (p[3].y - p[2].y) / pitch;
+    }
+    return result;
+}
+
+struct WidthSample {
+    double ratio, shoulder;
+    int rows;
+};
+
+std::optional<WidthSample> sampleWidth(const std::vector<Head> &heads, int side,
+                                       const std::array<double, 4> &bounds, double pitch, int count,
+                                       double band) {
+    const double span = bounds[2] - bounds[0];
+    std::vector<double> middle, height;
+    int samples = 0;
+    std::vector<std::vector<double>> outer(count), near(count), heights(count);
+    for (const auto &head : heads) {
+        const double d = (side ? 1. : -1.) * (bounds[2 * side] - head.x);
+        if (d > .22 * span && d < .65 * span) {
+            middle.push_back(head.width);
+            height.push_back(head.height);
+        } else if (d > .1 * pitch && d < band * pitch) {
+            outer[head.staff].push_back(head.width);
+            heights[head.staff].push_back(head.height);
+            ++samples;
+        } else if (d >= band * pitch && d < 16. * pitch)
+            near[head.staff].push_back(head.width);
+    }
+    if (middle.size() < 24 || samples < 7)
+        return std::nullopt;
+    const auto median = [](const auto &v) { return detail::finiteInterpolatedQuantile(v, .5); };
+    const double normal = median(middle);
+    if (normal < 1.1 || normal > 1.66)
+        return std::nullopt;
+    for (auto &width : middle)
+        width = std::abs(width - normal);
+    if (median(middle) > .12 * normal)
+        return std::nullopt;
+    std::vector<double> widths, tall, shoulder;
+    int first = count, last = -1;
+    for (int i = 0; i < count; ++i) {
+        if (!outer[i].empty()) {
+            widths.push_back(median(outer[i]));
+            tall.push_back(median(heights[i]));
+            first = std::min(first, i);
+            last = i;
+        }
+        if (!near[i].empty())
+            shoulder.push_back(median(near[i]));
+    }
+    if (widths.size() < 4 || last - first < .42 * count || shoulder.size() < 3 ||
+        std::abs(median(tall) - median(height)) > .105)
+        return std::nullopt;
+    const double ratio = median(widths) / normal;
+    const double consistent = detail::finiteInterpolatedQuantile(widths, .70) / normal;
+    if (band == 5. && consistent > .92)
+        return std::nullopt;
+    return WidthSample{ratio, median(shoulder) / normal, int(widths.size())};
+}
+
+std::optional<double> staffOffset(const cv::Mat &gray, const Points &picture, int i) {
+    const auto sample = [&](cv::Point2d p) { return sampleLuminance(gray, p); };
+    std::vector<double> offsets;
+    for (int k = 0; k < 5; ++k) {
+        const auto a = picture[10 * i + 2 * k], z = picture[10 * i + 2 * k + 1];
+        const auto inside = [&](cv::Point2d p) {
+            return p.x >= 0. && p.x < gray.cols - 1 && p.y >= 0. && p.y < gray.rows - 1;
+        };
+        if (!inside(a) || !inside(z) || cv::norm(z - a) < 5.)
+            continue;
+        const double paper = std::min(sample(a), sample(z));
+        std::array<double, 23> dark;
+        for (int j = 0; j < 23; ++j)
+            dark[j] = paper - sample(a + ((j + 1.) / 24.) * (z - a));
+        const auto peak = std::max_element(dark.begin(), dark.end());
+        if (*peak < std::max(16., .13 * paper))
+            continue;
+        double mass = 0., moment = 0.;
+        for (int j = 0; j < 23; ++j) {
+            const double weight = std::max(0., dark[j] - .32 * *peak);
+            moment += weight * (j - 11.);
+            mass += weight;
+        }
+        if (mass < .78 * *peak || mass > 6.3 * *peak)
+            continue;
+        offsets.push_back(moment / (24. * mass));
+    }
+    if (offsets.size() < 3)
+        return std::nullopt;
+    const double offset = detail::upperMedianOrZero(offsets);
+    int agree = 0;
+    for (const double d : offsets)
+        agree += std::abs(d - offset) < .072;
+    if (agree < 3)
+        return std::nullopt;
+    return offset;
+}
+
+bool bentEnds(const PageModel &base, const std::vector<StaffTrace> &staves, const cv::Mat &gray,
+              int side) {
+    int evidence = 0;
+    const double edge = base.music_bounds[2 * side];
+    for (const auto &staff : staves) {
+        const auto level = staffLevels(base, staff);
+        if (!level)
+            continue;
+        const double pitch = ((*level)[4] - (*level)[0]) / 4.;
+        if (!(pitch > 0.))
+            continue;
+        constexpr int count = 19;
+        Points probes;
+        for (int i = 0; i < count; ++i) {
+            const double distance = i < 3 ? .1 + .09 * i : .35 + .2 * (i - 3);
+            const double x = edge + (side ? -1. : 1.) * distance * pitch;
+            for (double y : *level)
+                for (int sign : {-1, 1})
+                    probes.emplace_back(x, y + sign * .5 * pitch);
+        }
+        const auto picture = base.forward(probes);
+        int up = 0, down = 0;
+        for (int i = 0; i < count; ++i) {
+            const auto offset = staffOffset(gray, picture, i);
+            if (!offset)
+                continue;
+            up += *offset < -.105;
+            down += *offset > .105;
+        }
+        if (std::max(up, down) >= 3 && ++evidence >= 2)
+            return true;
+    }
+    return false;
+}
 
 std::array<double, 4> measureCorners(const PageModel &model, const std::vector<StaffTrace> &staves,
                                      const cv::Mat &gray, std::array<MeasuredEnd, 4> *profiles,
@@ -1315,7 +2297,6 @@ std::array<double, 4> measureCorners(const PageModel &model, const std::vector<S
     const double width = b[2] - b[0], height = b[3] - b[1];
     if (staves.size() < 3 || gray.type() != CV_8UC1 || gray.empty() || width <= 0. || height <= 0.)
         return scores;
-    const auto sample = [&](cv::Point2d p) { return sampleLuminance(gray, p); };
     for (int row = 0; row < 2; ++row) {
         const auto levels = staffLevels(model, row ? staves.back() : staves.front());
         if (!levels || std::abs((*levels)[2] - b[row ? 3 : 1]) > .16 * height)
@@ -1336,39 +2317,10 @@ std::array<double, 4> measureCorners(const PageModel &model, const std::vector<S
             std::vector<double> errors;
             int tip = 0;
             for (int i = 0; i < count; ++i) {
-                std::vector<double> offsets;
-                for (int k = 0; k < 5; ++k) {
-                    const auto a = picture[10 * i + 2 * k], z = picture[10 * i + 2 * k + 1];
-                    const auto inside = [&](cv::Point2d p) {
-                        return p.x >= 0. && p.x < gray.cols - 1 && p.y >= 0. && p.y < gray.rows - 1;
-                    };
-                    if (!inside(a) || !inside(z) || cv::norm(z - a) < 5.)
-                        continue;
-                    const double paper = std::min(sample(a), sample(z));
-                    std::array<double, 23> dark;
-                    for (int j = 0; j < 23; ++j)
-                        dark[j] = paper - sample(a + ((j + 1.) / 24.) * (z - a));
-                    const auto peak = std::max_element(dark.begin(), dark.end());
-                    if (*peak < std::max(16., .13 * paper))
-                        continue;
-                    double mass = 0., moment = 0.;
-                    for (int j = 0; j < 23; ++j) {
-                        const double weight = std::max(0., dark[j] - .32 * *peak);
-                        moment += weight * (j - 11.);
-                        mass += weight;
-                    }
-                    if (mass < .78 * *peak || mass > 6.3 * *peak)
-                        continue;
-                    offsets.push_back(moment / (24. * mass));
-                }
-                if (offsets.size() < 3)
+                const auto measured = staffOffset(gray, picture, i);
+                if (!measured)
                     continue;
-                const double offset = detail::upperMedianOrZero(offsets);
-                int agree = 0;
-                for (const double d : offsets)
-                    agree += std::abs(d - offset) < .072;
-                if (agree < 3)
-                    continue;
+                const double offset = *measured;
                 if (profiles)
                     (*profiles)[row * 2 + side].offsets.emplace_back(.0018 + .044 * i / 44.,
                                                                      offset * pitch);
@@ -1968,6 +2920,325 @@ std::optional<PageModel> refineBarlines(const PageModel &base, const std::vector
                                                   {"anchored", {field.left, field.right}},
                                                   {"degree", {best->nx - 1, best->ny}}};
     return candidate;
+}
+
+std::optional<PageModel> refineClosingBars(const PageModel &base,
+                                           const std::vector<StaffTrace> &staves,
+                                           const cv::Mat &gray) {
+    if (gray.empty() || gray.type() != CV_8UC1 || base.diagnostics.contains("opening_bars") ||
+        base.diagnostics.contains("closing_bars") || base.diagnostics.contains("terminal_bars") ||
+        !base.height_bounds || staves.size() < 5 || staves.size() > 64)
+        return std::nullopt;
+    std::vector<std::array<double, 5>> levels;
+    for (const auto &staff : staves)
+        if (auto row = staffLevels(base, staff))
+            levels.push_back(*row);
+    if (levels.size() < .75 * staves.size())
+        return std::nullopt;
+    std::optional<PageModel> best;
+    double gain = 0.;
+    for (int pass : {1, 0, 2}) {
+        const bool paired = pass == 2;
+        const int side = paired ? 1 : pass;
+        const auto &surface = paired && best ? *best : base;
+        ClosingField field{surface.music_bounds, side, 0., 0., {}};
+        std::vector<double> xs, spaces;
+        for (std::size_t j = 0; j < levels.size(); ++j) {
+            const auto &row = levels[paired ? levels.size() - 1 - j : j];
+            if ((row[4] - row[0]) * base.pixel_scale < 60.)
+                continue;
+            if (auto bar = closingBar(surface, gray, row, side, paired)) {
+                xs.push_back(bar->x);
+                spaces.push_back(bar->pitch);
+                field.bars.push_back(std::move(*bar));
+            } else if (paired)
+                break;
+        }
+        auto &bars = field.bars;
+        if (paired) {
+            if (bars.size() < 3)
+                continue;
+            std::reverse(bars.begin(), bars.end());
+        } else if (bars.size() < 4 || bars.size() < .32 * levels.size())
+            continue;
+        field.center = detail::upperMedianOrZero(xs);
+        field.pitch = detail::upperMedianOrZero(spaces);
+        const double pitch = field.pitch;
+        bool valid = paired || bars.back().y - bars.front().y >=
+                                   .40 * (base.music_bounds[3] - base.music_bounds[1]);
+        double peak = 0.;
+        for (std::size_t i = 0; i < bars.size(); ++i) {
+            auto &bar = bars[i];
+            peak = std::max(peak, std::abs(bar.slope));
+            if (std::abs(bar.pitch - pitch) > .14 * pitch ||
+                std::abs(bar.x - field.center) > 1.25 * pitch)
+                valid = false;
+            if (i) {
+                const auto &last = bars[i - 1];
+                const double span = bar.y - last.y;
+                const double residual = bar.x - last.x - .5 * (last.slope + bar.slope) * span;
+                if (span < 6. * pitch || std::abs(bar.x - last.x) > .075 * span ||
+                    std::abs(residual) > .24 * pitch + .017 * span)
+                    valid = false;
+            }
+        }
+        if (!valid || peak < (paired ? .023 : .018) || peak * 4. * pitch * base.pixel_scale < 1.55)
+            continue;
+        const auto binding = bindingPoints(surface, field.center, side);
+        for (auto &bar : bars) {
+            std::vector<double> gaps;
+            for (auto p : binding)
+                if (std::abs(p.y - bar.y) <= 6. * pitch)
+                    gaps.push_back((side ? 1. : -1.) * (p.x - bar.x));
+            bar.clearance =
+                gaps.empty() ? 2. * pitch
+                             : std::min(4. * pitch, detail::finiteInterpolatedQuantile(gaps, .10));
+            if (bar.clearance < .65 * pitch ||
+                bar.clearance * .20 < 3. * pitch * std::abs(bar.slope))
+                valid = false;
+        }
+        if (!valid)
+            continue;
+        auto candidate = composeAlignment(surface, field);
+        double strain;
+        if (!isSafeCorrection(surface, candidate, field, gray.size(), strain))
+            continue;
+        double before = 0., after = 0.;
+        for (const auto &bar : bars) {
+            const auto mapped = candidate.inverse(surface.forward(bar.checks));
+            const auto error = [&](const Points &points) {
+                std::vector<double> top, bottom;
+                for (auto p : points) {
+                    if (!isFinite(p))
+                        return std::numeric_limits<double>::infinity();
+                    if (p.y < bar.y - pitch)
+                        top.push_back(p.x);
+                    if (p.y > bar.y + pitch)
+                        bottom.push_back(p.x);
+                }
+                if (top.size() < 3 || bottom.size() < 3)
+                    return std::numeric_limits<double>::infinity();
+                return std::abs(detail::upperMedianOrZero(top) -
+                                detail::upperMedianOrZero(bottom)) *
+                       base.pixel_scale;
+            };
+            const double old = error(bar.checks), now = error(mapped);
+            if (!std::isfinite(now + old) || now > old + .32)
+                valid = false;
+            before += old * old;
+            after += now * now;
+        }
+        if (!valid || after > .30 * before || (!paired && before - after <= gain))
+            continue;
+        gain = before - after;
+        const auto key = paired ? "terminal_bars" : "closing_bars";
+        candidate.diagnostics[key] = {{"side", side ? "right" : "left"},
+                                      {"bars", bars.size()},
+                                      {"before", std::sqrt(before / bars.size())},
+                                      {"after", std::sqrt(after / bars.size())},
+                                      {"strain", strain}};
+        best = std::move(candidate);
+    }
+    if (best && best->diagnostics.contains("closing_bars") &&
+        best->diagnostics.at("closing_bars").at("side") == "left")
+        return best;
+    const auto &start = best ? *best : base;
+    const auto openings = openingBars(start, gray, levels);
+    if (!openings)
+        return best;
+    auto aligned = composeAlignment(start, *openings);
+    double strain;
+    if (!isSafeCorrection(start, aligned, *openings, gray.size(), strain))
+        return best;
+    for (const auto &p : bindingPoints(start, start.music_bounds[0], 0)) {
+        const auto original = start.forward(p), mapped = aligned.forward(p);
+        if (!isFinite(original) || !isFinite(mapped) || cv::norm(mapped - original) > .55)
+            return best;
+    }
+    if (start.diagnostics.contains("vertical_rules"))
+        for (const auto &rule : start.diagnostics.at("vertical_rules")) {
+            if (rule.at("kind") != "barline" || rule.at("points").size() < 16)
+                continue;
+            Points raw;
+            for (const auto &p : rule.at("points"))
+                raw.emplace_back(p[0].get<double>(), p[1].get<double>());
+            const auto prior = start.inverse(raw);
+            if (!std::all_of(prior.begin(), prior.end(), isFinite))
+                continue;
+            const auto close = [&](const Opening &bar) {
+                return std::count_if(prior.begin(), prior.end(), [&](cv::Point2d p) {
+                           return p.y >= bar.first && p.y <= bar.last &&
+                                  std::abs(p.x - bar.x) < 2. * openings->pitch;
+                       }) >= 16;
+            };
+            if (std::none_of(openings->bars.begin(), openings->bars.end(), close))
+                continue;
+            const auto deviation = [&](const Points &points) {
+                std::vector<double> xs;
+                for (auto p : points) {
+                    if (!isFinite(p))
+                        return std::numeric_limits<double>::infinity();
+                    xs.push_back(p.x);
+                }
+                const double center = detail::upperMedianOrZero(xs);
+                for (double &x : xs)
+                    x = std::abs(x - center);
+                return detail::finiteInterpolatedQuantile(xs, .90) / openings->pitch;
+            };
+            const double initial = deviation(prior);
+            if (initial < .08 && deviation(aligned.inverse(raw)) > std::max(.10, initial + .04))
+                return best;
+        }
+    double before = 0., after = 0.;
+    for (const auto &bar : openings->bars) {
+        const auto residual = [&](const Points &points) {
+            std::vector<double> values;
+            for (const auto &p : points) {
+                if (!isFinite(p))
+                    return std::numeric_limits<double>::infinity();
+                values.push_back(std::abs(p.x - bar.x) * start.pixel_scale);
+            }
+            return detail::finiteInterpolatedQuantile(values, .90);
+        };
+        const auto corrected = aligned.inverse(start.forward(bar.checks));
+        const auto initial = residual(bar.checks), final = residual(corrected);
+        if (!(final < .70 * initial && final < .065 * openings->pitch * start.pixel_scale))
+            return best;
+        before += initial;
+        after += final;
+    }
+    storeGridDiagnostics(aligned);
+    aligned.diagnostics["opening_bars"] = {{"bars", openings->bars.size()},
+                                           {"before", before / openings->bars.size()},
+                                           {"after", after / openings->bars.size()},
+                                           {"strain", strain}};
+    return aligned;
+}
+
+std::optional<PageModel> refineStaffWidth(const PageModel &base,
+                                          const std::vector<StaffTrace> &staves,
+                                          const cv::Mat &gray) {
+    const int count = static_cast<int>(staves.size());
+    if (count < 5 || count > 64 || gray.type() != CV_8UC1 || gray.empty() ||
+        base.diagnostics.contains("staff_width") || base.diagnostics.contains("staff_ends"))
+        return std::nullopt;
+    const auto &bounds = base.music_bounds;
+    const double width = bounds[2] - bounds[0];
+    std::vector<double> pitches;
+    for (const auto &staff : staves)
+        if (auto levels = staffLevels(base, staff))
+            pitches.push_back(((*levels)[4] - (*levels)[0]) / 4.);
+    if (pitches.size() < .7 * count)
+        return std::nullopt;
+    const double pitch = detail::upperMedianOrZero(pitches);
+    if (!(width >= 80. * pitch && width <= 300. * pitch && base.pixel_scale * pitch >= 11.))
+        return std::nullopt;
+    const auto heads = measureHeads(base, staves, gray);
+    std::optional<WidthField> field;
+    WidthSample before{};
+    for (int side : {0, 1}) {
+        const auto fit = sampleWidth(heads, side, bounds, pitch, count, 5.);
+        if (!fit || fit->ratio < .53 || fit->ratio > .865 || fit->shoulder < fit->ratio + .065 ||
+            fit->shoulder > 1.1)
+            continue;
+        if (field)
+            return std::nullopt;
+        field = fitFold(base, staves, side, pitch, fit->ratio);
+        if (field)
+            before = *fit;
+    }
+    if (!field) {
+        if (!base.height_bounds)
+            return std::nullopt;
+        for (int side : {1, 0}) {
+            if (!bentEnds(base, staves, gray, side))
+                continue;
+            WidthField ends{bounds, side, pitch, -(base.rotation.t() * base.translation)};
+            ends.profile = foldProfile(base, staves, gray, ends);
+            if (!ends.profile)
+                continue;
+            const auto &checks = ends.profile->checks;
+            const auto active = std::count_if(checks.begin(), checks.end(),
+                                              [](const auto &v) { return !v.empty(); });
+            if (active < 3 || active < .20 * count)
+                continue;
+            auto candidate = composeAlignment(base, ends);
+            double strain;
+            if (!isSafeCorrection(base, candidate, ends, gray.size(), strain) ||
+                !improvesFold(base, candidate, *ends.profile))
+                continue;
+            storeGridDiagnostics(candidate);
+            candidate.diagnostics["staff_ends"] = {
+                {"side", side ? "right" : "left"}, {"rows", active}, {"strain", strain}};
+            return candidate;
+        }
+        return std::nullopt;
+    }
+
+    const auto check = [&]() -> std::optional<PageModel> {
+        auto candidate = composeAlignment(base, *field);
+        candidate.music_bounds[2 * field->side] += (field->side ? 1. : -1.) * field->extra[0];
+        double strain;
+        if (!isSafeCorrection(base, candidate, *field, gray.size(), strain))
+            return std::nullopt;
+        if (field->profile && !improvesFold(base, candidate, *field->profile))
+            return std::nullopt;
+        const auto measure = [&](const std::vector<Head> &notes) {
+            return sampleWidth(notes, field->side, candidate.music_bounds, pitch, count,
+                               5. + field->extra[0] / pitch);
+        };
+        const auto preserved = [&](const WidthSample &s) {
+            return s.rows >= .75 * before.rows && s.ratio > before.ratio && s.ratio <= 1.065 &&
+                   std::abs(1. - s.shoulder) <= std::abs(1. - before.shoulder) + .05;
+        };
+        const auto improved = [&](const WidthSample &s) {
+            return s.ratio > before.ratio + .025 &&
+                   std::abs(1. - s.ratio) <= .90 * (1. - before.ratio);
+        };
+        const auto after = measure(measureHeads(candidate, staves, gray));
+        if (!after || !preserved(*after))
+            return std::nullopt;
+        std::optional<WidthSample> matched;
+        if (!improved(*after)) {
+            if (!field->profile)
+                return std::nullopt;
+            matched = measure(mapHeads(base, candidate, heads, pitch));
+            if (!matched || !preserved(*matched) || !improved(*matched) ||
+                std::abs(matched->ratio - after->ratio) > .05)
+                return std::nullopt;
+        }
+        storeGridDiagnostics(candidate);
+        candidate.diagnostics["staff_width"] = {{"side", field->side ? "right" : "left"},
+                                                {"rows", before.rows},
+                                                {"added_spaces", field->extra[0] / pitch},
+                                                {"before", before.ratio},
+                                                {"after", after->ratio},
+                                                {"strain", strain}};
+        if (matched)
+            candidate.diagnostics["staff_width"]["matched_ratio"] = matched->ratio;
+        if (field->profile) {
+            const auto &checks = field->profile->checks;
+            candidate.diagnostics["staff_width"]["profile_rows"] = std::count_if(
+                checks.begin(), checks.end(), [](const auto &v) { return !v.empty(); });
+        }
+        return candidate;
+    };
+    field->profile = foldProfile(base, staves, gray, *field);
+    if (field->profile) {
+        if (auto refined = check())
+            return refined;
+        const auto original = field->extra;
+        for (double strength : {1., .92}) {
+            field->profile->field.strength = strength;
+            if (!field->limitStretch(original))
+                continue;
+            if (auto refined = check())
+                return refined;
+        }
+        field->extra = original;
+        field->profile.reset();
+    }
+    return check();
 }
 
 std::optional<PageModel> refineStaffPitch(const PageModel &base,

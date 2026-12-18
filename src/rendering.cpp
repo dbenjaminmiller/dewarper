@@ -155,6 +155,24 @@ json points(const std::vector<cv::Point2d> &values) {
 }
 bool finite(cv::Point2d value) { return std::isfinite(value.x) && std::isfinite(value.y); }
 
+MusicSampling musicSampling(const PageProjection &model, const PipelineCallbacks &callbacks) {
+    double conservative = std::max(model.pixel_scale, model.sampling_floor),
+           least_music_stretch = 1e100;
+    const double sampling_guard = model.diagnostics.value("geometry", "") == "identity" ? 1. : 1.01;
+    auto bounds = model.music_bounds;
+    for (double y : linspace(bounds[1], bounds[3], 129)) {
+        checkCancelled(callbacks);
+        for (double x : linspace(bounds[0], bounds[2], 129)) {
+            const auto [dx, dy] = jacobian(model, x, y);
+            if (!finite(dx) || !finite(dy))
+                throw Error("nonfinite music sampling scale");
+            conservative = std::max(conservative, sampling_guard * maximumStretch(dx, dy));
+            least_music_stretch = std::min(least_music_stretch, minimumStretch(dx, dy));
+        }
+    }
+    return {conservative, least_music_stretch, sampling_guard};
+}
+
 CanvasGeometry measureCanvasGeometry(const PageProjection &model, cv::Size source, double scale,
                                      const PipelineCallbacks &callbacks) {
     checkCancelled(callbacks);
@@ -182,25 +200,14 @@ CanvasGeometry measureCanvasGeometry(const PageProjection &model, cv::Size sourc
             samples.emplace_back(x, y);
     auto flat = model.inverse(samples);
     checkCancelled(callbacks);
-    double conservative = model.pixel_scale, least_music_stretch = 1e100;
-    const double sampling_guard = model.diagnostics.value("geometry", "") == "identity" ? 1. : 1.01;
-    auto bounds = model.music_bounds;
-    for (double y : linspace(bounds[1], bounds[3], 129)) {
-        checkCancelled(callbacks);
-        for (double x : linspace(bounds[0], bounds[2], 129)) {
-            const auto [dx, dy] = jacobian(model, x, y);
-            if (!finite(dx) || !finite(dy))
-                throw Error("nonfinite music sampling scale");
-            conservative = std::max(conservative, sampling_guard * maximumStretch(dx, dy));
-            least_music_stretch = std::min(least_music_stretch, minimumStretch(dx, dy));
-        }
-    }
+    const auto sampling = musicSampling(model, callbacks);
+    double conservative = sampling.conservative;
     const auto stretches = minimumStretches(model, flat);
     cv::Point2d low(1e100, 1e100), high(-1e100, -1e100);
     bool trimmed = false;
     for (bool every : {false, true}) {
         for (size_t i = 0; i < flat.size(); ++i) {
-            if (!every && stretches[i] * kEdgeOnSpread < least_music_stretch) {
+            if (!every && stretches[i] * kEdgeOnSpread < sampling.least_stretch) {
                 trimmed = true;
                 continue;
             }
@@ -214,7 +221,7 @@ CanvasGeometry measureCanvasGeometry(const PageProjection &model, cv::Size sourc
     }
     conservative /= scale;
     CanvasGeometry geometry{low, high, conservative, trimmed};
-    boundGeometry(geometry, model, source, scale, sampling_guard, callbacks);
+    boundGeometry(geometry, model, source, scale, sampling.guard, callbacks);
     return geometry;
 }
 Canvas canvasForImage(const PageProjection &model, cv::Size source, double scale,

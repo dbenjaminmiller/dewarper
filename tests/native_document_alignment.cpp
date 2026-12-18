@@ -200,6 +200,88 @@ static void checkPanel(PageModel base) {
         throw std::runtime_error("a curled ruled ornament remained bowed");
 }
 
+static void checkFold(PageModel base) {
+    base.pixel_scale = base.focal = 3200.;
+    base.principal = {2000., 2400.};
+    base.music_bounds = {-.5, -.55, .5, .55};
+    base.height_bounds = base.music_bounds;
+    constexpr double pitch = .008;
+    for (const int side : {-1, 1})
+        for (const int shape : {0, 1, 2, 3, 4, 5}) {
+            const bool curled = shape != 0;
+            const auto depth = [=](double x) {
+                const double t = std::max(0., 1. - (.5 - side * x) / (16. * pitch));
+                return shape == 1 || shape == 2 || shape == 4 ? .022 * t * t * t * t : 0.;
+            };
+            base.height_grid = cv::Mat::zeros(8, 101, CV_64F);
+            base.offset_grid = cv::Mat::zeros(8, 101, CV_64FC2);
+            for (int i = 0; i < 8; ++i)
+                for (int j = 0; j <= 100; ++j) {
+                    const double y = 1.1 * (i / 7. - .5);
+                    const double z = depth(j / 100. - .5);
+                    base.offset_grid.at<cv::Vec2d>(i, j) = {0., -y * z / (1. + z)};
+                }
+            base.rebuild();
+            const auto photo = [&](double x, double y) {
+                const double extent = shape == 4 ? 2.8 : shape == 5 ? 1.6 : 7.;
+                const double t = std::max(0., 1. - (.5 - side * x) / (extent * pitch));
+                double bend = shape >= 2 && y < -.2 ? .32 * pitch * t * t : 0.;
+                if (shape == 4)
+                    bend = y < -.38 ? .56 * pitch * t * t : 0.;
+                if (shape == 5)
+                    bend = -.21 * y / .495 * pitch * t * t;
+                return base.principal + cv::Point2d{x, y / (1. + depth(x)) + bend} * base.focal;
+            };
+            std::vector<StaffTrace> staves(12);
+            cv::Mat image(4800, 4000, CV_8U, cv::Scalar(238));
+            for (int i = 0; i < 12; ++i) {
+                const double y = (i - 5.5) * .09;
+                auto &s = staves[i];
+                s.left = photo(-.5, y);
+                s.right = photo(.5, y);
+                for (int j = 0; j <= 125; ++j) {
+                    const double x = -.5 + pitch * j;
+                    s.x.push_back(photo(x, y).x);
+                    s.y.emplace_back();
+                    for (int k = 0; k < 5; ++k) {
+                        const auto p = photo(x, y + (k - 2) * pitch);
+                        s.y.back()[k] = p.y;
+                        if (j)
+                            cv::line(image, photo(x - pitch, y + (k - 2) * pitch), p, 28, 2);
+                    }
+                }
+                for (double d : {4.45, 9., 15., 38., 51., 67., 72., 94.}) {
+                    const double x = side * (.5 - pitch * d);
+                    cv::ellipse(image, photo(x, y),
+                                {d < 5. && shape != 3 && shape != 5 ? 13 : 17, 12}, 0., 0., 360.,
+                                28, -1);
+                }
+                cv::ellipse(image, photo(-.488, y), {11, 12}, 0., 0., 360., 28, -1);
+            }
+            const auto fitted = refineStaffWidth(base, staves, image);
+            if (bool(fitted) != curled)
+                throw std::runtime_error(curled ? "fold remained uncorrected"
+                                                : "flat sheet widened");
+            if (!fitted)
+                continue;
+            const double x = side * (.5 - pitch * 4.);
+            const auto a = fitted->inverse(photo(x, 0.));
+            const auto b = fitted->inverse(photo(x + side * pitch, 0.));
+            const auto c = fitted->inverse(photo(-.4 * side, 0.));
+            const double width = std::abs(a.x - b.x) / pitch;
+            const bool valid = shape == 3 || shape == 5 ? std::abs(width - 1.) < .005
+                                                        : width >= 1.10 && width <= 1.34;
+            if (!valid || std::abs(c.x + .4 * side) > .0001 ||
+                refineStaffWidth(*fitted, staves, image))
+                throw std::runtime_error("incorrect sheet length across fold");
+            for (const double level : {-.495, .495}) {
+                const auto end = fitted->inverse(photo(.499 * side, level));
+                if (!(std::abs(end.y - level) < .09 * pitch))
+                    throw std::runtime_error("staff at fold did not follow the page surface");
+            }
+        }
+}
+
 static void checkCorners(PageModel base) {
     base.pixel_scale = base.focal = 3200.;
     base.principal = {2000., 2400.};
@@ -242,6 +324,170 @@ static void checkCorners(PageModel base) {
     for (int i = 0; i < 6; ++i) {
         aligned[i].left = base.forward({-.5, -.5 + .2 * i});
         aligned[i].right = base.forward({.5, -.5 + .2 * i});
+    }
+    const auto start = [](double y, double center) { return -.5 + .014 * (y - center); };
+    const auto systems = [&](bool joined, bool straight) {
+        cv::Mat sheet(size, CV_8U, cv::Scalar(223));
+        for (double center : {-.4, 0., .4}) {
+            const auto x = [&](double y) { return straight ? -.5 : start(y, center); };
+            for (double level : {center - .1, center + .1})
+                for (int k = -2; k <= 2; ++k) {
+                    const double y = level + k * .008;
+                    cv::line(sheet, base.forward({joined ? x(y) : -.475, y}), base.forward({.2, y}),
+                             28, 2, cv::LINE_AA);
+                }
+            const double a = center - .116, b = center + .116;
+            cv::line(sheet, base.forward({x(a), a}), base.forward({x(b), b}), 28, 4, cv::LINE_AA);
+        }
+        return sheet;
+    };
+    if (refineClosingBars(base, aligned, systems(false, false)) ||
+        refineClosingBars(base, aligned, systems(true, true)))
+        throw std::runtime_error("straight or disconnected systems changed the surface");
+    auto spine = base;
+    for (int j = 0; j < 45; ++j) {
+        const auto p = base.forward({-.535, .025 * j - .55});
+        spine.diagnostics["vertical_rules"][0]["points"].push_back({p.x, p.y});
+    }
+    spine.diagnostics["vertical_rules"][0]["kind"] = "binding";
+    const auto longSystem = [&](bool joined) {
+        cv::Mat sheet(size, CV_8U, cv::Scalar(223));
+        const auto x = [](double y) { return -.5 + .002 * std::sin(12. * y); };
+        for (int i = 0; i < 6; ++i)
+            for (int k = -2; k <= 2; ++k) {
+                const double y = -.5 + .2 * i + k * .008;
+                cv::line(sheet, base.forward({joined ? x(y) : -.475, y}), base.forward({.2, y}), 28,
+                         2, cv::LINE_AA);
+            }
+        for (int i = 0; i < 258; ++i) {
+            const double y = -.516 + .004 * i;
+            cv::line(sheet, base.forward({x(y), y}), base.forward({x(y + .004), y + .004}), 28,
+                     std::abs(y - .13) < .034 ? 4 : 6, cv::LINE_AA);
+        }
+        return sheet;
+    };
+    const auto long_bar = refineClosingBars(spine, aligned, longSystem(true));
+    if (!long_bar || !long_bar->diagnostics.contains("opening_bars") ||
+        refineClosingBars(spine, aligned, longSystem(false)))
+        throw std::runtime_error("a system bar with varying print weight needs aligned joins");
+    for (int i = -50; i <= 50; ++i) {
+        const double y = .01 * i;
+        const auto p = long_bar->inverse(base.forward({-.5 + .002 * std::sin(12. * y), y}));
+        if (std::abs(p.x + .5) * base.pixel_scale > 1.25)
+            throw std::runtime_error("a long opening bar still bends");
+    }
+    auto bracket = spine;
+    auto parallel = longSystem(true);
+    const auto first = base.forward({-.493, -.516});
+    const auto last = base.forward({-.493, .516});
+    cv::line(parallel, first, last, 28, 2, cv::LINE_AA);
+    bracket.diagnostics["vertical_rules"][1]["kind"] = "barline";
+    for (int i = 0; i <= 100; ++i) {
+        const auto p = first + (last - first) * (.01 * i);
+        bracket.diagnostics["vertical_rules"][1]["points"].push_back({p.x, p.y});
+    }
+    if (refineClosingBars(bracket, aligned, parallel))
+        throw std::runtime_error("a curved bracket displaced a straight system bar");
+    const auto joined = systems(true, false);
+    const auto upright = refineClosingBars(spine, aligned, joined);
+    if (!upright || !upright->diagnostics.contains("opening_bars") ||
+        refineClosingBars(*upright, aligned, joined))
+        throw std::runtime_error("system bars must constrain the page exactly once");
+    for (double center : {-.4, 0., .4}) {
+        for (double y : {center - .111, center, center + .111}) {
+            const auto measured = upright->inverse(base.forward({start(y, center), y}));
+            if (std::abs(measured.x + .5) * base.pixel_scale > 1.25)
+                throw std::runtime_error("a system bar still leans");
+            for (double x : {-.535, 0., .5})
+                if (cv::norm(upright->forward({x, y}) - base.forward({x, y})) > .1)
+                    throw std::runtime_error("opening bars moved the binding or interior");
+        }
+    }
+    for (int side : {-1, 1}) {
+        const auto bend = [=](double y) { return .5 * side + .005 * std::sin(6. * y); };
+        const auto page = [&](double factor, double extent) {
+            cv::Mat sheet(size, CV_8U, cv::Scalar(220));
+            for (int i = 0; i < 6; ++i) {
+                const double y = -.5 + .2 * i;
+                const auto point = [&](double v) {
+                    return base.forward({.5 * side + factor * (bend(v) - .5 * side), v});
+                };
+                for (int k = -2; k <= 2; ++k) {
+                    const auto level = y + k * .008;
+                    cv::line(sheet, base.forward({0., level}), point(level), 24, 2, cv::LINE_AA);
+                }
+                cv::line(sheet, point(y - extent), point(y + extent), 24, 3, cv::LINE_AA);
+            }
+            return sheet;
+        };
+        if (refineClosingBars(base, aligned, page(0., .016)) ||
+            refineClosingBars(base, aligned, page(1., .024)))
+            throw std::runtime_error("unconfirmed closing bars moved the staff ends");
+        if (side == 1) {
+            const auto finalBars = [&](int first, double slope) {
+                cv::Mat sheet(size, CV_8U, cv::Scalar(190));
+                for (int j = first; j < 6; ++j) {
+                    const double y = -.5 + .2 * j;
+                    const auto at = [&](double v, double x) {
+                        return base.forward({.5 + x + slope * (j == 5 ? v + .07 : 0.), y + v});
+                    };
+                    for (int k = -2; k <= 2; ++k)
+                        cv::line(sheet, base.forward({0., y + k * .008}), at(k * .008, 0.), 26, 2,
+                                 cv::LINE_AA);
+                    for (const auto &[x, w] :
+                         std::array<std::pair<double, int>, 2>{{{-.0026, 3}, {0., 7}}})
+                        cv::line(sheet, at(-.016, x), at(.016, x), 26, w, cv::LINE_AA);
+                }
+                return sheet;
+            };
+            if (refineClosingBars(base, aligned, finalBars(4, .04)) ||
+                refineClosingBars(base, aligned, finalBars(3, 0.)))
+                throw std::runtime_error("insufficient or upright double bars changed the page");
+            const auto last = refineClosingBars(base, aligned, finalBars(3, .04));
+            if (!last || !last->diagnostics.contains("terminal_bars") ||
+                refineClosingBars(*last, aligned, finalBars(3, .04)))
+                throw std::runtime_error("double bars did not constrain the closing system once");
+        }
+        const auto curved = page(1., .016);
+        auto bound = base;
+        Points binding;
+        for (int j = 0; j < 45; ++j)
+            binding.push_back(base.forward({side * .521, .025 * j - .55}));
+        for (auto p : binding)
+            bound.diagnostics["vertical_rules"][0]["points"].push_back({p.x, p.y});
+        bound.diagnostics["vertical_rules"][0]["kind"] = "binding";
+        auto backed = curved.clone();
+        cv::line(backed, base.forward({side * .521, -.55}), base.forward({side * .521, .55}), 24, 3,
+                 cv::LINE_AA);
+        const auto constrained = refineClosingBars(bound, aligned, backed);
+        if (!constrained)
+            throw std::runtime_error("closing bar refinement failed at a bound edge");
+        for (double y : {-.5, -.3, -.1, .1, .3, .5})
+            if (cv::norm(constrained->forward({side * .521, y}) - base.forward({side * .521, y})) >
+                .6)
+                throw std::runtime_error("binding shifted with closing bars");
+        for (double y : {-.5, -.3, -.1, .1, .3, .5})
+            if (cv::norm(constrained->forward({bend(y), y}) - base.forward({bend(y), y})) > .4)
+                throw std::runtime_error("closing bar center shifted at the binding");
+        for (double y : {-.5, -.3, -.1, .1, .3, .5}) {
+            const auto x = [&](double v) {
+                return constrained->inverse(base.forward({bend(v), v})).x;
+            };
+            if (std::abs(x(y - .016) - x(y + .016)) * base.pixel_scale > .65)
+                throw std::runtime_error("closing bar endpoints slope at the binding");
+        }
+        const auto corrected = refineClosingBars(base, aligned, curved);
+        if (!corrected || refineClosingBars(*corrected, aligned, curved))
+            throw std::runtime_error("closing bars must constrain the surface once");
+        for (int i = 0; i < 6; ++i) {
+            const double y = -.5 + .2 * i;
+            const auto x = [&](double v) {
+                return corrected->inverse(base.forward({bend(v), v})).x;
+            };
+            if (std::abs(x(y - .016) - x(y + .016)) * base.pixel_scale > 1.2 ||
+                cv::norm(corrected->forward({0., y}) - base.forward({0., y})) > .05)
+                throw std::runtime_error("closing bar or interior geometry moved unexpectedly");
+        }
     }
     std::vector<Points> bars, vertical;
     for (int j = 0; j < 12; ++j) {
@@ -490,6 +736,7 @@ int main() {
     checkPanel(base);
     checkOrnamentSpacing(base);
     checkCorners(base);
+    checkFold(base);
     checkRuledExamples(base);
     std::vector<Points> warped, straight;
     std::vector<int> axes;

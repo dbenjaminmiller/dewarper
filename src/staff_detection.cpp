@@ -2228,6 +2228,69 @@ void discardDiscontinuousSamples(RuleSamples &samples, double spacing) {
     samples.strengths = std::move(continuousStrengths);
 }
 
+bool separatedFromStaves(const cv::Mat &source, const RuleSamples &rule,
+                         const std::vector<StaffTrace> &staves, double spacing) {
+    const auto &points = rule.points;
+    const auto interval = [&](const cv::Point2d &p) {
+        return p.y >= points.front().y - .5 * spacing && p.y <= points.back().y + .5 * spacing;
+    };
+    const auto column = [&](double y) {
+        auto next = std::lower_bound(points.begin(), points.end(), y,
+                                     [](const auto &p, double value) { return p.y < value; });
+        if (next == points.begin())
+            return points.front().x;
+        if (next == points.end())
+            return points.back().x;
+        const auto &a = next[-1], &b = *next;
+        return a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y);
+    };
+    const auto section = [&](double x, double y) {
+        Vec values;
+        const int a = std::max(0, cvRound(x - .13 * spacing));
+        const int b = std::min(source.cols - 1, cvRound(x + .13 * spacing));
+        if (b < a)
+            return values;
+        for (int j = std::max(0, cvRound(y - 3 * spacing));
+             j <= std::min(source.rows - 1, cvRound(y + 3 * spacing)); ++j) {
+            const auto *row = source.ptr<float>(j);
+            values.push_back(std::accumulate(row + a, row + b + 1, 0.) / (b - a + 1));
+        }
+        return values;
+    };
+    for (const int side : {-1, 1}) {
+        Vec paper, contrast;
+        for (const auto &staff : staves) {
+            const auto &end = side > 0 ? staff.right : staff.left;
+            if (!end || !interval(*end))
+                continue;
+            const double x = column(end->y);
+            if (side * (x - end->x) < spacing) {
+                contrast.clear();
+                break;
+            }
+            const auto gap = section(x - side * .45 * spacing, end->y);
+            const auto ink = section(end->x - side * .7 * spacing, end->y);
+            const double weight = quantile(ink, .75) - quantile(ink, .08);
+            const double white = median(gap);
+            if (!(weight > 18. && white - quantile(gap, .08) < .28 * weight)) {
+                contrast.clear();
+                break;
+            }
+            contrast.push_back(weight);
+            paper.push_back(white);
+        }
+        if (contrast.size() < 2)
+            continue;
+        Vec samples;
+        for (const auto &p : points)
+            samples.push_back(source.at<float>(std::clamp(cvRound(p.y), 0, source.rows - 1),
+                                               std::clamp(cvRound(p.x), 0, source.cols - 1)));
+        if (median(paper) - median(samples) < .72 * median(contrast))
+            return true;
+    }
+    return false;
+}
+
 std::vector<VerticalRule> independentRules(std::vector<VerticalRule> rules, double spacing) {
     const auto length = [](const VerticalRule &rule) {
         return rule.points.back().y - rule.points.front().y;
@@ -2251,7 +2314,8 @@ std::vector<VerticalRule> independentRules(std::vector<VerticalRule> rules, doub
             double otherMiddle = medianX(other);
             if (std::abs(middle - otherMiddle) < spacing * 1.5 && overlap > 0) {
                 double shorter = std::min(length(rule), length(other));
-                if (middle > otherMiddle && overlap > shorter * .8)
+                if (rule.kind != other.kind ? rule.kind == "barline"
+                                            : middle > otherMiddle && overlap > shorter * .8)
                     other = rule;
                 duplicate = true;
                 break;
@@ -2329,6 +2393,8 @@ std::vector<VerticalRule> detectVerticalRules(const cv::Mat &gray,
         if (samples.points.back().y - samples.points.front().y < spacing * 8)
             continue;
         VerticalRule rule;
+        if (separatedFromStaves(source, samples, staves, spacing))
+            rule.kind = "binding";
         rule.points = std::move(samples.points);
         rule.confidence = median(samples.strengths) * rule.points.size() / samples.attempts;
         result.push_back(std::move(rule));

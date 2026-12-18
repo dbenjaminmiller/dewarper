@@ -219,9 +219,9 @@ Surface surfaceFeatures(const cv::Mat &bgr, const cv::Mat &marks, const cv::Mat 
     Surface surface;
     surface.scale = std::min(1., 1000. / std::max(bgr.cols, bgr.rows));
     cv::Mat small, small_marks, small_print;
-    cv::resize(bgr, small, {}, surface.scale, surface.scale, cv::INTER_AREA);
-    cv::resize(marks, small_marks, small.size(), 0, 0, cv::INTER_AREA);
-    cv::resize(print_like, small_print, small.size(), 0, 0, cv::INTER_AREA);
+    detail::resizeArea(bgr, small, {}, surface.scale);
+    detail::resizeArea(marks, small_marks, small.size());
+    detail::resizeArea(print_like, small_print, small.size());
     const double stroke = std::max(small.cols, small.rows) * .02;
     std::array<cv::Mat, 3> channels, levels;
     cv::split(small, channels.data());
@@ -2163,7 +2163,8 @@ leafSide(const SideEdge &found, const FlatRect &observed, const FlatRect &grown,
         const bool sheet =
             supported && sharp && stepped && paper_beyond && (!close_to_print || consistent);
         const bool striated = faint && !(side >= 2 && !staves.empty()) && paper_far <= .5 &&
-                              followers >= 2 && paper_beyond && material.valley >= .05;
+                              followers >= 2 && paper_beyond && material.valley >= .05 &&
+                              (!close_to_print || distinct || (!crossing && !print_beyond));
         const json measured = {{"at_pixels", curve.c * step / pixel},
                                {"tilt", curve.b},
                                {"bow_pixels", curve.q * step / pixel},
@@ -3194,7 +3195,7 @@ void selectBlankSheet(cv::Mat &page_inside, LayerSeparation &result, const Docum
 cv::Mat paperLike(const Surface &surface, const cv::Mat &page_inside, const cv::Mat &blocked) {
     const cv::Size working = surface.luminance.size();
     cv::Mat page_mask;
-    cv::resize(page_inside, page_mask, working, 0, 0, cv::INTER_AREA);
+    detail::resizeArea(page_inside, page_mask, working);
     page_mask.convertTo(page_mask, CV_32F, 1. / 255);
     std::vector<double> ys, rs, gs, ts;
     for (int y = 0; y < working.height; y += 2)

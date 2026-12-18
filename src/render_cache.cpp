@@ -63,7 +63,7 @@ void appendModel(std::string &key, const PageModel &model) {
     for (const double value :
          {model.focal, model.principal.x, model.principal.y, model.curvature, model.skew,
           model.pixel_scale, model.bend_rate, model.radial, model.aspect, model.camera_skew,
-          model.twist, model.taper, model.axis_tilt, model.height_scale})
+          model.twist, model.taper, model.axis_tilt, model.height_scale, model.sampling_floor})
         appendExact(key, value);
     for (const double value : model.music_bounds)
         appendExact(key, value);

@@ -475,6 +475,44 @@ void checkFacingPages() {
     require(failed, "forced two accepted a single page, or lost the page it found");
 }
 
+void checkGutterRules() {
+    for (int side : {-1, 1}) {
+        cv::Mat page(480, 800, CV_8U, cv::Scalar(230));
+        std::vector<dewarper::StaffTrace> staves;
+        for (int y : {90, 180, 270, 360}) {
+            auto &staff = staves.emplace_back();
+            const int width = y == 360 ? 340 : 300;
+            staff.left = cv::Point2d(400 - width, y);
+            staff.right = cv::Point2d(400 + width, y);
+            for (int x = 400 - width; x <= 400 + width; x += 10) {
+                staff.x.push_back(x);
+                staff.y.push_back({y - 20., y - 10., double(y), y + 10., y + 20.});
+            }
+            for (int dy : {-20, -10, 0, 10, 20})
+                cv::line(page, {400 - width, y + dy}, {400 + width, y + dy}, 30, 2);
+        }
+        const int bar = 400 + side * 298, gutter = 400 + side * 320;
+        for (int x : {bar, gutter})
+            cv::line(page, {x, 70}, {x, 290}, 145, 2);
+        const auto rules = dewarper::detectVerticalRules(page, staves);
+        require(rules.size() == 2, "missing binding or faint barline");
+        int bars = 0;
+        for (const auto &rule : rules) {
+            int observed = 0;
+            const bool printed = rule.kind == "barline";
+            bars += printed;
+            for (const auto &p : rule.points)
+                if (std::abs(p.y - 135.) < 15. || std::abs(p.y - 225.) < 15.) {
+                    require(std::abs(p.x - (printed ? bar : gutter)) < .7,
+                            "binding and faint barline were confused");
+                    ++observed;
+                }
+            require(observed >= 8, "missing observations between staves");
+        }
+        require(bars == 1, "incorrect barline count near binding");
+    }
+}
+
 void checkVerticalRules() {
     auto image = spread()(cv::Rect(0, 0, 800, 1000)).clone();
     auto addStroke = [&](int first_y, int last_y, auto position) {
@@ -558,6 +596,7 @@ int main(int argc, char **argv) {
         checkFacingPages();
         std::cout << "PASS: facing pages, cropped strips, and forced page counts\n";
         checkVerticalRules();
+        checkGutterRules();
         std::cout
             << "PASS: curved vertical ink is measured; stems and adjacent brackets are excluded\n";
         if (argc == 3) {

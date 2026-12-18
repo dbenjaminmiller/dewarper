@@ -3275,6 +3275,35 @@ int main(int argc, char **argv) {
         require(cv::norm(cropped.origin - crop_without_margin.origin +
                          cv::Point2d(23. / cropped.ppu, 23. / cropped.yppu)) < 1e-12,
                 "custom crop margin did not expand its origin in final output pixels");
+        {
+            auto fitted = document;
+            auto &floor = fitted.pages[0].model.sampling_floor;
+            floor = 1.1 * cropped.conservative_ppu * fitted.analysis_scale;
+            require(planCanvas(fitted, 0, crop_options).ppu == cropped.ppu,
+                    "a fold overrode the chosen export width");
+            auto automatic = crop_options;
+            automatic.width.reset();
+            const auto kept = planCanvas(fitted, 0, automatic);
+            require(std::abs(kept.ppu / planCanvas(document, 0, automatic).ppu - 1.1) < 1e-8,
+                    "a fold changed the sampling density of the whole page");
+            auto &model = fitted.pages[0].model;
+            model.height_bounds = model.music_bounds;
+            model.height_grid = cv::Mat::zeros(96, 144, CV_64F);
+            model.offset_grid = cv::Mat::zeros(96, 144, CV_64FC2);
+            model.height_grid.at<double>(94, 142) = .0001;
+            model.offset_grid.at<cv::Vec2d>(95, 143) = {.0002, -.0001};
+            model.rebuild();
+            const auto path = folder / "fold.dewarp";
+            saveSession(path, fitted, crop_options);
+            const auto reopened = loadSession(path);
+            const auto &saved = reopened.pages[0].model;
+            require(saved.sampling_floor == floor,
+                    "session lost the sampling density before flattening the fold");
+            require(saved.height_bounds == model.height_bounds &&
+                        cv::norm(model.height_grid, saved.height_grid, cv::NORM_INF) == 0 &&
+                        cv::norm(model.offset_grid, saved.offset_grid, cv::NORM_INF) == 0,
+                    "session changed the fitted page surface");
+        }
         const auto session = folder / fs::u8path("session-é-音楽.dewarp");
         saveSession(session, document, crop_options);
         require(fs::file_size(session) < 1024 * 1024,

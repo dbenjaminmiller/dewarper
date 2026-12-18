@@ -392,8 +392,28 @@ PageResult fitMusicPage(const cv::Mat &gray, std::vector<StaffTrace> staves,
             }
         }
     }
-    if (options.crinkled != false)
+    if (options.crinkled != false) {
+        if (auto corrected = refineStaffWidth(model, staves, gray)) {
+            if (staffDeparture(*corrected, staves) <= 1.005 * staffDeparture(model, staves) &&
+                lineAgreement(model, *corrected, lines, gray.size()) > -kAgreeingLines) {
+                corrected->sampling_floor =
+                    musicSampling(PageProjection(model), callbacks).conservative;
+                model = std::move(*corrected);
+            }
+        }
+        if (staves.size() >= 5 && staves.size() <= 64)
+            model.diagnostics["staff_fold_checked"] = true;
+        if (auto corrected = refineClosingBars(model, staves, gray)) {
+            if (staffDeparture(*corrected, staves) <= 1.005 * staffDeparture(model, staves) &&
+                lineAgreement(model, *corrected, lines, gray.size()) > -kAgreeingLines) {
+                corrected->sampling_floor =
+                    std::max(model.sampling_floor,
+                             musicSampling(PageProjection(model), callbacks).conservative);
+                model = std::move(*corrected);
+            }
+        }
         refineStaffAspect(model, staves);
+    }
     model.diagnostics["staff_corner_errors_px"] = staffCornerErrors(model, staves, gray);
     for (auto &staff : staves) {
         staff.lost_left = staff.lost_right = std::nullopt;
@@ -1231,8 +1251,9 @@ FlatPageEvidence flatPageEvidence(const Document &document, const PageResult &pa
                 music.insert(music.end(), other.staves.begin(), other.staves.end());
         evidence.lines = nonMusicLines(document.gray, music);
         for (auto &rule : detectVerticalRules(document.gray, page.staves))
-            evidence.lines.push_back(
-                {NonMusicLine::Kind::rule, true, true, 1., std::move(rule.points)});
+            if (rule.kind == "barline")
+                evidence.lines.push_back(
+                    {NonMusicLine::Kind::rule, true, true, 1., std::move(rule.points)});
         std::vector<double> spacings;
         for (const auto &staff : page.staves)
             spacings.push_back(staff.spacing());
@@ -3333,17 +3354,23 @@ Canvas folioCrop(const Document &document, const detail::PageProjection &project
             continue;
         Canvas strip;
         strip.ppu = strip.yppu = native;
-        strip.size = {5 * edge + 1, cvRound(height) + 1};
-        strip.origin = {at - (left ? edge : 4 * edge) / native, canvas.origin.y};
+        const bool bracket = left && !document.options.boundary &&
+                             canvas.crop.value("layer_page_check", nlohmann::json::object())
+                                 .value("clear_print", false);
+        const int extra = bracket ? edge : 0;
+        strip.size = {5 * edge + 1 + extra, cvRound(height) + 1};
+        strip.origin = {at - (left ? edge + extra : 4 * edge) / native, canvas.origin.y};
         auto band =
             renderRows(analysisPixels(document), projection, 1., strip, 0, strip.size.height);
         if (!left)
             cv::flip(band, band, 1);
-        const int pixels = cvCeil(clippedFolio(band, edge) * canvas.ppu / native - 1e-6);
+        const int folio = clippedFolio(band.colRange(extra, band.cols), edge);
+        const int add = bracket ? clippedBracket(band, edge) : 0;
+        const int pixels = cvCeil(std::max(folio, add) * canvas.ppu / native - 1e-6);
         if (pixels > 0) {
             const double to = at + (left ? -pixels : pixels) / canvas.ppu;
             canvas = movedSide(std::move(canvas), side, to);
-            report["folio_pixels"][sideName(side)] = pixels;
+            report[add > folio ? "bracket_pixels" : "folio_pixels"][sideName(side)] = pixels;
         }
     }
     return canvas;
@@ -4503,6 +4530,7 @@ void normalizeAnalysisFrame(PageResult &page, double ratio, double fitted_scale,
     model.focal *= ratio;
     model.principal *= ratio;
     model.pixel_scale *= ratio;
+    model.sampling_floor *= ratio;
     model.rebuild();
     for (auto &staff : page.staves) {
         for (double &x : staff.x)

@@ -209,6 +209,55 @@ void checkSmallPrint() {
     require(assessContent(page)["action"] == "analyze",
             "print too small for the assessment's reduced view left its page uncorrected");
 }
+void checkMarginNotes() {
+    cv::Mat page(1240, 960, CV_8UC1, cv::Scalar(36));
+    cv::rectangle(page, {85, 75}, {875, 1165}, 235, cv::FILLED);
+    for (int y = 280; y < 1100; y += 55)
+        cv::putText(page, "WORDS AND MUSIC FOR THE STAGE", {163, y}, cv::FONT_HERSHEY_COMPLEX, .83,
+                    28, 2, cv::LINE_AA);
+    const auto measure = [&](int rise) {
+        auto marked = page.clone();
+        for (int i = 0; i < 14; ++i)
+            cv::putText(marked, "H", {135 + 20 * i, 202 - rise * i}, cv::FONT_HERSHEY_SIMPLEX, .72,
+                        61, 2, cv::LINE_AA);
+        return fitDocument(marked, false).second.text_baselines;
+    };
+    const auto title = measure(0);
+    const auto note = measure(3);
+    require(note.size() >= 12 && title.size() == note.size() + 1 && title.front().front().y < 220 &&
+                note.front().front().y > 250,
+            "a marginal note steered the page or the printed heading was lost");
+    cv::rectangle(page, {85, 75}, {875, 1165}, 235, cv::FILLED);
+    for (int y : {580, 640})
+        cv::putText(page, "MUSIC FOR THE STAGE", {256, y}, cv::FONT_HERSHEY_COMPLEX, .88, 28, 2,
+                    cv::LINE_AA);
+    const auto sparse_title = measure(0);
+    const auto sparse_note = measure(3);
+    require(sparse_title.size() == 3 && sparse_note.size() == 2 &&
+                sparse_note.front().front().y > 550,
+            "a two-line title was aligned with a marginal note");
+}
+
+void checkRaggedMargins() {
+    cv::Mat page(1240, 960, CV_8UC1, cv::Scalar(36));
+    cv::rectangle(page, {85, 75}, {875, 1165}, 235, cv::FILLED);
+    for (int i = 0; i < 15; ++i) {
+        const int inset = 4 * (7 * i % 5 - 2);
+        cv::putText(page, "WORDS AND MUSIC FOR THE STAGE", {163 + inset, 280 + 55 * i},
+                    cv::FONT_HERSHEY_COMPLEX, .83, 28, 2, cv::LINE_AA);
+    }
+    const auto [fit, evidence] = fitDocument(page, false);
+    require(evidence.text_baselines.size() >= 12, "a ragged margin discarded the printed lines");
+    for (int x : {180, 480, 780}) {
+        std::vector<cv::Point2d> column;
+        for (int i = 0; i < 15; ++i)
+            column.emplace_back(x, 280 + 55 * i);
+        const auto flat = fit.inverse(column);
+        const auto [lo, hi] =
+            std::minmax_element(flat.begin(), flat.end(), [](auto a, auto b) { return a.x < b.x; });
+        require((hi->x - lo->x) * fit.pixel_scale < .5, "ragged line endings bent a straight page");
+    }
+}
 void checkNonMusicFlatness() {
     cv::Mat image(1600, 1200, CV_8UC1, cv::Scalar(40));
     cv::rectangle(image, {150, 120}, {1050, 1480}, 232, cv::FILLED);
@@ -309,6 +358,32 @@ double widthError(const PageModel &fit, const PageModel &truth) {
         worst = std::max(worst, std::abs((recovered[i].x - recovered.front().x) / scale -
                                          (row[i].x - row.front().x)));
     return worst;
+}
+void checkCurvedPaper() {
+    const auto rotation = geometry_math::rotationFromVector(cv::Vec3d(.08, -.12, .02));
+    for (const double curvature : {-.54, .54}) {
+        const PageModel truth(rotation, {0., 0., 1600. / 820.}, 1600., {600., 800.}, curvature, 0.,
+                              820.);
+        const auto page = leaf(truth, [](cv::Mat &image, const Seen &seen) {
+            for (const double y : {-.38, -.08, .08, .43})
+                for (double x = -.24; x < .24; x += .03)
+                    letter(image, seen, x, y);
+        });
+        const auto [fit, evidence] = fitDocument(page, false);
+        require(evidence.text_baselines.size() >= 3 && evidence.page_edges.size() == 4,
+                "smooth paper edges were discarded on a sparse page");
+        require(fit.curvature * curvature > 0. && widthError(fit, truth) < .005,
+                "sparse print did not preserve the bend or the widths of the page");
+        for (const double y : {-.57, .57}) {
+            std::vector<cv::Point2d> line;
+            for (int i = 0; i <= 20; ++i)
+                line.emplace_back(-.4 + .04 * i, y);
+            const auto recovered = fit.inverse(truth.forward(line));
+            const auto [low, high] = std::minmax_element(recovered.begin(), recovered.end(),
+                                                         [](auto a, auto b) { return a.y < b.y; });
+            require(high->y - low->y < .005, "an unprinted part of the paper remained bent");
+        }
+    }
 }
 void checkLongLens() {
     const auto rotation = geometry_math::rotationFromVector(cv::Vec3d(-.61, .04, .022));
@@ -429,7 +504,10 @@ int main(int argc, char **argv) {
         checkRegionFallback();
         checkUnstableLeaf();
         checkSmallPrint();
+        checkMarginNotes();
+        checkRaggedMargins();
         checkNonMusicFlatness();
+        checkCurvedPaper();
         checkLongLens();
         checkGutterCurl();
         checkLongLineCurl();

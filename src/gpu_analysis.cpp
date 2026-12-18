@@ -174,11 +174,46 @@ enum Kernel {
     kMorphApplyDown,
     kFloatRows,
     kFloatColumns,
+    kFloatLevel,
+    kFloatApply,
+    kRidgeMask,
+    kColorRows,
+    kColorColumns,
+    kApplyGain,
+    kLineBounds,
+    kLineRidges,
+    kBinaryRuns,
+    kSampleArea,
+    kQuantize,
+    kGatherBins,
+    kChooseBins,
+    kDecode,
+    kContours,
+    kFinish,
+    kInitLabel,
+    kUnionLabel,
+    kReadLabel,
+    kGlareSample,
+    kPackMask,
+    kGrowMask,
+    kApplyMask,
+    kUnpackMask,
+    kMaskRange,
+    kRowMedians,
+    kPickPlate,
+    kComponentPeaks,
+    kInkGate,
     kKernelCount
 };
 constexpr const char *kEntryPoints[kKernelCount] = {
-    "blur_rows",   "blur_columns",     "morph_level", "morph_level_down",
-    "morph_apply", "morph_apply_down", "float_rows",  "float_columns"};
+    "blur_rows",        "blur_columns", "morph_level",    "morph_level_down", "morph_apply",
+    "morph_apply_down", "float_rows",   "float_columns",  "float_level",      "float_apply",
+    "ridge_mask",       "color_rows",   "color_columns",  "apply_gain",       "line_bounds",
+    "line_ridges",      "binary_runs",  "sample_area",    "quantize",         "gather_bins",
+    "choose_bins",      "decode_bgr",   "print_contours", "finish_light",     "init_labels",
+    "join_labels",      "read_labels",  "glare_sample",   "pack_mask",        "grow_mask",
+    "apply_mask",       "unpack_mask",  "mask_range",     "row_medians",      "pick_plate",
+    "component_peaks",  "ink_gate"};
 
 WGPUStringView view(const char *text) { return {text, std::strlen(text)}; }
 
@@ -226,6 +261,10 @@ struct Analysis {
         });
     }
     Readiness readiness;
+    std::array<std::once_flag, 2> check_area;
+    std::array<bool, 2> area_ready{};
+    std::once_flag check_symmetric;
+    bool symmetric = false;
     Kernels kernels;
     Pool pool;
 };
@@ -297,14 +336,14 @@ class Work {
         kept.bytes += descriptor.size;
         return made;
     }
-    void write(WGPUBuffer buffer, const void *data, std::size_t bytes) {
+    void write(WGPUBuffer buffer, const void *data, std::size_t bytes, std::size_t offset = 0) {
         const std::size_t whole = bytes / 4 * 4;
         if (whole)
-            d_.api.QueueWriteBuffer(d_.queue, buffer, 0, data, whole);
+            d_.api.QueueWriteBuffer(d_.queue, buffer, offset, data, whole);
         if (whole < bytes) {
             std::uint32_t last = 0;
             std::memcpy(&last, static_cast<const unsigned char *>(data) + whole, bytes - whole);
-            d_.api.QueueWriteBuffer(d_.queue, buffer, whole, &last, 4);
+            d_.api.QueueWriteBuffer(d_.queue, buffer, offset + whole, &last, 4);
         }
     }
     WGPUBuffer table(const std::vector<std::uint32_t> &words) {
@@ -379,6 +418,14 @@ class Work {
         const auto *data = mapping.read(bytes);
         d_.check();
         take(data);
+    }
+    void readFloat(WGPUBuffer result, const cv::Mat &src, cv::Mat &dst) {
+        const std::size_t row = src.cols * src.elemSize();
+        read(result, row * src.rows, [&](const unsigned char *data) {
+            dst.create(src.size(), src.type());
+            for (int y = 0; y < src.rows; ++y)
+                std::memcpy(dst.ptr(y), data + row * y, row);
+        });
     }
     void read(WGPUBuffer result, cv::Size size, cv::Mat &out) {
         const std::size_t row = imageRow(size.width);
@@ -481,7 +528,8 @@ void blurOnGpu(const GpuDevice &d, const cv::Mat &src, cv::Mat &dst,
     work.read(out, src.size(), dst);
 }
 
-void floatBlurOnGpu(const GpuDevice &d, const cv::Mat &src, cv::Mat &dst, int size, double sigma) {
+void floatBlurOnGpu(const GpuDevice &d, const cv::Mat &src, cv::Mat &dst, int size, double sigma,
+                    bool symmetric = false) {
     const auto taps = cv::getGaussianKernel(size, sigma, CV_32F);
     const std::size_t bytes = src.total() * src.elemSize();
     Work work(d);
@@ -491,6 +539,7 @@ void floatBlurOnGpu(const GpuDevice &d, const cv::Mat &src, cv::Mat &dst, int si
     p.border = cv::BORDER_REFLECT_101;
     p.ksize_x = static_cast<std::uint32_t>(size);
     p.anchor_x = p.ksize_x / 2;
+    p.op = symmetric ? 1 : 0;
     p.in_step = static_cast<std::uint32_t>(src.channels());
     p.words = p.width * p.in_step;
     constexpr auto upload = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
@@ -502,12 +551,7 @@ void floatBlurOnGpu(const GpuDevice &d, const cv::Mat &src, cv::Mat &dst, int si
     const auto out = work.buffer(bytes, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
     work.run(kFloatRows, p, table, in, sums, out, {(p.width + 255) / 256, p.height * p.in_step});
     work.run(kFloatColumns, p, table, in, sums, out, {(p.height + 255) / 256, p.words});
-    work.read(out, bytes, [&](const unsigned char *data) {
-        dst.create(src.size(), src.type());
-        const std::size_t row = src.cols * src.elemSize();
-        for (int y = 0; y < src.rows; ++y)
-            std::memcpy(dst.ptr(y), data + row * y, row);
-    });
+    work.readFloat(out, src, dst);
 }
 
 void morphologyOnGpu(const GpuDevice &d, const cv::Mat &src, cv::Mat &dst, int op,
@@ -569,6 +613,40 @@ void morphologyOnGpu(const GpuDevice &d, const cv::Mat &src, cv::Mat &dst, int o
     work.read(out, src.size(), dst);
 }
 
+void floatMorphologyOnGpu(const GpuDevice &d, const cv::Mat &src, cv::Mat &dst, int op,
+                          const Runs &runs) {
+    Work work(d);
+    Params p;
+    p.width = static_cast<std::uint32_t>(src.cols);
+    p.height = static_cast<std::uint32_t>(src.rows);
+    p.runs = static_cast<std::uint32_t>(runs.count);
+    const auto bytes = src.total() * sizeof(float);
+    constexpr auto storage = WGPUBufferUsage_Storage;
+    const auto table = work.table(runs.words);
+    const auto in = work.buffer(bytes, storage | WGPUBufferUsage_CopyDst);
+    work.write(in, src.data, bytes);
+    const int levels = levelsFor(runs.longest);
+    const auto stack = work.buffer(bytes * std::max(levels, 1), storage);
+    const auto out = work.buffer(bytes, storage | WGPUBufferUsage_CopySrc);
+    const std::array<std::uint32_t, 2> groups{(p.width + 63) / 64, p.height};
+    auto pass = [&](WGPUBuffer a, WGPUBuffer b, bool dilate) {
+        p.op = dilate ? 1 : 0;
+        for (int i = 1; i <= levels; ++i) {
+            p.level = i;
+            work.run(kFloatLevel, p, table, a, stack, b, groups);
+        }
+        work.run(kFloatApply, p, table, a, stack, b, groups);
+    };
+    if (op == cv::MORPH_CLOSE || op == cv::MORPH_OPEN) {
+        const auto between = work.buffer(bytes, storage);
+        pass(in, between, op == cv::MORPH_CLOSE);
+        pass(between, out, op == cv::MORPH_OPEN);
+    } else {
+        pass(in, out, op == cv::MORPH_DILATE);
+    }
+    work.readFloat(out, src, dst);
+}
+
 cv::Mat testImage(cv::Size size, std::uint64_t seed) {
     cv::RNG random(seed);
     cv::Mat image(size, CV_8UC1);
@@ -591,6 +669,13 @@ Message selfTest(const GpuDevice &d) {
     for (const auto &[size, seed] :
          std::vector<std::pair<cv::Size, int>>{{{257, 131}, 1}, {{130, 97}, 2}}) {
         const cv::Mat image = testImage(size, static_cast<std::uint64_t>(seed));
+        cv::Mat levels, expected_levels, found_levels;
+        image.convertTo(levels, CV_32F, 1. / 128, -.75);
+        const auto disk = cv::getStructuringElement(cv::MORPH_ELLIPSE, {21, 21});
+        cv::morphologyEx(levels, expected_levels, cv::MORPH_CLOSE, disk);
+        floatMorphologyOnGpu(d, levels, found_levels, cv::MORPH_CLOSE, structuringRuns(disk));
+        if (differs(expected_levels, found_levels))
+            return Message("the GPU's floating-point morphology differs from OpenCV's");
         for (const double sigma : {1.3, 6.1})
             for (const int border : {cv::BORDER_REFLECT_101, cv::BORDER_REPLICATE,
                                      cv::BORDER_REFLECT, cv::BORDER_CONSTANT}) {
@@ -690,17 +775,362 @@ bool onGpu(const std::function<void(const GpuDevice &)> &operation, bool wait,
     return served && done;
 }
 
+bool floatMorphology(const cv::Mat &src, cv::Mat &dst, int op, const cv::Mat &kernel, bool force) {
+    if (src.type() != CV_32FC1 || src.dims != 2 || src.empty() || src.isSubmatrix() ||
+        !src.isContinuous() || kernel.dims != 2 || kernel.type() != CV_8UC1 || kernel.total() < 2 ||
+        kernel.total() > 65536 ||
+        (op != cv::MORPH_CLOSE && op != cv::MORPH_OPEN && op != cv::MORPH_ERODE &&
+         op != cv::MORPH_DILATE))
+        return false;
+    if (!force && (kernel.total() < 245 || src.total() * kernel.total() < 120000000))
+        return false;
+    const auto runs = structuringRuns(kernel);
+    if (runs.count == 0 || runs.count > 512 ||
+        src.total() * sizeof(float) * std::max(1, levelsFor(runs.longest)) > (128u << 20))
+        return false;
+    if (!force &&
+        (runs.taps == static_cast<int>(kernel.total()) || src.total() * runs.taps < 120000000 ||
+         runs.taps < 245 || runs.taps < 8 * runs.count))
+        return false;
+    std::uint32_t invalid = 0;
+    for (std::size_t i = 0; i < src.total(); ++i) {
+        std::uint32_t bits;
+        std::memcpy(&bits, src.data + i * sizeof(float), sizeof(bits));
+        invalid |= (bits & 0x7fffffffu) >= 0x7f800000u || bits == 0x80000000u;
+    }
+    if (invalid)
+        return false;
+    return onGpu([&](const GpuDevice &d) { floatMorphologyOnGpu(d, src, dst, op, runs); }, force);
+}
+
+bool colorBlur(const cv::Mat &src, cv::Mat &dst, double sigma, bool wait) {
+    if (src.dims != 2 || src.isSubmatrix() || !src.isContinuous() || !(sigma >= 5 && sigma <= 64) ||
+        src.rows > 65535 / 3 || src.cols > 65535 * 64 * 4 / 3 || src.total() < 1000000)
+        return false;
+    const auto stride = 3u * ((src.cols + 1u) / 2u);
+    if (std::uint64_t{stride} * 4 * src.rows > (128u << 20))
+        return false;
+    const auto packed = src.reshape(1);
+    std::vector<std::uint32_t> across, down;
+    if (!fixedPointBlur(packed, {}, sigma, 0, cv::BORDER_REFLECT_101, across, down) ||
+        across.size() >= static_cast<std::size_t>(src.cols) ||
+        !blurGains(src.size(), 6 * across.size()))
+        return false;
+    return onGpu(
+        [&](const GpuDevice &d) {
+            Work work(d);
+            Params p;
+            p.width = static_cast<std::uint32_t>(src.cols);
+            p.height = static_cast<std::uint32_t>(src.rows);
+            p.words = static_cast<std::uint32_t>(Work::imageRow(packed.cols) / 4);
+            p.off_y = stride;
+            p.ksize_x = static_cast<std::uint32_t>(across.size());
+            p.anchor_x = p.ksize_x / 2;
+            p.border = cv::BORDER_REFLECT_101;
+            WGPUBuffer table = work.table(across), in = work.image(packed, p.in_step),
+                       sums = work.buffer(std::uint64_t{stride} * 4 * p.height,
+                                          WGPUBufferUsage_Storage),
+                       out = work.image(packed.size());
+            work.run(kColorRows, p, table, in, sums, out, {(p.width + 255) / 256, p.height * 3});
+            work.run(kColorColumns, p, table, in, sums, out, {(p.words + 63) / 64, p.height});
+            dst.create(src.size(), src.type());
+            cv::Mat plane = dst.reshape(1);
+            work.read(out, packed.size(), plane);
+        },
+        wait);
+}
+
+bool symmetricBlur(const cv::Mat &src, cv::Mat &dst, double sigma, bool wait) {
+    if (src.dims != 2 || src.empty() || src.isSubmatrix() || !src.isContinuous() ||
+        (src.type() != CV_32FC1 && src.type() != CV_32FC3) || !(sigma > 0 && sigma <= 768))
+        return false;
+    const int size = cvRound(sigma * 8 + 1) | 1;
+    if (size < 57 || src.total() * src.channels() * size < 400000000)
+        return false;
+    const auto rows = static_cast<int>((64u << 20) / (src.cols * src.elemSize()));
+    const int step = rows - size + 1;
+    if (src.rows > rows && step < 128)
+        return false;
+    if (!cv::checkRange(src))
+        return false;
+    bool matched = false;
+    const bool done = onGpu(
+        [&](const GpuDevice &d) {
+            auto &state = analysis(d.gpu);
+            std::call_once(state.check_symmetric, [&] {
+                cv::Mat test(37, 71, CV_32FC3), expected, found;
+                cv::RNG random(93);
+                random.fill(test, cv::RNG::UNIFORM, -.5, 1.);
+                for (const double s : {8., 230.4}) {
+                    cv::GaussianBlur(test, expected, {}, s);
+                    floatBlurOnGpu(d, test, found, cvRound(s * 8 + 1) | 1, s, true);
+                    if (std::memcmp(expected.data, found.data, test.total() * test.elemSize()))
+                        return;
+                }
+                state.symmetric = true;
+            });
+            if (!state.symmetric)
+                return;
+            matched = true;
+            if (src.rows <= rows) {
+                floatBlurOnGpu(d, src, dst, size, sigma, true);
+                return;
+            }
+            cv::Mat out(src.size(), src.type()), part;
+            for (int top = 0; top < src.rows; top += step) {
+                const int first = std::max(0, top - size / 2);
+                const int end = std::min(src.rows, top + step);
+                const int last = std::min(src.rows, end + size / 2);
+                floatBlurOnGpu(d, src.rowRange(first, last), part, size, sigma, true);
+                part.rowRange(top - first, end - first).copyTo(out.rowRange(top, end));
+            }
+            if (dst.empty())
+                dst = std::move(out);
+            else
+                out.copyTo(dst);
+        },
+        wait);
+    return done && matched;
+}
+
+void areaOnGpu(const GpuDevice &d, const cv::Mat &src, double sx, double sy, cv::Mat &result) {
+    const int width = result.cols, height = result.rows;
+    const bool floating = src.depth() == CV_32F;
+    Params p;
+    p.width = width;
+    p.ksize_x = src.channels();
+    p.level = floating;
+    p.words = floating ? p.ksize_x * width : (p.ksize_x * width + 3) / 4;
+    p.in_step = src.cols * src.channels();
+    std::vector<std::uint32_t> weights(width + height + 2);
+    auto append = [&](double value) {
+        const float coefficient = static_cast<float>(value);
+        std::uint32_t bits;
+        std::memcpy(&bits, &coefficient, sizeof(bits));
+        weights.push_back(bits);
+    };
+    auto axis = [&](int base, int length, int count, double step) {
+        for (int i = 0; i < count; ++i) {
+            const double a = i * step, b = a + step;
+            const double span = std::min(step, length - a);
+            const int end = std::min(cvFloor(b), length - 1);
+            const int start = std::min(cvCeil(a), end);
+            const bool partial = start - a > .001;
+            weights[base + i] = static_cast<std::uint32_t>(weights.size());
+            weights.push_back(partial ? start - 1 : start);
+            if (partial)
+                append((start - a) / span);
+            for (int j = start; j < end; ++j)
+                append(1. / span);
+            if (b - end > .001)
+                append(std::min({1., b - end, span}) / span);
+        }
+        weights[base + count] = static_cast<std::uint32_t>(weights.size());
+    };
+    axis(0, src.cols, width, sx);
+    axis(width + 1, src.rows, height, sy);
+
+    const auto stride = src.cols * src.elemSize();
+    const int rows = static_cast<int>(125000000 / stride);
+    const auto firstRow = [&](int i) { return weights[weights[width + 1 + i]]; };
+    const auto pastRow = [&](int i) {
+        return firstRow(i) + weights[width + 2 + i] - weights[width + 1 + i] - 1;
+    };
+    for (int begin = 0; begin < height;) {
+        Work work(d);
+        const auto first = firstRow(begin);
+        int end = begin + 1;
+        while (end < height && pastRow(end) <= first + rows)
+            ++end;
+        p.off_y = begin;
+        p.anchor_y = first;
+        p.height = end - begin;
+        const auto size = (pastRow(end - 1) - first) * stride;
+        const std::size_t bytes = std::size_t(p.words) * p.height * 4;
+        auto in = work.buffer(size, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
+        work.write(in, src.ptr(first), size);
+        auto table = work.table(weights);
+        auto scratch = work.buffer(16, WGPUBufferUsage_Storage);
+        auto out = work.buffer(bytes, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
+        work.run(kSampleArea, p, table, in, scratch, out,
+                 {(p.words + 31) / 32, (p.height + 1) / 2});
+        work.read(out, bytes, [&](const unsigned char *data) {
+            for (int y = begin; y < end; ++y)
+                std::memcpy(result.ptr(y), data + (y - begin) * p.words * 4,
+                            width * src.elemSize());
+        });
+        begin = end;
+    }
+}
+
+bool compatibleArea(const GpuDevice &d, bool floating) {
+    auto &state = analysis(d.gpu);
+    std::call_once(state.check_area[floating], [&] {
+        for (const int channels : {1, 3}) {
+            const int type = CV_MAKETYPE(floating ? CV_32F : CV_8U, channels);
+            cv::Mat test(193, 250, type), expected;
+            cv::RNG random(989);
+            random.fill(test, cv::RNG::UNIFORM, 0., floating ? 1. : 256.);
+            for (const cv::Size size : {cv::Size(141, 109), cv::Size(89, 53), cv::Size(125, 97)}) {
+                if (!floating && size.width == 125) {
+                    test.setTo(cv::Scalar::all(98));
+                    for (int x = 0; x < test.cols; x += 2)
+                        test.col(x).setTo(cv::Scalar::all(99));
+                }
+                cv::Mat found(size, type);
+                areaOnGpu(d, test, 1. / (double(size.width) / test.cols),
+                          1. / (double(size.height) / test.rows), found);
+                cv::resize(test, expected, size, 0, 0, cv::INTER_AREA);
+                if (std::memcmp(found.data, expected.data, found.total() * found.elemSize()))
+                    return;
+            }
+        }
+        state.area_ready[floating] = true;
+    });
+    return state.area_ready[floating];
+}
+
+bool sampleAreaOnGpu(const cv::Mat &src, double fx, double fy, cv::Mat &dst, bool force) {
+    const bool floating = src.depth() == CV_32F;
+    if ((!floating && src.depth() != CV_8U) || (src.channels() != 1 && src.channels() != 3) ||
+        src.dims != 2 || src.empty() || !src.isContinuous() ||
+        src.total() * src.elemSize() > (floating ? 512000000 : 125000000) || src.rows > 32768 ||
+        src.cols > 32768 || !(fx >= 1. / 32 && fx <= .75) || !(fy >= 1. / 32 && fy <= .75))
+        return false;
+    const int width = cvRound(src.cols * fx), height = cvRound(src.rows * fy);
+    const double sx = 1. / fx, sy = 1. / fy;
+    if (width < 1 || height < 1 ||
+        (std::abs(sx - cvRound(sx)) < 1e-6 && std::abs(sy - cvRound(sy)) < 1e-6))
+        return false;
+    cv::Mat result;
+    const bool done = onGpu(
+        [&](const GpuDevice &d) {
+            if (!force && !compatibleArea(d, floating))
+                return;
+            result.create(height, width, src.type());
+            areaOnGpu(d, src, sx, sy, result);
+        },
+        force);
+    if (!done || result.empty())
+        return false;
+    if (!force && dst.size() == result.size() && dst.type() == result.type())
+        result.copyTo(dst);
+    else
+        dst = std::move(result);
+    return true;
+}
+
 bool blurOnGpuIfGains(const cv::Mat &src, cv::Mat &dst, cv::Size ksize, double sigma_x,
                       double sigma_y, int border) {
     std::vector<std::uint32_t> across, down;
+    if (ksize == cv::Size() && src.type() == CV_8UC3 && border == cv::BORDER_REFLECT_101 &&
+        (sigma_y == 0 || sigma_x == sigma_y))
+        return gpu_analysis && colorBlur(src, dst, sigma_x, false);
+    if (ksize == cv::Size() && src.depth() == CV_32F && border == cv::BORDER_REFLECT_101 &&
+        (sigma_y == 0 || sigma_x == sigma_y))
+        return gpu_analysis && symmetricBlur(src, dst, sigma_x, false);
     return gpu_analysis && fixedPointBlur(src, ksize, sigma_x, sigma_y, border, across, down) &&
            blurGains(src.size(), across.size() + down.size()) &&
            onGpu([&](const GpuDevice &d) { blurOnGpu(d, src, dst, across, down, border); }, false);
 }
+bool packedMorphology(const cv::Mat &src, cv::Mat &dst, int op, const cv::Mat &kernel,
+                      const Runs &runs, bool wait) {
+    if (src.dims != 2 || src.cols > 32768 || src.rows > 32768 || src.total() > 75000000 ||
+        kernel.cols > 511 || kernel.rows > 511 || runs.count > 512 ||
+        !kernel.at<unsigned char>(kernel.rows / 2, kernel.cols / 2))
+        return false;
+    if (runs.count < 1)
+        return false;
+    Params p;
+    p.width = src.cols;
+    p.height = src.rows;
+    p.ksize_x = (p.width + 31) / 32;
+    p.anchor_x = (kernel.cols / 2 + 31) / 32;
+    p.words = p.ksize_x + 2 * p.anchor_x + 1;
+    p.off_x = (p.width + 3) / 4;
+    p.runs = runs.count;
+    const auto levels = static_cast<unsigned>(levelsFor(runs.longest));
+    const std::size_t stack = std::size_t(p.words) * p.height * 4 * (levels + 1);
+    if (stack > (120u << 20))
+        return false;
+    std::vector<std::uint32_t> windows;
+    for (std::size_t i = 0; i < runs.words.size(); i += 3) {
+        auto start = runs.words[i + 1] + 32 * p.anchor_x;
+        auto end = runs.words[i + 2] + 32 * p.anchor_x + 1;
+        auto level = levelsFor(end - start);
+        windows.insert(windows.end(),
+                       {runs.words[i], start, end - (1u << level), level * p.height * p.words});
+    }
+    bool valid = false;
+    const bool done = onGpu(
+        [&](const GpuDevice &d) {
+            Work work(d);
+            auto table = work.table(windows), input = work.image(src, p.in_step);
+            auto levels_buffer = work.buffer(stack, WGPUBufferUsage_Storage);
+            const auto bytes = p.ksize_x * p.height * 4;
+            const auto size = p.off_x * p.height * 4;
+            auto range = work.table(std::vector<std::uint32_t>(p.height + 1, 0));
+            auto output = work.buffer(size + 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
+            const int passes = (op == cv::MORPH_OPEN || op == cv::MORPH_CLOSE) ? 2 : 1;
+            p.op = op == cv::MORPH_ERODE || op == cv::MORPH_OPEN ? ~0u : 0u;
+            for (int i = 0; i < passes; ++i) {
+                auto result = work.buffer(bytes, WGPUBufferUsage_Storage);
+                p.level = i;
+                work.run(kPackMask, p, table, input, range, levels_buffer,
+                         {(p.words + 127) / 128, p.height});
+                for (p.level = 0; p.level < levels; ++p.level)
+                    work.run(kGrowMask, p, table, input, levels_buffer, result,
+                             {(p.words + 127) / 128, p.height});
+                work.run(kApplyMask, p, table, input, levels_buffer, result,
+                         {(p.ksize_x + 127) / 128, p.height});
+                input = result;
+                p.op = ~p.op;
+            }
+            work.run(kMaskRange, p, table, input, range, output, {(p.height + 127) / 128, 1});
+            work.run(kUnpackMask, p, table, input, range, output,
+                     {(p.off_x + 127) / 128, p.height});
+            work.read(output, size + 4, [&](const unsigned char *data) {
+                std::uint32_t flags;
+                std::memcpy(&flags, data + size, sizeof(flags));
+                if (flags > 2)
+                    return;
+                valid = true;
+                dst.create(src.size(), CV_8UC1);
+                for (int y = 0; y < src.rows; ++y)
+                    std::memcpy(dst.ptr(y), data + y * p.off_x * 4, src.cols);
+            });
+        },
+        wait);
+    return done && valid;
+}
+
+bool preferPacked(const cv::Mat &src, const cv::Mat &kernel, const Runs &runs, bool native) {
+    const auto size = src.total();
+    if (size < 1500000 || size > 75000000 || src.dims != 2 || runs.count < 1 || runs.count > 512)
+        return false;
+    if (runs.taps == kernel.rows * kernel.cols) {
+        if (kernel.cols + kernel.rows < (native ? 72 : 48) ||
+            std::min(kernel.cols, kernel.rows) < 8)
+            return false;
+    } else if (runs.taps < (native ? 285 : (size >= 8000000 ? 85 : 245)))
+        return false;
+    for (int y = 0; y < src.rows; y += std::max(1, src.rows / 16)) {
+        const auto *row = src.ptr<unsigned char>(y);
+        for (int x = 0; x < src.cols; x += std::max(1, src.cols / 23))
+            if (row[x] != 0 && row[x] != 1 && row[x] != 255)
+                return false;
+    }
+    return true;
+}
 bool morphologyOnGpuIfGains(const cv::Mat &src, cv::Mat &dst, int op, const cv::Mat &kernel) {
+    if (gpu_analysis && src.type() == CV_32FC1)
+        return floatMorphology(src, dst, op, kernel, false);
     if (!gpu_analysis || !gpuMorphology(src, op, kernel))
         return false;
     const auto runs = structuringRuns(kernel);
+    if (preferPacked(src, kernel, runs, true) &&
+        packedMorphology(src, dst, op, kernel, runs, false))
+        return true;
     return runs.count > 0 &&
            morphologyGains(src.size(), kernel, runs,
                            op == cv::MORPH_OPEN || op == cv::MORPH_CLOSE ? 2 : 1) &&
@@ -723,10 +1153,16 @@ bool fixedPointKernels(const cv::Mat &src, cv::Size ksize, double sigma_x, doubl
 bool gaussianBlur(const cv::Mat &src, cv::Mat &dst, cv::Size ksize, double sigma_x, double sigma_y,
                   int border) {
 #if DEWARPER_GPU
+    if (ksize == cv::Size() && src.type() == CV_8UC3 && border == cv::BORDER_REFLECT_101 &&
+        (sigma_y == 0 || sigma_x == sigma_y))
+        return colorBlur(src, dst, sigma_x, true);
+    if (ksize == cv::Size() && src.depth() == CV_32F && border == cv::BORDER_REFLECT_101 &&
+        (sigma_y == 0 || sigma_x == sigma_y))
+        return symmetricBlur(src, dst, sigma_x, true);
     if ((src.type() == CV_32FC1 || src.type() == CV_32FC3) && src.isContinuous() &&
         !src.isSubmatrix() && !src.empty() && src.total() * src.elemSize() <= (64u << 20) &&
         border == cv::BORDER_REFLECT_101 && sigma_x > 0 && (sigma_y == 0 || sigma_y == sigma_x) &&
-        ksize.width == ksize.height && ksize.width > 1 && ksize.width <= 1793 && ksize.width % 2)
+        ksize.width == ksize.height && ksize.width > 1 && ksize.width <= 6145 && ksize.width % 2)
         return onGpu([&](const GpuDevice &d) { floatBlurOnGpu(d, src, dst, ksize.width, sigma_x); },
                      true);
     std::vector<std::uint32_t> across, down;
@@ -740,13 +1176,902 @@ bool gaussianBlur(const cv::Mat &src, cv::Mat &dst, cv::Size ksize, double sigma
 
 bool morphology(const cv::Mat &src, cv::Mat &dst, int op, const cv::Mat &kernel) {
 #if DEWARPER_GPU
+    if (src.type() == CV_32FC1)
+        return floatMorphology(src, dst, op, kernel, true);
     if (!gpuMorphology(src, op, kernel))
         return false;
     const auto runs = structuringRuns(kernel);
+    if (preferPacked(src, kernel, runs, false) &&
+        packedMorphology(src, dst, op, kernel, runs, true))
+        return true;
     return runs.count > 0 &&
            onGpu([&](const GpuDevice &d) { morphologyOnGpu(d, src, dst, op, kernel, runs); }, true);
 #else
     (void)src, (void)dst, (void)op, (void)kernel;
+    return false;
+#endif
+}
+
+bool maskedPair(const cv::Mat &src, const cv::Mat &mask, int first, int last, cv::Mat &dst) {
+#if DEWARPER_GPU
+    if (src.dims != 2 || src.empty() || !src.isContinuous() || !mask.isContinuous() ||
+        (src.type() != CV_32FC1 && src.type() != CV_32FC3) || mask.type() != CV_8UC1 ||
+        src.size() != mask.size() || src.total() > 62000000 ||
+        src.total() * src.elemSize() > 512000000 || first < -1 || first > last ||
+        (first < 0) != (last < 0) || last >= int(src.total()))
+        return false;
+    const auto channels = static_cast<std::uint32_t>(src.channels());
+    const auto pixels = static_cast<std::uint32_t>(src.total());
+    const auto groups = (pixels + 4095) / 4096;
+    cv::Mat result(2, src.channels(), CV_32F);
+    bool valid = false;
+    const bool done = onGpu(
+        [&](const GpuDevice &d) {
+            Work work(d);
+            const auto scratch = work.buffer(groups * 513 * channels * 4, WGPUBufferUsage_Storage);
+            const auto bytes = 6 * channels * 4;
+            const auto state =
+                work.buffer(bytes, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
+            std::vector<WGPUBuffer> data, selection;
+            const auto batch = 4096 * (30000000 / (4096 * channels));
+            for (std::uint32_t offset = 0; offset < pixels; offset += batch) {
+                const auto n = std::min(batch, pixels - offset);
+                const auto usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
+                const auto in = work.buffer(n * channels * 4, usage);
+                work.write(in, src.ptr<float>() + offset * channels, n * channels * 4);
+                data.push_back(in);
+                const auto sel = work.buffer(n, usage);
+                work.write(sel, mask.data + offset, n);
+                selection.push_back(sel);
+            }
+            Params p;
+            p.off_x = static_cast<std::uint32_t>(first);
+            p.off_y = static_cast<std::uint32_t>(last);
+            p.anchor_x = groups;
+            p.ksize_y = channels;
+            for (const int shift : {24, 16, 8, 0}) {
+                p.ksize_x = shift;
+                for (std::uint32_t offset = 0; offset < pixels; offset += batch) {
+                    p.width = std::min(batch, pixels - offset);
+                    p.border = offset / 4096;
+                    work.run(kGatherBins, p, selection[offset / batch], data[offset / batch],
+                             scratch, state, {(p.width + 4095) / 4096, channels});
+                }
+                work.run(kChooseBins, p, selection[0], data[0], scratch, state, {1, channels});
+            }
+            work.read(state, bytes, [&](const unsigned char *buf) {
+                std::uint32_t raw[18];
+                std::memcpy(raw, buf, bytes);
+                for (int j = 0; j < src.channels(); ++j) {
+                    const auto *a = raw + j * 6;
+                    if (!a[4] || a[5] || last >= int(a[4]))
+                        return;
+                    for (int i = 0; i < 2; ++i) {
+                        const auto bits = a[i] ^ ((a[i] >> 31) ? 0x80000000u : 0xffffffffu);
+                        std::memcpy(&result.at<float>(i, j), &bits, sizeof(bits));
+                    }
+                }
+                valid = true;
+            });
+        },
+        true);
+    if (!done || !valid)
+        return false;
+    dst = std::move(result);
+    return true;
+#else
+    (void)src, (void)mask, (void)first, (void)last, (void)dst;
+    return false;
+#endif
+}
+
+bool decodeBgr(const cv::Mat &src, const cv::Mat &levels, cv::Mat &dst) {
+#if DEWARPER_GPU
+    if (src.dims != 2 || src.empty() || !src.isContinuous() || src.type() != CV_8UC3 ||
+        src.total() > 75000000 || levels.type() != CV_32FC1 || levels.total() != 256 ||
+        !levels.isContinuous() || dst.type() != CV_32FC3 || !dst.isContinuous() ||
+        dst.size() != src.size() || (src.datastart < dst.dataend && dst.datastart < src.dataend))
+        return false;
+    std::vector<std::uint32_t> values(256);
+    std::memcpy(values.data(), levels.ptr(), 256 * sizeof(float));
+    return onGpu(
+        [&](const GpuDevice &d) {
+            constexpr std::size_t batch = 9600000;
+            for (std::size_t i = 0; i < src.total(); i += batch) {
+                Work work(d);
+                Params p;
+                p.width = static_cast<std::uint32_t>(std::min(src.total() - i, batch));
+                const auto table = work.table(values);
+                const auto in =
+                    work.buffer(p.width * 3, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
+                work.write(in, src.ptr() + i * 3, p.width * 3);
+                const auto scratch = work.buffer(16, WGPUBufferUsage_Storage);
+                const auto out =
+                    work.buffer(p.width * 12, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
+                work.run(kDecode, p, table, in, scratch, out, {(p.width + 255) / 256, 1});
+                work.read(out, p.width * 12, [&](const unsigned char *data) {
+                    std::memcpy(dst.ptr<float>() + i * 3, data, p.width * 12);
+                });
+            }
+        },
+        true);
+#else
+    (void)src, (void)levels, (void)dst;
+    return false;
+#endif
+}
+
+bool contourBand(const cv::Mat &base, const cv::Mat &margin, const cv::Mat &field,
+                 const cv::Mat &quality, const cv::Mat &coefficients, const cv::Mat &xs,
+                 const cv::Mat &ys, bool dirty, cv::Mat &dst, int reach, int top, float bias) {
+#if DEWARPER_GPU
+    const bool packed = reach != 0;
+    for (const auto *m : {&field, &quality, &coefficients, &xs, &ys})
+        if (m->dims != 2 || m->empty() || !m->isContinuous() || m->type() != CV_32FC1)
+            return false;
+    if (base.dims != 2 || base.empty() || !base.isContinuous() || base.total() > 10000000 ||
+        field.size() != quality.size() || field.total() > 10000000 ||
+        coefficients.size() != cv::Size(20, 1024) || xs.total() != std::size_t(base.cols) ||
+        ys.total() > std::size_t(base.rows) || xs.total() * ys.total() > 9000000 ||
+        !cv::checkRange(xs, true, nullptr, -2, field.cols + 2) ||
+        !cv::checkRange(ys, true, nullptr, -2, field.rows + 2))
+        return false;
+    if (packed) {
+        if (reach < 1 || reach > 4 || top < 0 || top > base.rows - int(ys.total()) ||
+            base.type() != CV_8UC1 || !std::isfinite(bias) || std::abs(bias) > .5f)
+            return false;
+    } else if (base.type() != CV_32FC1 || margin.type() != CV_32FC1 || !margin.isContinuous() ||
+               base.size() != margin.size() || ys.total() != std::size_t(base.rows) || top ||
+               bias != 0.f)
+        return false;
+    cv::Mat result(int(ys.total()), base.cols, CV_8U);
+    std::vector<std::uint32_t> grid(coefficients.total() + xs.total() + ys.total() +
+                                    (packed ? 5 : 0));
+    std::memcpy(grid.data(), coefficients.data, coefficients.total() * sizeof(float));
+    std::size_t i = coefficients.total();
+    for (const auto *axis : {&xs, &ys})
+        for (std::size_t j = 0; j < axis->total(); ++j)
+            grid[i++] = static_cast<std::uint32_t>(cvRound(axis->ptr<float>()[j] * 32.f));
+    if (packed) {
+        const auto kernel = cv::getGaussianKernel(5, bias != 0.f ? .81 : .62, CV_32F);
+        std::memcpy(grid.data() + i, kernel.data, 5 * sizeof(float));
+    }
+    const bool done = onGpu(
+        [&](const GpuDevice &d) {
+            Work work(d);
+            Params p;
+            p.width = base.cols;
+            p.height = result.rows;
+            p.ksize_x = field.cols;
+            p.ksize_y = field.rows;
+            p.words = static_cast<std::uint32_t>((result.total() + 3) / 4);
+            p.op = dirty;
+            const auto table = work.table(grid);
+            auto pair = [&](const cv::Mat &a, const cv::Mat &b) {
+                const auto bytes = a.total() * sizeof(float);
+                const auto buffer =
+                    work.buffer(bytes * 2, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
+                work.write(buffer, a.data, bytes);
+                d.api.QueueWriteBuffer(d.queue, buffer, bytes, b.data, bytes);
+                return buffer;
+            };
+            const auto data = pair(field, quality);
+            WGPUBuffer masks;
+            if (packed) {
+                p.border = cv::BORDER_REFLECT_101;
+                p.level = reach;
+                p.in_step = base.rows;
+                p.off_y = top;
+                std::memcpy(&p.off_x, &bias, sizeof(bias));
+                masks =
+                    work.buffer(base.total(), WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
+                work.write(masks, base.data, base.total());
+            } else
+                masks = pair(base, margin);
+            const auto out =
+                work.buffer(p.words * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
+            work.run(kContours, p, table, data, masks, out, {(p.words + 127) / 128, 1});
+            work.read(out, p.words * 4,
+                      [&](const unsigned char *v) { std::memcpy(result.data, v, result.total()); });
+        },
+        true);
+    if (done)
+        dst = std::move(result);
+    return done;
+#else
+    (void)base, (void)margin, (void)field, (void)quality, (void)coefficients, (void)xs, (void)ys,
+        (void)dirty, (void)dst, (void)reach, (void)top, (void)bias;
+    return false;
+#endif
+}
+
+bool pickPlate(const std::vector<cv::Mat> &costs, int top, int rows, cv::Mat &dst) {
+#if DEWARPER_GPU
+    if (costs.size() < 2 || costs.size() > 16 || top < 0 || rows <= 0)
+        return false;
+    const cv::Mat &first = costs.front();
+    if (first.empty() || first.dims != 2 || rows > first.rows || top > first.rows - rows ||
+        first.total() > 12000000 / costs.size() || first.cols > 16000 || first.total() > 2000000)
+        return false;
+    for (const auto &layer : costs)
+        if (layer.dims != 2 || layer.type() != CV_32FC1 || layer.size() != first.size() ||
+            !layer.isContinuous())
+            return false;
+    cv::Mat result(rows * 2, first.cols * 2, CV_8U);
+    const bool done = onGpu(
+        [&](const GpuDevice &d) {
+            Work work(d);
+            Params p;
+            p.width = result.cols;
+            p.height = result.rows;
+            p.in_step = first.rows;
+            p.off_y = 2 * top;
+            p.level = static_cast<std::uint32_t>(costs.size());
+            p.words = static_cast<std::uint32_t>(result.total() / 4);
+            const auto dummy = work.buffer(4, WGPUBufferUsage_Storage);
+            const auto scratch = work.buffer(4, WGPUBufferUsage_Storage);
+            const auto bytes = first.total() * sizeof(float);
+            const auto data = work.buffer(bytes * costs.size(),
+                                          WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
+            const auto out =
+                work.buffer(result.total(), WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
+            for (std::size_t i = 0; i < costs.size(); i++)
+                d.api.QueueWriteBuffer(d.queue, data, i * bytes, costs[i].data, bytes);
+            work.run(kPickPlate, p, dummy, data, scratch, out, {(p.words + 127) / 128, 1});
+            work.read(out, result.total(), [&](const unsigned char *ptr) {
+                std::memcpy(result.data, ptr, result.total());
+            });
+        },
+        true);
+    if (done)
+        dst = std::move(result);
+    return done;
+#else
+    (void)costs, (void)top, (void)rows, (void)dst;
+    return false;
+#endif
+}
+
+bool inkGate(const cv::Mat &ink, const cv::Mat &levels, const cv::Mat &region,
+             const cv::Mat &kernel, float blur, float floor, cv::Mat &dst) {
+#if DEWARPER_GPU
+    if (ink.empty() || ink.dims != 2 || ink.type() != CV_32F || ink.total() > 32000000 ||
+        !ink.isContinuous() || levels.dims != 2 || levels.type() != CV_32F ||
+        levels.size() != ink.size() || !levels.isContinuous() || region.dims != 2 ||
+        region.type() != CV_8U || region.size() != ink.size() || !region.isContinuous() ||
+        kernel.dims != 2 || kernel.type() != CV_8U || kernel.cols != kernel.rows ||
+        (kernel.cols != 3 && kernel.cols != 5) ||
+        !kernel.at<std::uint8_t>(kernel.rows / 2, kernel.cols / 2) || !(blur >= 0 && blur <= 3) ||
+        !(floor >= 0 && floor <= 1))
+        return false;
+    cv::Mat result(ink.size(), CV_8U);
+    const bool done = onGpu(
+        [&](const GpuDevice &d) {
+            Work work(d);
+            Params p;
+            p.width = ink.cols;
+            p.height = ink.rows;
+            p.words = static_cast<std::uint32_t>(ink.total());
+            p.ksize_x = kernel.cols / 2;
+            for (int y = 0; y < kernel.rows; y++)
+                for (int x = 0; x < kernel.cols; x++)
+                    if (kernel.at<std::uint8_t>(y, x))
+                        p.op |= 1u << (y * kernel.cols + x);
+            std::memcpy(&p.level, &blur, sizeof(blur));
+            std::memcpy(&p.border, &floor, sizeof(floor));
+            auto load = [&](const cv::Mat &image) {
+                auto bytes = image.total() * image.elemSize();
+                auto buffer = work.buffer((bytes + 3) / 4 * 4,
+                                          WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
+                work.write(buffer, image.data, bytes);
+                return buffer;
+            };
+            const auto input = load(ink);
+            const auto map = load(levels);
+            const auto flags = load(region);
+            const auto out = work.buffer((p.words + 3) / 4 * 4,
+                                         WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
+            work.run(kInkGate, p, map, input, flags, out, {(p.words + 511) / 512, 1});
+            work.read(out, p.words,
+                      [&](const unsigned char *ptr) { std::memcpy(result.data, ptr, p.words); });
+        },
+        true);
+    if (done)
+        dst = std::move(result);
+    return done;
+#else
+    (void)ink, (void)levels, (void)region, (void)kernel, (void)blur, (void)floor, (void)dst;
+    return false;
+#endif
+}
+
+bool componentPeaks(const cv::Mat &ink, const cv::Mat &gradient, const cv::Mat &labels,
+                    const cv::Mat &nearby, const cv::Mat &heads, cv::Mat &peaks) {
+#if DEWARPER_GPU
+    const auto matches = [&](const cv::Mat &image, int type) {
+        return image.dims == 2 && image.type() == type && image.isContinuous() &&
+               image.size() == ink.size();
+    };
+    if (ink.empty() || ink.total() > 32000000 || !matches(ink, CV_32F) ||
+        !matches(gradient, CV_32F) || !matches(labels, CV_32S) || !matches(nearby, CV_8U) ||
+        (!heads.empty() && !matches(heads, CV_8U)) || peaks.dims != 2 || peaks.rows != 3 ||
+        peaks.cols < 1 || peaks.cols > 1000000 || !peaks.isContinuous() || peaks.type() != CV_32S)
+        return false;
+    bool ok = false;
+    return onGpu(
+               [&](const GpuDevice &d) {
+                   Work work(d);
+                   Params p;
+                   const auto groups = static_cast<std::uint32_t>(peaks.cols);
+                   p.runs = groups;
+                   p.op = !heads.empty();
+                   constexpr auto upload = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
+                   std::vector<std::uint32_t> values(3 * groups + 1);
+                   const auto bytes = values.size() * sizeof(std::uint32_t);
+                   const auto out = work.buffer(bytes, upload | WGPUBufferUsage_CopySrc);
+                   work.write(out, values.data(), bytes);
+                   constexpr std::uint32_t batch = 16000000;
+                   const auto count = static_cast<std::uint32_t>(ink.total());
+                   for (std::uint32_t begin = 0; begin < count; begin += batch) {
+                       p.words = std::min(batch, count - begin);
+                       const auto span = p.words * sizeof(float);
+                       const auto offset = begin * sizeof(float);
+                       const auto padded = (p.words + 3) / 4 * 4;
+                       const auto data = work.buffer(span * 2, upload);
+                       const auto ids = work.buffer(span, upload);
+                       const auto flags = work.buffer(heads.empty() ? padded : 2 * padded, upload);
+                       work.write(data, ink.data + offset, span);
+                       work.write(data, gradient.data + offset, span, span);
+                       work.write(ids, labels.data + offset, span);
+                       work.write(flags, nearby.data + begin, p.words);
+                       if (!heads.empty())
+                           work.write(flags, heads.data + begin, p.words, padded);
+                       work.run(kComponentPeaks, p, ids, data, out, flags,
+                                {(p.words + 1023) / 1024, 1});
+                   }
+                   work.read(out, bytes, [&](const unsigned char *ptr) {
+                       std::memcpy(values.data(), ptr, bytes);
+                       if (values.back())
+                           return;
+                       for (std::uint32_t i = 0; i < 2 * groups; ++i) {
+                           const auto v = values[i];
+                           if (v)
+                               values[i] = (v & 0x80000000u) ? v ^ 0x80000000u : ~v;
+                       }
+                       std::memcpy(peaks.data, values.data(),
+                                   peaks.total() * sizeof(std::uint32_t));
+                       ok = true;
+                   });
+               },
+               true) &&
+           ok;
+#else
+    (void)ink, (void)gradient, (void)labels, (void)nearby, (void)heads, (void)peaks;
+    return false;
+#endif
+}
+
+bool componentStats(const cv::Mat &src, cv::Mat &labels, cv::Mat &stats) {
+#if DEWARPER_GPU
+    if (src.type() != CV_8UC1 || src.dims != 2 || src.cols < 2 || src.rows < 2 ||
+        src.cols > 32768 || src.rows > 32768 || src.total() > 63000000 || !src.isContinuous() ||
+        labels.type() != CV_32S || labels.size() != src.size() || !labels.isContinuous() ||
+        labels.data == src.data)
+        return false;
+    const int w = src.cols, h = src.rows;
+    const std::uint32_t nx = (w + 1) / 2, ny = (h + 1) / 2, count = nx * ny;
+    bool valid = false;
+    const bool done = onGpu(
+        [&](const GpuDevice &d) {
+            Work work(d);
+            Params p;
+            p.width = w;
+            p.height = h;
+            p.words = count;
+            p.in_step = nx;
+            auto data = work.buffer(src.total(), WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
+            work.write(data, src.data, src.total());
+            auto table = work.buffer(16, WGPUBufferUsage_Storage);
+            auto parents = work.buffer((count + 1) * 4, WGPUBufferUsage_Storage);
+            auto out = work.buffer(count * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
+            for (Kernel k : {kInitLabel, kUnionLabel, kReadLabel})
+                work.run(k, p, table, data, parents, out, {(count + 255) / 256, 1});
+            work.read(out, count * 4, [&](const unsigned char *v) {
+                const auto *blocks = reinterpret_cast<const std::uint32_t *>(v);
+                auto *lab = labels.ptr<int>();
+                std::fill_n(lab, src.total(), 0);
+                std::vector<int> ids(count, 0);
+                std::vector<std::array<int, 5>> boxes(1);
+                for (std::uint32_t i = 0; i < count; i++) {
+                    const auto value = blocks[i];
+                    if (!value)
+                        continue;
+                    const auto root = value >> 4;
+                    if (root > i || (root != i && !ids[root]))
+                        return;
+                    const int x0 = static_cast<int>(i % nx) * 2, y0 = static_cast<int>(i / nx) * 2;
+                    if ((x0 == w - 1 && (value & 10)) || (y0 == h - 1 && (value & 12)) ||
+                        !(value & 15))
+                        return;
+                    if (i == root) {
+                        if (boxes.size() >= 1000000)
+                            return;
+                        ids[i] = static_cast<int>(boxes.size());
+                        boxes.push_back({w, h, -1, -1, 0});
+                    }
+                    const int id = ids[root];
+                    auto &box = boxes[id];
+                    for (int bits = value & 15; bits; bits &= bits - 1) {
+                        const int bit = (bits & 1) ? 0 : (bits & 2) ? 1 : (bits & 4) ? 2 : 3;
+                        const int x = x0 + (bit & 1), y = y0 + (bit >> 1);
+                        lab[y * w + x] = id;
+                        box[0] = std::min(box[0], x);
+                        box[1] = std::min(box[1], y);
+                        box[2] = std::max(box[2], x);
+                        box[3] = std::max(box[3], y);
+                        ++box[4];
+                    }
+                }
+                int background = w * h;
+                for (std::size_t i = 1; i < boxes.size(); ++i) {
+                    auto &box = boxes[i];
+                    box[2] += 1 - box[0];
+                    box[3] += 1 - box[1];
+                    background -= box[4];
+                }
+                if (!background)
+                    boxes[0] = {-1, std::numeric_limits<int>::max(), 0, 0, 0};
+                else {
+                    int left = w, right = -1;
+                    for (int y = 0; y < h && (left > 0 || right < w - 1); ++y) {
+                        int x = 0;
+                        while (x < left && lab[y * w + x])
+                            ++x;
+                        left = x;
+                        x = w - 1;
+                        while (x > right && lab[y * w + x])
+                            --x;
+                        right = x;
+                    }
+                    int first = 0, last = h * w - 1;
+                    while (lab[first])
+                        ++first;
+                    while (lab[last])
+                        --last;
+                    boxes[0] = {left, first / w, right - left + 1, last / w + 1 - first / w,
+                                background};
+                }
+                stats = cv::Mat(static_cast<int>(boxes.size()), 5, CV_32S, boxes.data(),
+                                sizeof(boxes[0]))
+                            .clone();
+                valid = true;
+            });
+        },
+        true);
+    return done && valid;
+#else
+    (void)src, (void)labels, (void)stats;
+    return false;
+#endif
+}
+
+bool finishLight(const cv::Mat &src, const cv::Mat &gain, const cv::Mat &levels, cv::Mat &dst) {
+#if DEWARPER_GPU
+    if (src.type() != CV_32FC3 || src.dims != 2 || src.empty() || !src.isContinuous() ||
+        src.total() > 75000000 || gain.type() != CV_32FC1 || gain.size() != src.size() ||
+        !gain.isContinuous() || levels.type() != CV_32FC1 || levels.total() != 258 ||
+        !levels.isContinuous())
+        return false;
+    const auto *cuts = levels.ptr<float>();
+    if (!std::is_sorted(cuts, cuts + 255) || !cv::checkRange(levels) || cuts[0] < 1e-8f ||
+        !std::all_of(cuts + 255, cuts + 258, [](float v) { return v >= .01f && v <= 16.f; }))
+        return false;
+    cv::Mat result(src.size(), CV_8UC3);
+    std::vector<std::uint32_t> thresholds(258);
+    std::memcpy(thresholds.data(), cuts, 258 * sizeof(float));
+    bool valid = true;
+    const bool done = onGpu(
+        [&](const GpuDevice &d) {
+            constexpr std::size_t stripe = 9600000;
+            for (std::size_t i = 0; i < src.total() && valid; i += stripe) {
+                Work work(d);
+                Params p;
+                const auto n = static_cast<std::uint32_t>(std::min(src.total() - i, stripe));
+                p.width = n * 3;
+                p.words = (p.width + 3) / 4;
+                const auto groups = (p.words + 127) / 128;
+                const auto bytes = (p.words + groups) * 4;
+                auto table = work.table(thresholds);
+                const auto usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
+                auto data = work.buffer(n * 12, usage);
+                work.write(data, src.ptr<float>() + i * 3, n * 12);
+                auto factors = work.buffer(n * 4, usage);
+                work.write(factors, gain.ptr<float>() + i, n * 4);
+                auto out = work.buffer(bytes, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
+                work.run(kFinish, p, table, data, factors, out, {groups, 1});
+                work.read(out, bytes, [&](const unsigned char *v) {
+                    valid = std::all_of(v + p.words * 4, v + bytes,
+                                        [](unsigned char a) { return a == 0; });
+                    if (valid)
+                        std::memcpy(result.ptr() + i * 3, v, p.width);
+                });
+            }
+        },
+        true);
+    if (done && valid)
+        dst = std::move(result);
+    return done && valid;
+#else
+    (void)src, (void)gain, (void)levels, (void)dst;
+    return false;
+#endif
+}
+
+bool quantize(const cv::Mat &src, const cv::Mat &levels, cv::Mat &dst) {
+#if DEWARPER_GPU
+    if (src.depth() != CV_32F || src.dims != 2 || src.empty() || !src.isContinuous() ||
+        (src.channels() != 1 && src.channels() != 3) || src.total() > 75000000 ||
+        levels.type() != CV_32FC1 || levels.total() != 255 || !levels.isContinuous())
+        return false;
+    const auto *cuts = levels.ptr<float>();
+    if (!std::is_sorted(cuts, cuts + 255) || !cv::checkRange(levels))
+        return false;
+    std::vector<std::uint32_t> thresholds(255);
+    std::memcpy(thresholds.data(), cuts, 255 * sizeof(float));
+    cv::Mat result(src.size(), CV_MAKETYPE(CV_8U, src.channels()));
+    const auto count = src.total() * src.channels();
+    const bool done = onGpu(
+        [&](const GpuDevice &d) {
+            constexpr std::size_t stripe = 1u << 24;
+            for (std::size_t i = 0; i < count; i += stripe) {
+                Work work(d);
+                Params p;
+                p.width = static_cast<std::uint32_t>(std::min(count - i, stripe));
+                p.words = (p.width + 3) / 4;
+                auto in =
+                    work.buffer(p.width * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
+                work.write(in, src.ptr<float>() + i, p.width * 4);
+                auto table = work.table(thresholds);
+                auto scratch = work.buffer(16, WGPUBufferUsage_Storage);
+                auto out =
+                    work.buffer(p.words * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
+                work.run(kQuantize, p, table, in, scratch, out, {(p.words + 127) / 128, 1});
+                work.read(out, p.words * 4, [&](const unsigned char *data) {
+                    std::memcpy(result.ptr() + i, data, p.width);
+                });
+            }
+        },
+        true);
+    if (done)
+        dst = std::move(result);
+    return done;
+#else
+    (void)src, (void)levels, (void)dst;
+    return false;
+#endif
+}
+
+bool sampleArea(const cv::Mat &src, double fx, double fy, cv::Mat &dst) {
+#if DEWARPER_GPU
+    return sampleAreaOnGpu(src, fx, fy, dst, true);
+#else
+    (void)src, (void)fx, (void)fy, (void)dst;
+    return false;
+#endif
+}
+
+bool binaryRuns(const cv::Mat &src, int close, int open, cv::Mat &dst) {
+#if DEWARPER_GPU
+    if (src.type() != CV_8UC1 || src.dims != 2 || src.empty() || !src.isContinuous() ||
+        src.cols > 65535 || src.rows > 65535 || src.total() > 75000000 || close < 1 || open < 1 ||
+        close % 2 == 0 || open % 2 == 0 || close / 2 + open / 2 > 128 ||
+        !cv::checkRange(src, true, nullptr, 0., 2.))
+        return false;
+    cv::Mat result(src.size(), CV_8UC1);
+    const bool done = onGpu(
+        [&](const GpuDevice &d) {
+            Work work(d);
+            Params p;
+            p.width = src.cols;
+            p.height = src.rows;
+            p.in_step = src.cols;
+            p.words = (p.width + 3) / 4;
+            p.ksize_x = close / 2;
+            p.ksize_y = open / 2;
+            const std::size_t bytes = std::size_t(p.words) * p.height * 4;
+            auto in = work.buffer(bytes, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
+            work.write(in, src.ptr(), src.total());
+            auto table = work.buffer(16, WGPUBufferUsage_Storage);
+            auto scratch = work.buffer(16, WGPUBufferUsage_Storage);
+            auto across = work.buffer(bytes, WGPUBufferUsage_Storage);
+            auto out = work.buffer(bytes, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
+            work.run(kBinaryRuns, p, table, in, scratch, across, {(p.width + 511) / 512, p.height});
+            p.op = 1;
+            work.run(kBinaryRuns, p, table, in, across, out, {(p.height + 511) / 512, p.words});
+            work.read(out, bytes, [&](const unsigned char *data) {
+                for (int y = 0; y < src.rows; ++y)
+                    std::memcpy(result.ptr(y), data + y * p.words * 4, src.cols);
+            });
+        },
+        true);
+    if (done)
+        dst = std::move(result);
+    return done;
+#else
+    (void)src, (void)close, (void)open, (void)dst;
+    return false;
+#endif
+}
+
+bool rowMedians(const cv::Mat &src, int width, cv::Mat &dst) {
+#if DEWARPER_GPU
+    if (src.type() != CV_32FC1 || src.dims != 2 || !src.isContinuous() || src.rows < 1 ||
+        src.rows > 4096 || src.cols < width || src.cols > 4096 || width < 24 || width > 128 ||
+        !cv::checkRange(src, true, nullptr, 0., 65536.))
+        return false;
+    const int step = width / 2, columns = (src.cols - width) / step + 1;
+    cv::Mat result(columns, src.rows, CV_32F);
+    const bool done = onGpu(
+        [&](const GpuDevice &d) {
+            Work work(d);
+            Params p;
+            p.width = src.cols;
+            p.height = src.rows;
+            p.ksize_x = width;
+            p.in_step = step;
+            p.words = columns;
+            const auto bytes = src.total() * sizeof(float);
+            const auto count = result.total();
+            auto dummy = work.buffer(4, WGPUBufferUsage_Storage);
+            auto scratch = work.buffer(4, WGPUBufferUsage_Storage);
+            auto data = work.buffer(bytes, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
+            auto out = work.buffer(count * 2 * sizeof(float),
+                                   WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
+            work.write(data, src.data, bytes);
+            work.run(kRowMedians, p, dummy, data, scratch, out, {p.words, p.height});
+            work.read(out, count * 2 * sizeof(float), [&](const unsigned char *ptr) {
+                auto *values = result.ptr<float>();
+                for (std::size_t j = 0; j < count; ++j) {
+                    float pair[2];
+                    std::memcpy(pair, ptr + j * sizeof(pair), sizeof(pair));
+                    values[j] = (pair[0] + pair[1]) * .5f;
+                }
+            });
+        },
+        true);
+    if (done)
+        dst = std::move(result);
+    return done;
+#else
+    (void)src, (void)width, (void)dst;
+    return false;
+#endif
+}
+
+bool glareSample(const cv::Mat &gray, const cv::Mat &solid, const cv::Mat &grain,
+                 const cv::Mat &indices, cv::Mat &sums) {
+#if DEWARPER_GPU
+    if (gray.type() != CV_8UC1 || gray.dims != 2 || gray.cols < 12 || gray.rows < 12 ||
+        gray.cols > 32768 || gray.rows > 32768 || gray.total() > 32000000 ||
+        solid.type() != CV_8UC1 || solid.size() != gray.size() || grain.type() != CV_8UC1 ||
+        grain.size() != gray.size() || indices.type() != CV_32SC1 || indices.rows != 1 ||
+        indices.empty() || indices.cols > 8000000 ||
+        !cv::checkRange(indices, true, nullptr, 0., static_cast<double>(gray.total())))
+        return false;
+    return onGpu(
+        [&](const GpuDevice &d) {
+            Work work(d);
+            Params p;
+            p.width = gray.cols;
+            p.height = gray.rows;
+            p.border = cv::BORDER_REFLECT_101;
+            p.words = indices.cols;
+            auto pixels = work.image(gray, p.in_step);
+            auto support = work.image(solid, p.in_step);
+            auto texture = work.image(grain, p.in_step);
+            const auto bytes = indices.total() * sizeof(std::uint32_t);
+            auto out = work.buffer(2 * bytes, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst |
+                                                  WGPUBufferUsage_CopySrc);
+            work.write(out, indices.data, bytes);
+            work.run(kGlareSample, p, pixels, support, texture, out, {(p.words + 127) / 128, 1});
+            work.read(out, 2 * bytes, [&](const unsigned char *ptr) {
+                sums.create(2, p.words, CV_32S);
+                std::memcpy(sums.ptr(0), ptr, bytes);
+                std::memcpy(sums.ptr(1), ptr + bytes, bytes);
+            });
+        },
+        true);
+#else
+    (void)gray, (void)solid, (void)grain, (void)indices, (void)sums;
+    return false;
+#endif
+}
+
+bool lineRidges(const cv::Mat &src, const cv::Mat &kernels, const cv::Vec4f &limits, cv::Mat &dst) {
+    cv::Mat result;
+    if (!lineCandidates(src, kernels, limits, result) ||
+        !cv::checkRange(result, true, nullptr, 0., 4.))
+        return false;
+    dst = std::move(result);
+    return true;
+}
+
+bool lineCandidates(const cv::Mat &src, const cv::Mat &kernels, const cv::Vec4f &limits,
+                    cv::Mat &dst) {
+#if DEWARPER_GPU
+    const int length = kernels.cols;
+    if (length < 9 || length > 31 || length % 2 == 0 || kernels.rows != 8 * length ||
+        kernels.type() != CV_32FC1 || src.type() != CV_32FC1 || src.dims != 2 ||
+        src.rows < length || src.cols < length || src.cols > 65536 || src.rows > 65536 ||
+        !src.isContinuous() || !cv::checkRange(src, true, nullptr, -4., 4.))
+        return false;
+    std::vector<std::uint32_t> table;
+    for (const float value : limits.val) {
+        if (!(value >= 1.e-6f && value <= 16.f))
+            return false;
+        table.push_back(0);
+        std::memcpy(&table.back(), &value, sizeof(value));
+    }
+    const int radius = length / 2;
+    for (int row = 0; row < kernels.rows; row += length) {
+        const auto kernel = kernels.rowRange(row, row + length);
+        const int count = cv::countNonZero(kernel);
+        if (count < radius || count > length)
+            return false;
+        const float weight = 1.f / count;
+        table.push_back(count);
+        table.push_back(0);
+        std::memcpy(&table.back(), &weight, sizeof(weight));
+        for (int y = 0; y < length; ++y)
+            for (int x = 0; x < length; ++x) {
+                const float v = kernel.at<float>(y, x);
+                if (v == 0)
+                    continue;
+                if (v != weight)
+                    return false;
+                table.push_back(static_cast<std::uint32_t>(x - radius));
+                table.push_back(static_cast<std::uint32_t>(y - radius));
+            }
+    }
+    cv::Mat result(src.size(), CV_8UC1);
+    const bool done = onGpu(
+        [&](const GpuDevice &d) {
+            const int pad = radius + 2;
+            const int step = std::min(32768, 10000000 / src.cols - 2 * pad);
+            for (int top = 0; top < src.rows; top += step) {
+                const int end = std::min(top + step, src.rows), first = std::max(0, top - pad),
+                          last = std::min(src.rows, end + pad);
+                Work work(d);
+                Params p;
+                p.width = src.cols;
+                p.height = last - first;
+                p.border = cv::BORDER_REFLECT;
+                p.ksize_x = radius;
+                const std::size_t bytes = std::size_t(p.width) * p.height * sizeof(float);
+                auto in = work.buffer(bytes, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
+                work.write(in, src.ptr(first), bytes);
+                auto weights = work.table(table);
+                auto scratch = work.buffer(16, WGPUBufferUsage_Storage);
+                auto bounds = work.buffer(2 * bytes, WGPUBufferUsage_Storage);
+                work.run(kLineBounds, p, weights, in, scratch, bounds,
+                         {(p.width + 127) / 128, p.height});
+                p.words = (p.width + 3) / 4;
+                p.off_y = top - first;
+                const auto rows = static_cast<std::uint32_t>(end - top);
+                auto out = work.buffer(p.words * rows * 4,
+                                       WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
+                work.run(kLineRidges, p, weights, bounds, scratch, out,
+                         {(p.words + 127) / 128, rows});
+                work.read(out, p.words * rows * 4, [&](const unsigned char *data) {
+                    for (int y = top; y < end; ++y)
+                        std::memcpy(result.ptr(y), data + (y - top) * p.words * 4, src.cols);
+                });
+            }
+        },
+        true);
+    if (!done)
+        return false;
+    dst = std::move(result);
+    return true;
+#else
+    (void)src, (void)kernels, (void)limits, (void)dst;
+    return false;
+#endif
+}
+
+bool ridges(const cv::Mat &src, cv::Mat &dst, float threshold) {
+#if DEWARPER_GPU
+    if (src.type() != CV_32FC1 || src.dims != 2 || src.empty() || !src.isContinuous() ||
+        src.cols > 65536 || !(threshold >= 1.e-6f && threshold <= 16.f) ||
+        !cv::checkRange(src, true, nullptr, -256., 256.))
+        return false;
+    cv::Mat result(src.size(), CV_8UC1);
+    const bool done = onGpu(
+        [&](const GpuDevice &d) {
+            const int step = std::min(32768, 12000000 / src.cols - 4);
+            for (int top = 0; top < src.rows; top += step) {
+                const int end = std::min(top + step, src.rows), first = std::max(0, top - 2),
+                          last = std::min(src.rows, end + 2);
+                Work work(d);
+                Params p;
+                p.width = src.cols;
+                p.height = last - first;
+                p.off_y = top - first;
+                std::memcpy(&p.op, &threshold, sizeof(threshold));
+                const std::size_t bytes = std::size_t(p.width) * p.height * sizeof(float);
+                const std::size_t pixels = std::size_t(p.width) * (end - top);
+                p.words = static_cast<std::uint32_t>((pixels + 3) / 4);
+                auto in = work.buffer(bytes, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
+                work.write(in, src.ptr(first), bytes);
+                auto table = work.buffer(16, WGPUBufferUsage_Storage);
+                auto scratch = work.buffer(16, WGPUBufferUsage_Storage);
+                auto out =
+                    work.buffer(p.words * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
+                work.run(kRidgeMask, p, table, in, scratch, out, {(p.words + 127) / 128, 1});
+                work.read(out, p.words * 4, [&](const unsigned char *data) {
+                    std::memcpy(result.ptr(top), data, pixels);
+                });
+            }
+        },
+        true);
+    if (done)
+        dst = std::move(result);
+    return done;
+#else
+    (void)src;
+    (void)dst;
+    (void)threshold;
+    return false;
+#endif
+}
+bool applyGain(const cv::Mat &src, const cv::Mat &gain, const cv::Mat &columns, float limit,
+               cv::Mat &dst) {
+#if DEWARPER_GPU
+    if (src.dims != 2 || src.type() != CV_8UC3 || src.empty() || src.cols > 32768 ||
+        src.rows > 32768 || gain.type() != CV_32FC3 || gain.rows != src.rows || gain.cols < 1 ||
+        gain.cols > src.cols || !gain.isContinuous() || columns.type() != CV_32FC3 ||
+        columns.rows != 1 || columns.cols != src.cols || !(limit >= 0 && limit <= 1) ||
+        !cv::checkRange(gain, true, nullptr, 0., 8.))
+        return false;
+    for (int i = 0; i < src.cols; ++i) {
+        const auto &v = columns.at<cv::Vec3f>(0, i);
+        if (!(v[0] >= 0 && v[0] < gain.cols && std::floor(v[0]) == v[0] && v[1] >= 0 && v[2] >= 0 &&
+              v[1] + v[2] == 1))
+            return false;
+    }
+    cv::Mat result(src.size(), src.type());
+    const bool ok = onGpu(
+        [&](const GpuDevice &d) {
+            const int step = std::min(32768, 16000000 / (3 * src.cols));
+            for (int top = 0; top < src.rows; top += step) {
+                const int end = std::min(top + step, src.rows);
+                Work work(d);
+                Params p;
+                p.width = src.cols;
+                p.height = end - top;
+                p.words = static_cast<std::uint32_t>(Work::imageRow(src.cols * 3) / 4);
+                p.ksize_x = gain.cols;
+                p.off_y = p.width * 3;
+                std::memcpy(&p.level, &limit, sizeof(limit));
+                const std::size_t count = std::size_t{p.height} * p.ksize_x * 3;
+                std::vector<std::uint32_t> values(p.off_y + count);
+                std::memcpy(values.data(), columns.data, p.off_y * sizeof(float));
+                std::memcpy(values.data() + p.off_y, gain.ptr(top), count * sizeof(float));
+                const auto input = src.rowRange(top, end).reshape(1);
+                auto output = result.rowRange(top, end).reshape(1);
+                auto table = work.table(values), in = work.image(input, p.in_step),
+                     scratch = work.buffer(16, WGPUBufferUsage_Storage),
+                     out = work.image(input.size());
+                work.run(kApplyGain, p, table, in, scratch, out, {(p.words + 127) / 128, p.height});
+                work.read(out, input.size(), output);
+            }
+        },
+        true);
+    if (ok)
+        dst = std::move(result);
+    return ok;
+#else
+    (void)src, (void)gain, (void)columns, (void)limit, (void)dst;
     return false;
 #endif
 }
@@ -765,6 +2090,18 @@ bool available(Message *reason) {
 #endif
 }
 } // namespace gpu
+
+void resizeArea(const cv::Mat &src, cv::Mat &dst, cv::Size size, double scale) {
+#if DEWARPER_GPU
+    if (gpu_analysis && src.total() >= 4000000) {
+        const double fx = size.empty() ? scale : double(size.width) / src.cols;
+        const double fy = size.empty() ? scale : double(size.height) / src.rows;
+        if (sampleAreaOnGpu(src, fx, fy, dst, false))
+            return;
+    }
+#endif
+    cv::resize(src, dst, size, scale, scale, cv::INTER_AREA);
+}
 
 void gaussianBlur(const cv::Mat &src, cv::Mat &dst, cv::Size ksize, double sigma_x, double sigma_y,
                   int border) {

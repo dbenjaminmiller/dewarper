@@ -96,7 +96,7 @@ Points targetSeeds(const PageModel *model, cv::Size size) {
 }
 void keepSeedChroma(const cv::Mat &image, double sigma, const Points &seeds, cv::Mat &mask) {
     cv::Mat blurred_color, lab;
-    cv::GaussianBlur(image, blurred_color, {0, 0}, sigma);
+    detail::gaussianBlur(image, blurred_color, {0, 0}, sigma);
     cv::cvtColor(blurred_color, lab, cv::COLOR_BGR2Lab);
     std::vector<double> seed_a, seed_b, distances;
     for (auto p : seeds) {
@@ -198,7 +198,7 @@ cv::Mat foregroundMask(const cv::Mat &image, const cv::Mat &gray, const Points &
     cv::Mat smooth, mask;
     const double broad = std::max(1., std::min(gray.rows, gray.cols) * .002);
     const double sigma = preserve_corners ? .6 : broad;
-    cv::GaussianBlur(gray, smooth, {0, 0}, sigma);
+    detail::gaussianBlur(gray, smooth, {0, 0}, sigma);
     double otsu = cv::threshold(smooth, mask, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU);
     if (!seeds.empty()) {
         cv::Mat without_ink;
@@ -224,7 +224,7 @@ cv::Mat foregroundMask(const cv::Mat &image, const cv::Mat &gray, const Points &
             };
             cv::Mat broad_smooth = smooth;
             if (sigma != broad)
-                cv::GaussianBlur(gray, broad_smooth, {0, 0}, broad);
+                detail::gaussianBlur(gray, broad_smooth, {0, 0}, broad);
             const auto broad_lit = relit(broad_smooth);
             std::vector<double> lit_brightness;
             for (auto p : seeds)

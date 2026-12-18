@@ -175,6 +175,10 @@ struct ContentCropGeometry {
     cv::Point2d protected_low, protected_high;
     std::vector<cv::Point2d> protected_samples;
 };
+struct MusicSampling {
+    double conservative, least_stretch, guard;
+};
+MusicSampling musicSampling(const PageProjection &model, const PipelineCallbacks &callbacks);
 CanvasGeometry measureCanvasGeometry(const PageProjection &projection, cv::Size source_size,
                                      double analysis_scale,
                                      const PipelineCallbacks &callbacks = {});

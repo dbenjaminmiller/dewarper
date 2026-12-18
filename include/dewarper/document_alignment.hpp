@@ -13,9 +13,14 @@ std::optional<PageModel> refinePanelRules(const PageModel &base, const cv::Mat &
                                           const std::vector<std::vector<cv::Point2d>> &rows,
                                           const std::vector<int> &axes);
 void refineStaffAspect(PageModel &model, const std::vector<StaffTrace> &staves);
+std::optional<PageModel> refineClosingBars(const PageModel &base,
+                                           const std::vector<StaffTrace> &staves,
+                                           const cv::Mat &gray);
 std::optional<PageModel> refineBarlines(const PageModel &base,
                                         const std::vector<std::vector<cv::Point2d>> &rules,
                                         const std::vector<StaffTrace> &staves, cv::Size image_size);
+std::optional<PageModel>
+refineStaffWidth(const PageModel &base, const std::vector<StaffTrace> &staves, const cv::Mat &gray);
 std::optional<PageModel> refineStaffPitch(const PageModel &base,
                                           const std::vector<StaffTrace> &staves,
                                           cv::Size image_size, double strength = 1.);

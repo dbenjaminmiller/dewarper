@@ -2,6 +2,7 @@
 #include "pipeline_internal.hpp"
 #include "statistics.hpp"
 #include "fit_math.hpp"
+#include "gpu_analysis.hpp"
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
 
@@ -14,11 +15,11 @@ cv::Mat exteriorMaterial(const cv::Mat &image, const cv::Mat &content, const cv:
     const cv::Size size(std::max(1, cvRound(image.cols * scale)),
                         std::max(1, cvRound(image.rows * scale)));
     cv::Mat color, small_page, small_physical, ink;
-    cv::resize(image, color, size, 0, 0, cv::INTER_AREA);
+    resizeArea(image, color, size);
     color.convertTo(color, CV_32FC3);
-    cv::resize(page, small_page, size, 0, 0, cv::INTER_AREA);
-    cv::resize(physical_page, small_physical, size, 0, 0, cv::INTER_AREA);
-    cv::resize(content, ink, size, 0, 0, cv::INTER_AREA);
+    resizeArea(page, small_page, size);
+    resizeArea(physical_page, small_physical, size);
+    resizeArea(content, ink, size);
     ink = ink != 0;
     const int short_side = std::min(size.width, size.height);
     cv::GaussianBlur(color, color, {}, std::max(1., short_side / 400.));

@@ -2,6 +2,7 @@
 #include "dewarper/staff_detection.hpp"
 #include "model_data.hpp"
 #include "parallel.hpp"
+#include "gpu_analysis.hpp"
 #include <opencv2/imgproc.hpp>
 #if __has_include(<opencv2/geometry.hpp>)
 #include <opencv2/geometry.hpp>
@@ -942,11 +943,24 @@ std::optional<PageOrientation> otherScriptOrientation(const cv::Mat &gray, int a
         read(upright(band), inverted(band));
         if (readsNoScript(results, turn_axis))
             return std::nullopt;
+        const auto center = results;
         read(upright, inverted);
+        const auto supported = [&](std::size_t i, int turn) {
+            const auto &reading = results[i][turn];
+            if (wellRead(reading))
+                return true;
+            const auto &band_reading = center[i][turn];
+            return turn % 2 == turn_axis && reading.letters >= 60 &&
+                   4 * reading.letters >= reading.characters &&
+                   reading.letters >= band_reading.letters + 24 &&
+                   reading.score > 4. * results[i][(turn + 2) % 4].score &&
+                   4 * band_reading.letters >= band_reading.characters &&
+                   confidentTurn(center[i]) == turn;
+        };
         std::optional<PageOrientation> chosen;
         for (std::size_t i = 0; i < std::size(other_scripts); ++i)
             if (const auto turn = confidentTurn(results[i]);
-                turn && wellRead(results[i][*turn]) && results[i][*turn].score > strongest) {
+                turn && supported(i, *turn) && results[i][*turn].score > strongest) {
                 strongest = results[i][*turn].score;
                 chosen = PageOrientation{signedTurn(*turn), other_scripts[i].script};
             }
@@ -960,7 +974,7 @@ std::optional<PageOrientation> otherScriptOrientation(const cv::Mat &gray, int a
 bool manyUprightLines(const cv::Mat &gray) {
     cv::Mat small, ink, lines;
     const double scale = std::min(1., 1000. / std::max(gray.cols, gray.rows));
-    cv::resize(gray, small, {}, scale, scale, cv::INTER_AREA);
+    detail::resizeArea(gray, small, {}, scale);
     cv::threshold(small, ink, 0, 255, cv::THRESH_BINARY_INV | cv::THRESH_OTSU);
     cv::dilate(ink, ink, cv::getStructuringElement(cv::MORPH_RECT, {3, 1}));
     cv::morphologyEx(ink, lines, cv::MORPH_OPEN,

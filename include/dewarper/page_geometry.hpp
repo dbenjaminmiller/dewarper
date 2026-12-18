@@ -16,6 +16,7 @@ class PageModel {
     double curvature = 0., skew = 0., pixel_scale = 1.;
     double bend_rate = 0., radial = 0., aspect = 1., camera_skew = 0.;
     double twist = 0., taper = 0., axis_tilt = 0.;
+    double sampling_floor = 0.;
     double height_scale = 1.; // output height over the flat page's
     std::array<double, 4> music_bounds{0., 0., 1., 1.};
     nlohmann::json diagnostics = nlohmann::json::object();
