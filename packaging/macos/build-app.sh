@@ -20,7 +20,7 @@ configuration=(-S "$project_root" -B "$app_build" -G Ninja
  -DCMAKE_PREFIX_PATH="$install_root" -DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew
  -DOpenCV_DIR="$install_root/lib/cmake/opencv5"
  -DPKG_CONFIG_EXECUTABLE=/opt/homebrew/bin/pkgconf
- -DDEWARPER_GPU=ON -DDEWARPER_ML=ON)
+ -DDEWARPER_GPU=ON -DDEWARPER_ML=OFF)
 if [ -n "${DEWARPER_EIGEN_ARCHIVE:-}" ]; then configuration+=("-DDEWARPER_EIGEN_ARCHIVE=$DEWARPER_EIGEN_ARCHIVE"); fi
 if [ -n "${DEWARPER_CERES_ARCHIVE:-}" ]; then configuration+=("-DDEWARPER_CERES_ARCHIVE=$DEWARPER_CERES_ARCHIVE"); fi
 sparkle=$(python3 "$project_root/packaging/updater_sources.py" sparkle)

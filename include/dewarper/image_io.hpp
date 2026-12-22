@@ -4,7 +4,9 @@
 #include <opencv2/core.hpp>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -22,6 +24,18 @@ struct ImageMetadata {
     double x_dpi = 0, y_dpi = 0;
     std::vector<unsigned char> icc;
     std::optional<double> focal_length; // pixels
+};
+struct CaptureMetadata {
+    std::string make, model, lens, software;
+    std::string captured, captured_subseconds;
+    std::optional<int> orientation, file_source, focal_plane_unit;
+    std::optional<double> focal_length, focal_length_35mm, digital_zoom, focal_plane_x_resolution;
+    std::optional<double> subject_distance, focus_distance_near, focus_distance_far; // metres
+    std::optional<double> measured_depth;                                            // cm
+    std::optional<double> focus_position, focus_confidence;
+    std::optional<bool> focus_stable;
+    std::optional<cv::Vec3d> acceleration;
+    std::optional<cv::Size> sensor_size;
 };
 struct InputImage {
     cv::Mat bgr;
@@ -41,6 +55,8 @@ class SourceInspection {
     const SourceInfo &info() const { return info_; }
     const std::vector<std::size_t> &frames() const { return frames_; }
     bool matches(const std::filesystem::path &path) const;
+    std::optional<PageOrientation> orientation(std::size_t frame) const;
+    void keepOrientation(std::size_t frame, const PageOrientation &orientation) const;
 
   private:
     friend std::shared_ptr<const SourceInspection> inspectImageSource(const std::filesystem::path &,
@@ -51,6 +67,8 @@ class SourceInspection {
     std::array<std::uint64_t, 4> changed_{};
     SourceInfo info_;
     std::vector<std::size_t> frames_;
+    mutable std::mutex orientations_mutex_;
+    mutable std::map<std::size_t, PageOrientation> orientations_;
 };
 std::shared_ptr<const SourceInspection> inspectImageSource(const std::filesystem::path &path,
                                                            bool ignore_thumbnails);
@@ -62,6 +80,8 @@ InputImage readImage(const std::filesystem::path &path, std::size_t source_frame
                      std::optional<int> quarter_turns = std::nullopt,
                      const SourceInspection *inspection = nullptr,
                      const std::function<void()> &checkpoint = {});
+void turnUpright(InputImage &image, std::size_t source_frame = 0,
+                 const SourceInspection *inspection = nullptr);
 inline constexpr int maximum_export_side = 300000;
 inline constexpr const char *export_too_large_message =
     N_("Output image resolution goes beyond maximum allowable dimensions. Check export settings.");
@@ -138,4 +158,10 @@ void writeTiffRowsUnpublished(const std::filesystem::path &path, cv::Size size,
                               const std::function<cv::Mat(int, int)> &rows, int channels = 3);
 void writeTiff(const std::filesystem::path &path, const cv::Mat &bgr,
                const ImageMetadata &metadata);
+CaptureMetadata readCaptureMetadata(const std::filesystem::path &path);
+
+std::vector<unsigned char> encodeGroup4(const cv::Mat &ink);
+cv::Mat decodeGroup4(const std::vector<unsigned char> &strip, cv::Size size);
+void writeBilevelTiff(const std::filesystem::path &path, const cv::Mat &ink,
+                      const ImageMetadata &metadata);
 } // namespace dewarper

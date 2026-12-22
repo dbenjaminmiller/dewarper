@@ -21,7 +21,8 @@ inline double rankQuantileOrZero(std::vector<double> values, double fraction) {
     return values[index];
 }
 
-inline double clampedRankQuantileOrNaN(std::vector<double> values, double fraction) {
+template <class T = double>
+double clampedRankQuantileOrNaN(std::vector<T> values, double fraction) {
     if (values.empty())
         return std::numeric_limits<double>::quiet_NaN();
     const auto index = static_cast<std::size_t>(std::clamp(fraction, 0., 1.) * (values.size() - 1));

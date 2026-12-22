@@ -44,6 +44,7 @@ struct CheckInputs {
     std::function<std::vector<cv::Point2d>()> marks;
     bool tight = true;
     bool clipped_cover = false;
+    bool uncorrected = false;
     std::vector<cv::Rect2d> staves;
 };
 
@@ -59,6 +60,10 @@ struct CropChecks {
     nlohmann::json diagnostics = nlohmann::json::array();
     nlohmann::json report = nlohmann::json::object();
 };
+std::vector<SideCorrection> staffCropLimits(const cv::Rect2d &box, const cv::Rect2d &page,
+                                            const std::vector<cv::Rect2d> &staves,
+                                            std::optional<CropSide> facing, bool tight,
+                                            const EvidenceView &view = {});
 CropChecks checkCrop(const EvidenceView &view, const cv::Rect2d &box, const CheckInputs &inputs,
                      const std::vector<Evidence> &models, const CropCheckRules &rules = {});
 struct ContentRules {
@@ -80,7 +85,12 @@ struct ContentInputs {
     std::vector<cv::Point2d> paper;
     std::optional<cv::Rect2d> page_bounds;
     bool scan_page = false;
+    bool handwriting = false;
+    std::array<double, 4> system_extension{};
 };
+std::optional<cv::Rect2d> projectedPrint(const EvidenceView &view, const cv::Rect2d &crop,
+                                         const cv::Rect2d &sheet,
+                                         const std::vector<std::array<cv::Point2d, 2>> &rows);
 CropChecks checkContent(const EvidenceView &coarse, const EvidenceView &fine, const cv::Rect2d &box,
                         const ContentInputs &inputs, const std::vector<Evidence> &models,
                         const ContentRules &rules = {});

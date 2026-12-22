@@ -61,6 +61,8 @@ class CacheMemory {
             for (const auto &weak : entries_)
                 if (auto entry = weak.lock()) {
                     const auto bytes = entry->bytes();
+                    if (!bytes)
+                        continue;
                     total += bytes;
                     live.push_back({entry, entry->last_use_.load(), bytes});
                 }
@@ -73,7 +75,7 @@ class CacheMemory {
         for (const auto &item : live) {
             if (total <= limit)
                 break;
-            if (!item.bytes || item.entry.get() == keep)
+            if (item.entry.get() == keep)
                 continue;
             try {
                 if (!item.entry->evict_())

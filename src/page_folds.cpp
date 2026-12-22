@@ -186,53 +186,76 @@ Colour colourOf(const cv::Mat &bgr) {
     return result;
 }
 
-cv::Mat paperLike(const Colour &colour, const cv::Mat &level, const cv::Mat &ink, bool loose) {
+std::pair<cv::Mat, cv::Mat> paperMasks(const Colour &colour, const cv::Mat &level,
+                                       const cv::Mat &ink) {
     std::vector<float> levels;
-    for (int y = 0; y < level.rows; y += 4)
+    levels.reserve(static_cast<std::size_t>((level.rows + 3) / 4) * ((level.cols + 3) / 4));
+    for (int y = 0; y < level.rows; y += 4) {
+        const auto *row = level.ptr<float>(y);
         for (int x = 0; x < level.cols; x += 4)
-            levels.push_back(level.at<float>(y, x));
+            levels.push_back(row[x]);
+    }
     std::nth_element(levels.begin(), levels.begin() + levels.size() * 9 / 10, levels.end());
-    const double bright = std::max(40.f, levels[levels.size() * 9 / 10]);
+    const float bright = std::max(40.f, levels[levels.size() * 9 / 10]);
     const cv::Mat &red = colour.red, &green = colour.green;
     cv::Mat near_ink, touching;
     cv::dilate(ink, near_ink, cv::Mat::ones(7, 7, CV_8U));
     cv::dilate(ink, touching, cv::Mat::ones(3, 3, CV_8U));
     near_ink &= ~touching;
     std::vector<float> reds, greens;
-    const auto collect = [&](const cv::Mat &where, double brightness) {
-        for (int y = 0; y < level.rows; y += 2)
+    const auto collect = [&](const cv::Mat &where, float brightness) {
+        for (int y = 0; y < level.rows; y += 2) {
+            const auto *lrow = level.ptr<float>(y);
+            const auto *rrow = red.ptr<float>(y);
+            const auto *grow = green.ptr<float>(y);
+            const auto *wrow = where.empty() ? nullptr : where.ptr<std::uint8_t>(y);
             for (int x = 0; x < level.cols; x += 2)
-                if ((where.empty() || where.at<std::uint8_t>(y, x)) &&
-                    level.at<float>(y, x) >= brightness) {
-                    reds.push_back(red.at<float>(y, x));
-                    greens.push_back(green.at<float>(y, x));
+                if ((!wrow || wrow[x]) && lrow[x] >= brightness) {
+                    reds.push_back(rrow[x]);
+                    greens.push_back(grow[x]);
                 }
+        }
     };
-    collect(near_ink, .5 * bright);
+    collect(near_ink, .5f * bright);
     if (reds.size() < 200)
-        collect({}, .9 * bright);
-    const double least = loose ? .3 * bright : .5 * bright;
+        collect({}, .9f * bright);
+    const float least_strict = .5f * bright, least_loose = .3f * bright;
     if (reds.empty())
-        return level >= least;
+        return {level >= least_strict, level >= least_loose};
     const auto median = [](std::vector<float> values) {
         std::nth_element(values.begin(), values.begin() + values.size() / 2, values.end());
         return values[values.size() / 2];
     };
     const float r0 = median(reds), g0 = median(greens);
-    std::vector<float> spread;
+    std::vector<float> spread(reds.size());
     for (std::size_t i = 0; i < reds.size(); ++i)
-        spread.push_back(std::hypot(reds[i] - r0, greens[i] - g0));
-    const float tolerance = std::max(.012f, 3.f * median(spread)) * (loose ? 3.f : 1.f);
-    cv::Mat paper(level.size(), CV_8U);
-    for (int y = 0; y < level.rows; ++y)
-        for (int x = 0; x < level.cols; ++x)
-            paper.at<std::uint8_t>(y, x) =
-                level.at<float>(y, x) >= least &&
-                        std::hypot(red.at<float>(y, x) - r0, green.at<float>(y, x) - g0) <=
-                            tolerance
-                    ? 255
-                    : 0;
-    return paper;
+        spread[i] = std::hypot(reds[i] - r0, greens[i] - g0);
+    const float base_tol = std::max(.012f, 3.f * median(spread));
+    const float tol_strict2 = base_tol * base_tol;
+    const float tol_loose2 = (3.f * base_tol) * (3.f * base_tol);
+    cv::Mat strict(level.size(), CV_8U), loose(level.size(), CV_8U);
+    detail::parallelChunks(level.rows, 16, [&](int begin, int end) {
+        for (int y = begin; y < end; ++y) {
+            const auto *lrow = level.ptr<float>(y);
+            const auto *rrow = red.ptr<float>(y);
+            const auto *grow = green.ptr<float>(y);
+            auto *srow = strict.ptr<std::uint8_t>(y);
+            auto *orow = loose.ptr<std::uint8_t>(y);
+            for (int x = 0; x < level.cols; ++x) {
+                const float l = lrow[x];
+                if (l < least_loose) {
+                    srow[x] = 0;
+                    orow[x] = 0;
+                    continue;
+                }
+                const float dr = rrow[x] - r0, dg = grow[x] - g0;
+                const float d2 = dr * dr + dg * dg;
+                orow[x] = d2 <= tol_loose2 ? 255 : 0;
+                srow[x] = l >= least_strict && d2 <= tol_strict2 ? 255 : 0;
+            }
+        }
+    });
+    return {std::move(strict), std::move(loose)};
 }
 
 cv::Mat ownPaper(const cv::Mat &pages, const cv::Mat &lit, const Colour &colour) {
@@ -305,8 +328,8 @@ std::vector<PageFold> verticalFolds(const cv::Mat &image, const cv::Mat &bgr, co
     cv::blur(crisp, crisp, {1, 9});
     const cv::Mat seams = crisp + sharpEdges(bgr, level, ink);
     const Colour colour = colourOf(bgr);
-    const cv::Mat lit_otherwise = paperLike(colour, level, ink, true),
-                  pages = ownPaper(paperLike(colour, level, ink, false), lit_otherwise, colour);
+    const auto [strict_paper, lit_otherwise] = paperMasks(colour, level, ink);
+    const cv::Mat pages = ownPaper(strict_paper, lit_otherwise, colour);
     const int beside = std::max(4, static_cast<int>(.01 * width)),
               near = std::max(3, static_cast<int>(.005 * width)),
               far = std::max(near + 4, static_cast<int>(.04 * width));
@@ -714,14 +737,23 @@ cv::Mat printBeside(const cv::Mat &marks, cv::Range columns, double thin = .0012
     return print;
 }
 
-cv::Mat printMarks(const cv::Mat &gray, cv::Mat &level) {
-    const int stroke = std::max(7, static_cast<int>(std::min(gray.cols, gray.rows) * .005)) | 1;
-    cv::Mat closed, pixels;
-    cv::morphologyEx(gray, closed, cv::MORPH_CLOSE,
-                     cv::getStructuringElement(cv::MORPH_RECT, {stroke, stroke}));
-    gray.convertTo(pixels, CV_32F);
-    closed.convertTo(level, CV_32F);
-    return pixels < .6 * level;
+cv::Mat printMarksClosed(const cv::Mat &gray, int stroke, cv::Mat *closed_out = nullptr) {
+    cv::Mat closed;
+    detail::morphologyEx(gray, closed, cv::MORPH_CLOSE,
+                         cv::getStructuringElement(cv::MORPH_RECT, {stroke, stroke}));
+    cv::Mat marks(gray.size(), CV_8U);
+    detail::parallelChunks(gray.rows, 32, [&](int begin, int end) {
+        for (int y = begin; y < end; ++y) {
+            const auto *g = gray.ptr<std::uint8_t>(y);
+            const auto *c = closed.ptr<std::uint8_t>(y);
+            auto *out = marks.ptr<std::uint8_t>(y);
+            for (int x = 0; x < gray.cols; ++x)
+                out[x] = 5 * int(g[x]) < 3 * int(c[x]) ? 255 : 0;
+        }
+    });
+    if (closed_out)
+        *closed_out = std::move(closed);
+    return marks;
 }
 
 void clearPrint(PageFold &fold, const cv::Mat &marks) {
@@ -815,8 +847,14 @@ double PageFold::offset(cv::Point2d point) const {
     const auto across = [&](cv::Point2d p) { return vertical ? p.x : p.y; };
     const double at = along(point);
     std::size_t next = 1;
-    while (next + 1 < points.size() && along(points[next]) < at)
-        ++next;
+    if (points.size() > 8) {
+        auto it = std::lower_bound(points.begin() + 1, points.end() - 1, at,
+                                   [&](cv::Point2d p, double v) { return along(p) < v; });
+        next = static_cast<std::size_t>(it - points.begin());
+    } else {
+        while (next + 1 < points.size() && along(points[next]) < at)
+            ++next;
+    }
     const auto &a = points[next - 1], &b = points[next];
     const double run = along(b) - along(a);
     const double t = std::abs(run) > 1e-9 ? (at - along(a)) / run : 0.;
@@ -923,15 +961,24 @@ PageFold meetingBetweenPrint(const cv::Mat &gray, double column) {
     line.points = {{column, 0.}, {column, double(height)}};
     if (gray.type() != CV_8UC1 || columns.size() < 2 || rows.size() < 2)
         return line;
-    cv::Mat level;
-    const cv::Mat marks = printMarks(gray, level), print = printBeside(marks, columns, .0025);
+    const int stroke = std::max(7, static_cast<int>(std::min(width, height) * .005)) | 1;
+    const int pad = std::max(stroke, reach + clearance + 1);
+    const cv::Range band(std::clamp(columns.start - pad, 0, width),
+                         std::clamp(columns.end + pad, 0, width));
+    cv::Mat closed_band;
+    const cv::Mat band_gray = gray.colRange(band).clone();
+    const cv::Mat band_marks = printMarksClosed(band_gray, stroke, &closed_band);
+    const cv::Range local_cols(columns.start - band.start, columns.end - band.start);
+    cv::Mat level_cols;
+    closed_band.colRange(local_cols).convertTo(level_cols, CV_32F);
+    const cv::Mat print = printBeside(band_marks, local_cols, .0025);
     cv::Mat near, around, smooth, edges;
     cv::dilate(print, near, cv::Mat::ones(1, 5, CV_8U));
     cv::dilate(print, around, cv::Mat::ones(1, 6 * clearance + 1, CV_8U));
     cv::GaussianBlur(gray.colRange(columns), smooth, {0, 0}, .4 * clearance);
     cv::Sobel(smooth, edges, CV_32F, 1, 0, 3, 1. / 8);
     constexpr float kSharp = .03f;
-    edges = cv::min(cv::abs(edges) / cv::max(level.colRange(columns), 20.), kSharp) / kSharp;
+    edges = cv::min(cv::abs(edges) / cv::max(level_cols, 20.), kSharp) / kSharp;
     edges.setTo(0., near);
     constexpr int kTilts = 16, kRowStep = 4;
     constexpr double kCut = 50., kRoomy = .15;
@@ -967,7 +1014,11 @@ PageFold meetingBetweenPrint(const cv::Mat &gray, double column) {
             }
         }
     }
-    clearPrint(line, marks);
+    for (auto &pt : line.points)
+        pt.x -= band.start;
+    clearPrint(line, band_marks);
+    for (auto &pt : line.points)
+        pt.x += band.start;
     return line;
 }
 
@@ -984,25 +1035,36 @@ std::vector<PageFold> findPageFolds(const cv::Mat &bgr) {
     detail::resizeArea(bgr, small_bgr, small.size());
     if (std::min(small.cols, small.rows) < 64)
         return {};
-    cv::Mat full, level;
-    gray.convertTo(full, CV_32F);
-    const cv::Mat print = printMarks(gray, level);
-    cv::Mat marks, ink;
-    print.convertTo(marks, CV_32F, 1. / 255);
-    detail::resizeArea(marks, ink, small.size());
-    ink = ink > .1f;
+    const int stroke = std::max(7, static_cast<int>(std::min(gray.cols, gray.rows) * .005)) | 1;
+    const cv::Mat print = printMarksClosed(gray, stroke);
+    cv::Mat ink_u8, ink;
+    detail::resizeArea(print, ink_u8, small.size());
+    ink = ink_u8 > 25;
     cv::Mat above, below;
     cv::Mat up_kernel = cv::Mat::zeros(4, 1, CV_8U), down_kernel = cv::Mat::zeros(4, 1, CV_8U);
     up_kernel.rowRange(0, 3).setTo(1);
     down_kernel.rowRange(1, 4).setTo(1);
-    cv::dilate(full, above, up_kernel, {0, 3});
-    cv::dilate(full, below, down_kernel, {0, 0});
-    cv::Mat ruled = full < .88 * cv::min(above, below), rules;
+    cv::dilate(gray, above, up_kernel, {0, 3});
+    cv::dilate(gray, below, down_kernel, {0, 0});
+    cv::Mat ruled(gray.size(), CV_8U);
+    detail::parallelChunks(gray.rows, 32, [&](int begin, int end) {
+        for (int y = begin; y < end; ++y) {
+            const auto *g = gray.ptr<std::uint8_t>(y);
+            const auto *a = above.ptr<std::uint8_t>(y);
+            const auto *b = below.ptr<std::uint8_t>(y);
+            auto *r = ruled.ptr<std::uint8_t>(y);
+            for (int x = 0; x < gray.cols; ++x)
+                r[x] = 100 * int(g[x]) < 88 * std::min<int>(a[x], b[x]) ? 255 : 0;
+        }
+    });
+    above.release();
+    below.release();
     const int run = std::max(7, static_cast<int>(.003 * gray.cols));
-    cv::morphologyEx(ruled, ruled, cv::MORPH_OPEN, cv::Mat::ones(1, run, CV_8U));
-    ruled.convertTo(ruled, CV_32F, 1. / 255);
-    detail::resizeArea(ruled, rules, small.size());
-    rules = rules > .1f;
+    detail::morphologyEx(ruled, ruled, cv::MORPH_OPEN, cv::Mat::ones(1, run, CV_8U));
+    cv::Mat rules_u8, rules;
+    detail::resizeArea(ruled, rules_u8, small.size());
+    ruled.release();
+    rules = rules_u8 > 25;
     small.convertTo(small, CV_32F);
     cv::GaussianBlur(small, small, {0, 0}, .7);
     auto folds = verticalFolds(small, small_bgr, ink, rules, scale);

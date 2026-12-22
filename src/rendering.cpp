@@ -1370,20 +1370,9 @@ cv::Mat overlay(const cv::Mat &gray, const std::vector<StaffTrace> &staves,
                   200, {40, 40, 255});
     return out;
 }
-fs::path saveDiagnostics(const fs::path &folder, const fs::path &source_path, const cv::Mat &gray,
-                         const std::vector<StaffTrace> &staves, const PageProjection &model,
-                         const Canvas &canvas, const cv::Mat &preview,
-                         const std::optional<DocumentEvidence> &evidence, cv::Size source,
-                         double scale, bool diagnostic, const cv::Mat &rendered_detail) {
-    fs::create_directories(folder);
-    dewarper::writeDiagnosticImage(folder, source_path,
-                                   evidence ? "detected-document.png" : "detected-music.png",
-                                   overlay(gray, staves, model, evidence));
-    dewarper::writeDiagnosticImage(folder, source_path, "full-preview.jpg",
-                                   thumbnail(preview, 1400, 1700), {cv::IMWRITE_JPEG_QUALITY, 92});
-    dewarper::writeDiagnosticImage(
-        folder, source_path, evidence ? "document-detail.png" : "music-detail.png",
-        thumbnail(rendered_detail.empty() ? preview : rendered_detail, 1600, 2000));
+json pageReport(const std::vector<StaffTrace> &staves, const PageProjection &model,
+                const Canvas &canvas, const std::optional<DocumentEvidence> &evidence,
+                double scale) {
     json report = straightness(model, staves, canvas);
     report["model"] = model.diagnostics;
     report["canvas"] = canvas.report();
@@ -1411,6 +1400,43 @@ fs::path saveDiagnostics(const fs::path &folder, const fs::path &source_path, co
             report["document_lines"][line.name] =
                 ruleStraightness(model, canvas, line.points, line.orientation);
     }
+    return report;
+}
+json staffObservations(const std::vector<StaffTrace> &staves, cv::Size source, double scale) {
+    json observations = json::array();
+    for (const auto &staff : staves) {
+        json line_heights = json::array();
+        for (const auto &column : staff.y) {
+            json heights = json::array();
+            for (double height : column)
+                heights.push_back(std::isfinite(height) ? json(height) : json(nullptr));
+            line_heights.push_back(heights);
+        }
+        observations.push_back({{"x", staff.x},
+                                {"y", line_heights},
+                                {"left", staff.left ? point(*staff.left) : json(nullptr)},
+                                {"right", staff.right ? point(*staff.right) : json(nullptr)},
+                                {"confidence", staff.confidence}});
+    }
+    return {{"source_size", {source.width, source.height}},
+            {"analysis_scale", scale},
+            {"staves", observations}};
+}
+fs::path saveDiagnostics(const fs::path &folder, const fs::path &source_path, const cv::Mat &gray,
+                         const std::vector<StaffTrace> &staves, const PageProjection &model,
+                         const Canvas &canvas, const cv::Mat &preview,
+                         const std::optional<DocumentEvidence> &evidence, cv::Size source,
+                         double scale, bool diagnostic, const cv::Mat &rendered_detail) {
+    fs::create_directories(folder);
+    dewarper::writeDiagnosticImage(folder, source_path,
+                                   evidence ? "detected-document.png" : "detected-music.png",
+                                   overlay(gray, staves, model, evidence));
+    dewarper::writeDiagnosticImage(folder, source_path, "full-preview.jpg",
+                                   thumbnail(preview, 1400, 1700), {cv::IMWRITE_JPEG_QUALITY, 92});
+    dewarper::writeDiagnosticImage(
+        folder, source_path, evidence ? "document-detail.png" : "music-detail.png",
+        thumbnail(rendered_detail.empty() ? preview : rendered_detail, 1600, 2000));
+    auto report = pageReport(staves, model, canvas, evidence, scale);
     if (diagnostic)
         report["diagnostic_image"] = {{"size", {preview.cols, preview.rows}},
                                       {"coordinate_space", "source photograph"}};
@@ -1418,26 +1444,8 @@ fs::path saveDiagnostics(const fs::path &folder, const fs::path &source_path, co
         return dewarper::writeDiagnosticText(folder, source_path, name, value.dump(2) + "\n");
     };
     const auto report_path = write_json("report.json", report);
-    if (!staves.empty()) {
-        json observations = json::array();
-        for (const auto &staff : staves) {
-            json line_heights = json::array();
-            for (const auto &column : staff.y) {
-                json heights = json::array();
-                for (double height : column)
-                    heights.push_back(std::isfinite(height) ? json(height) : json(nullptr));
-                line_heights.push_back(heights);
-            }
-            observations.push_back({{"x", staff.x},
-                                    {"y", line_heights},
-                                    {"left", staff.left ? point(*staff.left) : json(nullptr)},
-                                    {"right", staff.right ? point(*staff.right) : json(nullptr)},
-                                    {"confidence", staff.confidence}});
-        }
-        write_json("staff-observations.json", {{"source_size", {source.width, source.height}},
-                                               {"analysis_scale", scale},
-                                               {"staves", observations}});
-    }
+    if (!staves.empty())
+        write_json("staff-observations.json", staffObservations(staves, source, scale));
     if (evidence)
         write_json("document-observations.json", evidence->toJson());
     if (model.diagnostics.contains("vertical_rules"))
@@ -1570,8 +1578,15 @@ fs::path passthrough(const InputImage &image, const Options &options, const json
         fs::create_directories(options.diagnostics);
         dewarper::writeDiagnosticImage(options.diagnostics, options.input, "full-preview.jpg",
                                        resizedPreview(pixels, size));
-        const json report = {
-            {"model",
+        const auto report = passthroughReport(image, options, assessment, size);
+        return dewarper::writeDiagnosticText(options.diagnostics, options.input, "report.json",
+                                             report.dump(2) + "\n");
+    }
+    return {};
+}
+json passthroughReport(const InputImage &image, const Options &options, const json &assessment,
+                       cv::Size size) {
+    return {{"model",
              {{"mode", "passthrough"},
               {"input_quarter_turns", image.automatic_quarter_turns},
               {"reason",
@@ -1589,10 +1604,6 @@ fs::path passthrough(const InputImage &image, const Options &options, const json
             {"music_sides", json::object()},
             {"median_line_p90_pixels", nullptr},
             {"worst_line_p90_pixels", nullptr}};
-        return dewarper::writeDiagnosticText(options.diagnostics, options.input, "report.json",
-                                             report.dump(2) + "\n");
-    }
-    return {};
 }
 PageResult unwarpedFit(cv::Size size) {
     PageModel model(cv::Matx33d::eye(), {0, 0, 1}, 1, {size.width * .5, size.height * .5}, 0, 0, 1);

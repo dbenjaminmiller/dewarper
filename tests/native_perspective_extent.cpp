@@ -592,6 +592,8 @@ void checkStavesAtSizes(const char *key, std::initializer_list<int> sizes) {
         const int count = model.diagnostics.value("staff_count", 0);
         const auto canvas = planCanvas(document, 0, tight).size;
         const double aspect = double(canvas.width) / canvas.height;
+        if (count == 0)
+            throw std::runtime_error("no staves were fitted to " + at);
         if (staves == 0) {
             staves = count;
             shape = aspect;

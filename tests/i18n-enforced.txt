@@ -26,6 +26,9 @@ src/gui/background_job.hpp
 src/gui/bitmap_memory.hpp
 src/gui/cache_directory.hpp
 src/gui/canvas_accessibility.cpp
+src/gui/check_tree.cpp
+src/gui/check_tree.hpp
+src/gui/check_tree_macos.mm
 src/gui/concurrent_images.hpp
 src/gui/crop_editor.hpp
 src/gui/default_settings.hpp

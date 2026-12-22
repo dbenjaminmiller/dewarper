@@ -165,6 +165,30 @@ void checkCompactGuideGeometry() {
             "the square ornament's axis was not made vertical");
 }
 
+void checkTypeAroundMusic() {
+    for (int count : {2, 14}) {
+        InputImage input;
+        auto &page = input.bgr;
+        page = cv::Mat(2000, 1500, CV_8UC3, cv::Scalar::all(240));
+        for (int n = 0; n < 6; ++n) {
+            const int y = 460 + n * 192;
+            for (int k = 0; k < 5; ++k)
+                cv::line(page, {100, y + k * 15}, {1400, y + k * 15}, cv::Scalar::all(30), 2);
+            for (int x : {100, 443, 900, 1400})
+                cv::line(page, {x, y}, {x, y + 60}, cv::Scalar::all(30), 3);
+        }
+        for (int i = 0; i < count; ++i) {
+            const int y = i < count / 2 ? 60 + i * 51 : 1910 - (count - i - 1) * 51;
+            cv::putText(page, "GENERAL MUSIC PUBLISHING COMPANY", {192, y},
+                        cv::FONT_HERSHEY_SIMPLEX, 1.6, cv::Scalar::all(24), 3, cv::LINE_AA);
+        }
+        const auto document = openDocument(std::move(input), "mixed-type.png", {});
+        const auto &p = document.pages.at(0);
+        require(p.staves.size() == 6 && p.model.diagnostics.contains("mixed_page") == (count > 2),
+                "the gap across a score counted as text line spacing");
+    }
+}
+
 void checkStavesLeavingThePhotograph() {
     cv::Mat page(1500, 1600, CV_8UC3, cv::Scalar::all(235));
     for (int staff = 0; staff < 6; ++staff) {
@@ -444,6 +468,31 @@ void checkMusicInsetRouting(const fs::path &folder) {
     require(centered_score.pages.size() == 1 &&
                 centered_score.pages.front().model.diagnostics.at("mode") == "music",
             "a centered narrow score was mistaken for a framed advertisement inset");
+
+    auto title = [&](int inset, const std::string &name) {
+        auto fixture = framed_page.clone();
+        for (int line = 0; line < 5; ++line) {
+            const int y = 65 + inset + line * 6;
+            for (int at : {y, 1000 - y})
+                cv::line(fixture, {70, at}, {630, at}, cv::Scalar::all(25), 1);
+            cv::line(fixture, {180, 680 + line * 9}, {520, 680 + line * 9}, cv::Scalar::all(25), 1);
+        }
+        for (int i = 0; i < 8; ++i)
+            cv::putText(fixture, "MUSIC FOR VOICE", {168, 260 + i * 48}, cv::FONT_HERSHEY_SIMPLEX,
+                        1.2, cv::Scalar::all(25), 2, cv::LINE_AA);
+        const auto path = folder / name;
+        writeTiff(path, fixture, {});
+        return path;
+    };
+    const auto ruled = title(0, "ruled-title.tif");
+    const auto cover = openDocument(ruled, automatic);
+    require(cover.pages.size() == 1 &&
+                cover.pages.front().model.diagnostics.value("ruled_text_frame", false),
+            "parallel border rules displaced title geometry");
+    const auto interior = openDocument(title(80, "interior-staves.tif"), automatic);
+    require(interior.pages.size() == 1 &&
+                !interior.pages.front().model.diagnostics.value("ruled_text_frame", false),
+            "interior staves were mistaken for a printed frame");
 }
 
 void checkMusicSideBend(const Document &automatic) {
@@ -748,14 +797,17 @@ void checkDiagnosticCropFallback(const Document &music, const fs::path &folder) 
     require(document.analysis_scale == music.analysis_scale, "the black photograph is not alike");
     document.pages = music.pages;
     RenderOptions options;
-    options.crop = "tight";
     options.layer_crops = false;
     options.diagnostic = true;
-    const auto preview = renderPreview(document, 0, options, {500, 700});
-    const auto exported = exportDocument(document, folder / "diagnostic-no-page.tif", options);
-    require(preview.canvas.crop_failure_code == "NO_PAGE_AREA" && exported.size() == 1 &&
-                exported[0].size == sourceSize(music) && preview.output_size == exported[0].size,
-            "a diagnostic preview of an auto-crop that found no page was not its export");
+    for (const char *crop : {"loose", "tight"}) {
+        options.crop = crop;
+        const auto preview = renderPreview(document, 0, options, {500, 700});
+        const auto exported = exportDocument(document, folder / "diagnostic-no-page.tif", options);
+        require(preview.canvas.crop_failure_code == "NO_PAGE_AREA" && exported.size() == 1 &&
+                    preview.output_size == exported[0].size &&
+                    (options.crop == "tight" || exported[0].size == sourceSize(music)),
+                "a diagnostic preview of an auto-crop that found no page was not its export");
+    }
 }
 
 void checkBeyondTheHorizon(const Document &automatic) {
@@ -1116,10 +1168,21 @@ void checkCropBackgrounds(const fs::path &folder) {
         options.crop = "tight";
         options.extra_crop_margin = 0;
         options.layer_crops = true;
-        const auto canvas = planCanvas(openDocument(filled_source, analysis), 0, options);
-        require(canvas.crop.value("no_op", false) && !canvas.page_mask.empty() &&
-                    cv::countNonZero(canvas.page_mask) >= .99 * canvas.page_mask.total(),
-                "a layer crop of a page filling the photograph has no page mask");
+        options.crop_background = "transparent";
+        const auto filled_document = openDocument(filled_source, analysis);
+        const auto output = folder / "crop-background-filled-output.tif";
+        exportDocument(filled_document, output, options);
+        const auto cropped = cv::imread(output.string(), cv::IMREAD_UNCHANGED);
+        options.crop.clear();
+        const auto whole = planCanvas(filled_document, 0, options).size;
+        require(!cropped.empty() && cropped.cols >= .98 * whole.width &&
+                    cropped.rows >= .98 * whole.height,
+                "a layer crop cut into a page filling the photograph");
+        cv::Mat alpha;
+        if (cropped.channels() == 4)
+            cv::extractChannel(cropped, alpha, 3);
+        require(alpha.empty() || cv::countNonZero(alpha == 255) >= .99 * alpha.total(),
+                "a layer crop made part of a page filling the photograph transparent");
     }
     const auto check_fill = [&](const std::string &background, const cv::Scalar &colour,
                                 double tolerance, const char *message) {
@@ -1732,12 +1795,19 @@ void checkExportResolution(const fs::path &folder) {
             "a cropped Scale 2 pass-through of a 300 x 200 dpi page is not 600 x 400 dpi");
 }
 
-void checkCachedContentMeasurement(const fs::path &folder) {
+// Tilted, as an upright rectangle is taken for a flat scan.
+cv::Mat photographedLines(const std::string &text) {
     cv::Mat image(900, 700, CV_8UC3, cv::Scalar(60, 70, 80));
-    cv::rectangle(image, {70, 50}, {630, 850}, cv::Scalar(210, 225, 235), cv::FILLED);
+    cv::fillConvexPoly(image, std::vector<cv::Point>{{80, 45}, {640, 65}, {620, 855}, {65, 840}},
+                       cv::Scalar(210, 225, 235), cv::LINE_AA);
     for (int row = 0; row < 14; ++row)
-        cv::putText(image, "CONTENT MEASURED " + std::to_string(row), {110, 120 + row * 50},
+        cv::putText(image, text + std::to_string(row), {110, 120 + row * 50},
                     cv::FONT_HERSHEY_SIMPLEX, .7, cv::Scalar::all(30), 2, cv::LINE_AA);
+    return image;
+}
+
+void checkCachedContentMeasurement(const fs::path &folder) {
+    const auto image = photographedLines("CONTENT MEASURED ");
     const auto source = folder / "cached-content.tif";
     writeTiff(source, image, {});
     AnalysisOptions analysis;
@@ -1805,11 +1875,7 @@ void checkKeptPlans(const fs::path &folder) {
                first == second && first.dump() == second.dump() &&
                a.crop_failure_code == b.crop_failure_code && warnings && footprint && mask;
     };
-    cv::Mat image(900, 700, CV_8UC3, cv::Scalar(60, 70, 80));
-    cv::rectangle(image, {70, 50}, {630, 850}, cv::Scalar(210, 225, 235), cv::FILLED);
-    for (int row = 0; row < 14; ++row)
-        cv::putText(image, "PLANS KEPT " + std::to_string(row), {110, 120 + row * 50},
-                    cv::FONT_HERSHEY_SIMPLEX, .7, cv::Scalar::all(30), 2, cv::LINE_AA);
+    const auto image = photographedLines("PLANS KEPT ");
     const auto source = folder / "kept-plans.tif";
     writeTiff(source, image, {});
     AnalysisOptions analysis;
@@ -1839,6 +1905,7 @@ void checkKeptPlans(const fs::path &folder) {
     tight.crop = "tight";
     loose.crop = "loose";
     tight.extra_crop_margin = loose.extra_crop_margin = 0;
+    tight.crop_background = loose.crop_background = "photographed";
     const auto planned = planCanvas(document, 0, content);
     require(same(planCanvas(document, 0, content), planned, true),
             "a page's plan, planned again, is not the plan it kept");
@@ -3089,6 +3156,7 @@ int main(int argc, char **argv) {
         checkOrnamentalTitleGeometry();
         checkBookOutlineOnDesk();
         checkCompactGuideGeometry();
+        checkTypeAroundMusic();
         checkStavesLeavingThePhotograph();
         checkMixedSpreadRetry(folder);
         if (argc > 2 && std::string(argv[2]) == "--mixed-spread-only") {

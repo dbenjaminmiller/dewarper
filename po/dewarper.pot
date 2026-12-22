@@ -1,7 +1,7 @@
 #, fuzzy
 msgid ""
 msgstr ""
-"Project-Id-Version: Dewarper 1.1.3\n"
+"Project-Id-Version: Dewarper 1.1.4\n"
 "Report-Msgid-Bugs-To: \n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
@@ -385,19 +385,19 @@ msgstr ""
 msgid "The crop models could not be loaded (%s); auto-crops use the image analysis alone."
 msgstr ""
 
-#: src/document_detection.cpp
+#: src/document_fit.cpp
 msgid "a document-page projection cannot cover the complete photograph"
 msgstr ""
 
-#: src/document_detection.cpp
+#: src/document_fit.cpp
 msgid "document evidence does not support a stable projection of the page"
 msgstr ""
 
-#: src/document_detection.cpp
+#: src/document_fit.cpp
 msgid "document evidence does not support a stable projection over the entire photograph"
 msgstr ""
 
-#: src/document_detection.cpp
+#: src/document_fit.cpp
 msgid "document evidence does not support a usable planar fit"
 msgstr ""
 
@@ -465,6 +465,10 @@ msgstr ""
 
 #: src/gpu_analysis.cpp
 msgid "the GPU's Gaussian blur differs from OpenCV's"
+msgstr ""
+
+#: src/gpu_analysis.cpp
+msgid "the GPU's floating-point morphology differs from OpenCV's"
 msgstr ""
 
 #: src/gpu_analysis.cpp
@@ -962,6 +966,7 @@ msgid "Crinkled"
 msgstr ""
 
 #: src/gui/default_settings.hpp src/gui/editor_settings.cpp
+#: src/gui/editor_tasks.cpp
 msgid "Crop"
 msgstr ""
 
@@ -982,6 +987,7 @@ msgid "Diagnostics &folder"
 msgstr ""
 
 #: src/gui/default_settings.hpp src/gui/editor_settings.cpp
+#: src/gui/editor_tasks.cpp
 msgid "Export"
 msgstr ""
 
@@ -1002,6 +1008,7 @@ msgid "Full"
 msgstr ""
 
 #: src/gui/default_settings.hpp src/gui/editor_settings.cpp
+#: src/gui/editor_tasks.cpp
 msgid "Import"
 msgstr ""
 
@@ -3683,6 +3690,14 @@ msgid "cannot export decoded image pixels"
 msgstr ""
 
 #: src/image_io.cpp
+msgid "cannot hold Group 4 data"
+msgstr ""
+
+#: src/image_io.cpp
+msgid "cannot open a TIFF in memory"
+msgstr ""
+
+#: src/image_io.cpp
 #, c-format
 msgid "cannot open input: %s"
 msgstr ""
@@ -3724,6 +3739,10 @@ msgstr ""
 #: src/image_io.cpp
 #, c-format
 msgid "cannot write output: %s"
+msgstr ""
+
+#: src/image_io.cpp
+msgid "damaged Group 4 data"
 msgstr ""
 
 #: src/image_io.cpp
@@ -3795,7 +3814,7 @@ msgstr ""
 msgid "GPU initialization failed"
 msgstr ""
 
-#: src/layer_separation.cpp src/main.cpp src/pipeline.cpp
+#: src/layer_separation.cpp src/main.cpp src/pipeline_output.cpp
 msgid "input and output must be different files"
 msgstr ""
 
@@ -4062,35 +4081,35 @@ msgstr[1] ""
 msgid "Image appears corrupted."
 msgstr ""
 
-#: src/pipeline.cpp
+#: src/pipeline_output.cpp
 msgid "No page area could be identified for auto-crop."
 msgstr ""
 
-#: src/pipeline.cpp
+#: src/pipeline_output.cpp
 msgid "Rendering left page over the complete photograph…"
 msgstr ""
 
-#: src/pipeline.cpp
+#: src/pipeline_output.cpp
 msgid "Rendering left page with physical-paper cropping…"
 msgstr ""
 
-#: src/pipeline.cpp
+#: src/pipeline_output.cpp
 msgid "Rendering right page over the complete photograph…"
 msgstr ""
 
-#: src/pipeline.cpp
+#: src/pipeline_output.cpp
 msgid "Rendering right page with physical-paper cropping…"
 msgstr ""
 
-#: src/pipeline.cpp
+#: src/pipeline_output.cpp
 msgid "Rendering single page over the complete photograph…"
 msgstr ""
 
-#: src/pipeline.cpp
+#: src/pipeline_output.cpp
 msgid "Rendering single page with physical-paper cropping…"
 msgstr ""
 
-#: src/pipeline.cpp
+#: src/pipeline_output.cpp
 msgid "custom crop dimensions exceed integer limits"
 msgstr ""
 
@@ -4451,6 +4470,10 @@ msgstr ""
 
 #: src/session.cpp
 msgid "invalid session point"
+msgstr ""
+
+#: src/session.cpp
+msgid "invalid session sampling scale"
 msgstr ""
 
 #: src/session.cpp

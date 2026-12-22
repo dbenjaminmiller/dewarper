@@ -1,4 +1,5 @@
 #include "dewarper/page_geometry.hpp"
+#include "dewarper/staff_detection.hpp"
 #include "dewarper/messages.hpp"
 #include "statistics.hpp"
 #include "dewarper/numerics.hpp"
@@ -23,6 +24,12 @@
 namespace dewarper {
 namespace {
 using json = nlohmann::json;
+struct InsufficientStaffGeometry : NoMusicDetected {
+    explicit InsufficientStaffGeometry(int count)
+        : NoMusicDetected(
+              Message("not enough staff lines and staff endpoints to fit one page surface"),
+              count) {}
+};
 constexpr double nan = std::numeric_limits<double>::quiet_NaN();
 constexpr double pi = 3.14159265358979323846;
 
@@ -152,15 +159,24 @@ struct ShapeTerms {
         }
     }
 };
-std::array<double, 2> broadShape(const ShapeTerms &terms, double curvature, double skew, double u) {
+using ProfilePowers = std::array<double, 9>;
+ProfilePowers profilePowers(double u, int terms) {
+    ProfilePowers powers{};
+    for (int n = 2; n < 3 + terms; ++n)
+        powers[n - 2] = std::pow(u, n);
+    return powers;
+}
+std::array<double, 2> broadShape(const ShapeTerms &terms, double curvature, double skew, double u,
+                                 const ProfilePowers *powers = nullptr) {
     double k = terms.bend, q = std::fma(u, u, -.25), bend = 0, bend_slope = 0;
     if (std::abs(k) < .10) {
+        const auto &values = powers ? *powers : profilePowers(u, terms.term_count);
         for (int n = 3; n < 3 + terms.term_count; ++n) {
             double coeff = terms.coefficients[n - 3], edge = terms.edges[n - 3],
                    edge_value = n % 2 ? 2 * u * edge : edge, edge_slope = n % 2 ? 2 * edge : 0;
-            bend = std::fma(coeff, std::pow(u, n) - edge_value, bend);
+            bend = std::fma(coeff, values[n - 2] - edge_value, bend);
             bend_slope =
-                std::fma(coeff, std::fma(double(n), std::pow(u, n - 1), -edge_slope), bend_slope);
+                std::fma(coeff, std::fma(double(n), values[n - 3], -edge_slope), bend_slope);
         }
     } else {
         double e = fit_math::exp(k * u);
@@ -268,9 +284,12 @@ struct Bicubic {
         for (int y = 0; y < ny; ++y)
             for (int x = 0; x < nx; ++x)
                 z(y, x) = values.at<double>(y, x);
-        for (int y = 0; y < ny - 1; ++y)
+        cells.reserve((ny - 1) * (nx - 1));
+        for (int y = 0; y < ny - 1; ++y) {
+            const auto row = (v_axis->coefficients[y] * z).eval();
             for (int x = 0; x < nx - 1; ++x)
-                cells.push_back(v_axis->coefficients[y] * z * u_axis->coefficients[x].transpose());
+                cells.push_back(row * u_axis->coefficients[x].transpose());
+        }
     }
     struct Place {
         int cell;
@@ -437,10 +456,35 @@ bool detail::turnsEdgeOn(const PageModel &model, cv::Size size,
 }
 
 struct PageModel::Cache {
+    struct ArcGrid {
+        std::vector<double> u, continuation;
+        std::vector<ProfilePowers> powers;
+        TableIndex cells;
+        ArcGrid() {
+            const auto left = linspace(-6.5, -.5, 513), middle = linspace(-.5, .5, 4097),
+                       right = linspace(.5, 6.5, 513);
+            u.reserve(left.size() + middle.size() + right.size() - 2);
+            u.insert(u.end(), left.begin(), left.end() - 1);
+            u.insert(u.end(), middle.begin(), middle.end());
+            u.insert(u.end(), right.begin() + 1, right.end());
+            cells = TableIndex(u);
+            powers.resize(u.size());
+            continuation.resize(u.size());
+            for (size_t i = 0; i < u.size(); ++i) {
+                if (u[i] < -.5 || u[i] > .5)
+                    continuation[i] = continuedProfile({0., 1.}, u[i])[1];
+                else
+                    powers[i] = profilePowers(u[i], 8);
+            }
+        }
+    };
     struct Arc {
+        explicit Arc(const ArcGrid &grid) : u(grid.u), u_cells(grid.cells) {}
         std::array<double, 3> shape;
-        std::vector<double> u, s;
-        TableIndex u_cells, s_cells;
+        const std::vector<double> &u;
+        const TableIndex &u_cells;
+        std::vector<double> s;
+        TableIndex s_cells;
         double left_metric = 1, right_metric = 1;
         std::array<std::array<double, 2>, 2> edges{};
     };
@@ -473,65 +517,62 @@ void PageModel::rebuild() {
         return arc && std::memcmp(arc->shape.data(), shape_key.data(),
                                   sizeof(double) * shape_key.size()) == 0;
     };
-    struct RecentArcs {
-        std::mutex mutex;
-        std::vector<std::shared_ptr<const Cache::Arc>> tables;
-    };
-    static auto *const recent_arcs = new RecentArcs;
+    thread_local std::vector<std::shared_ptr<const Cache::Arc>> recent_arcs;
     if (cache_ && sameShape(cache_->arc))
         cache->arc = cache_->arc;
-    else {
-        std::lock_guard<std::mutex> lock(recent_arcs->mutex);
-        auto &tables = recent_arcs->tables;
-        const auto found = std::find_if(tables.begin(), tables.end(), sameShape);
-        if (found != tables.end()) {
+    else if (curvature == 0. && skew == 0.) {
+        static const std::shared_ptr<const Cache::Arc> flat_arc = [] {
+            static const Cache::ArcGrid grid;
+            auto arc = std::make_shared<Cache::Arc>(grid);
+            arc->shape = {0., 0., 0.};
+            arc->edges = {{{0., 0.}, {0., 0.}}};
+            arc->s = grid.u;
+            arc->left_metric = 1.;
+            arc->right_metric = 1.;
+            arc->s_cells = grid.cells;
+            return arc;
+        }();
+        if (bend_rate == 0.)
+            cache->arc = flat_arc;
+    }
+    if (!cache->arc) {
+        const auto found = std::find_if(recent_arcs.begin(), recent_arcs.end(), sameShape);
+        if (found != recent_arcs.end()) {
             cache->arc = *found;
-            std::rotate(found, found + 1, tables.end());
+            std::rotate(found, found + 1, recent_arcs.end());
         }
     }
     if (!cache->arc) {
-        auto arc = std::make_shared<Cache::Arc>();
+        static const Cache::ArcGrid grid;
+        auto arc = std::make_shared<Cache::Arc>(grid);
         arc->shape = shape_key;
         arc->edges = {broadShape(cache->shape, curvature, skew, -.5),
                       broadShape(cache->shape, curvature, skew, .5)};
-        auto left = linspace(-6.5, -.5, 513), middle = linspace(-.5, .5, 4097),
-             right = linspace(.5, 6.5, 513);
-        arc->u.insert(arc->u.end(), left.begin(), left.end() - 1);
-        arc->u.insert(arc->u.end(), middle.begin(), middle.end());
-        arc->u.insert(arc->u.end(), right.begin() + 1, right.end());
         arc->s.resize(arc->u.size());
-        auto metricAt = [&](double u) {
-            return fit_math::hypot(1., (u < -.5 || u > .5
-                                            ? continuedProfile(arc->edges[u > .5 ? 1 : 0], u)
-                                            : broadProfile(cache->shape, curvature, skew, u))[1]);
+        auto metricAt = [&](size_t i) {
+            const double u = grid.u[i];
+            const double slope =
+                u < -.5 || u > .5
+                    ? arc->edges[u > .5 ? 1 : 0][1] * grid.continuation[i]
+                    : broadShape(cache->shape, curvature, skew, u, &grid.powers[i])[1];
+            return fit_math::hypot(1., slope);
         };
-        double last = metricAt(arc->u[0]);
+        double last = metricAt(0);
+        arc->left_metric = last;
         for (size_t i = 1; i < arc->u.size(); ++i) {
-            double metric = metricAt(arc->u[i]);
+            double metric = metricAt(i);
             arc->s[i] = std::fma((last + metric) * .5, arc->u[i] - arc->u[i - 1], arc->s[i - 1]);
             last = metric;
         }
-        arc->u_cells = TableIndex(arc->u);
+        arc->right_metric = last;
         double origin = interp(0, arc->u, arc->s, arc->u_cells);
         for (double &s : arc->s)
             s -= origin;
         arc->s_cells = TableIndex(arc->s);
-        arc->left_metric = metricAt(arc->u.front());
-        arc->right_metric = metricAt(arc->u.back());
-        {
-            std::lock_guard<std::mutex> lock(recent_arcs->mutex);
-            auto &tables = recent_arcs->tables;
-            const auto found = std::find_if(tables.begin(), tables.end(), sameShape);
-            if (found != tables.end()) {
-                cache->arc = *found;
-                std::rotate(found, found + 1, tables.end());
-            } else {
-                if (tables.size() == 32)
-                    tables.erase(tables.begin());
-                tables.push_back(arc);
-                cache->arc = std::move(arc);
-            }
-        }
+        if (recent_arcs.size() == 32)
+            recent_arcs.erase(recent_arcs.begin());
+        recent_arcs.push_back(arc);
+        cache->arc = std::move(arc);
     }
     if (!height_grid.empty()) {
         if (!height_bounds || height_grid.type() != CV_64F || height_grid.rows < 4 ||
@@ -694,8 +735,12 @@ cv::Point2d undistortedPoint(cv::Point2d distorted, double radial) {
     if (pastRadialFold(squared, radial))
         return {nan, nan};
     auto point = distorted;
-    for (int i = 0; i < 8; ++i)
-        point = distorted * (1. / std::fma(radial, dot2(point, point), 1.));
+    for (int i = 0; i < 8; ++i) {
+        const auto next = distorted * (1. / std::fma(radial, dot2(point, point), 1.));
+        if (next == point)
+            break;
+        point = next;
+    }
     const double radius = std::sqrt(squared);
     if (std::abs(radialMiss(std::sqrt(dot2(point, point)), radius, radial)) <=
         1e-9 * std::max(1., radius))
@@ -780,11 +825,14 @@ cv::Point2d PageModel::imageToSurface(cv::Point2d point) const {
             for (int i = 0; i < (damped ? 20 : 7); ++i) {
                 if (std::max({std::abs(error[0]), std::abs(error[1]), std::abs(error[2])}) < 1e-11)
                     break;
-                const cv::Matx33d jacobian(frame[1][0], frame[2][0], -ray[0], frame[1][1],
-                                           frame[2][1], -ray[1], frame[1][2], frame[2][2], -ray[2]);
-                if (std::abs(cv::determinant(jacobian)) < 1e-15)
+                const cv::Vec3d c0 = frame[1], c1 = frame[2], c2 = -ray;
+                const cv::Vec3d n0 = c1.cross(c2), n1 = c2.cross(c0), n2 = c0.cross(c1);
+                const double det = c0.dot(n0);
+                if (std::abs(det) < 1e-15)
                     return cv::Point2d(nan, nan);
-                cv::Vec3d step = jacobian.solve(error, cv::DECOMP_LU);
+                const double inv_det = 1. / det;
+                cv::Vec3d step(error.dot(n0) * inv_det, error.dot(n1) * inv_det,
+                               error.dot(n2) * inv_det);
                 if (!damped) {
                     uv.x -= clamp(step[0], -.25, .25);
                     uv.y -= clamp(step[1], -.25, .25);
@@ -1009,19 +1057,30 @@ PageModel withGrid(const PageModel &base, const Eigen::VectorXd &values, int ny,
 }
 double reliefStrain(const PageModel &model, const std::array<double, 4> &bounds) {
     double worst = 0;
-    for (double v : linspace(bounds[1], bounds[3], 39))
-        for (double u : linspace(bounds[0], bounds[2], 35)) {
-            auto cross = model.cross(u);
-            double zu = model.slope(u) + v * cross[1], zv = cross[0];
-            Eigen::Matrix2d base;
-            base << 1 + zu * zu, zu * zv, zu * zv, 1 + zv * zv;
-            auto frame = model.embedding(u, v);
-            Eigen::Matrix2d actual;
-            actual << frame[1].dot(frame[1]), frame[1].dot(frame[2]), frame[1].dot(frame[2]),
-                frame[2].dot(frame[2]);
-            Eigen::Matrix2d ratio = base.inverse() * actual;
-            double trace = ratio.trace(), det = ratio.determinant(),
-                   disc = std::sqrt(std::max(0., trace * trace - 4 * det));
+    const auto us = linspace(bounds[0], bounds[2], 35);
+    const auto vs = linspace(bounds[1], bounds[3], 39);
+    std::array<std::array<double, 2>, 35> crosses;
+    std::array<double, 35> slopes;
+    for (int i = 0; i < 35; ++i) {
+        crosses[i] = model.cross(us[i]);
+        slopes[i] = model.slope(us[i]);
+    }
+    for (double v : vs)
+        for (int i = 0; i < 35; ++i) {
+            const double u = us[i];
+            const auto &cross = crosses[i];
+            const double zu = slopes[i] + v * cross[1], zv = cross[0];
+            const double b00 = 1. + zu * zu, b01 = zu * zv, b11 = 1. + zv * zv;
+            const double inv_b = 1. / (b00 * b11 - b01 * b01);
+            const auto frame = model.embedding(u, v);
+            const double a00 = frame[1].dot(frame[1]), a01 = frame[1].dot(frame[2]),
+                         a11 = frame[2].dot(frame[2]);
+            const double r00 = (b11 * a00 - b01 * a01) * inv_b,
+                         r01 = (b11 * a01 - b01 * a11) * inv_b,
+                         r10 = (-b01 * a00 + b00 * a01) * inv_b,
+                         r11 = (-b01 * a01 + b00 * a11) * inv_b;
+            const double trace = r00 + r11, det = r00 * r11 - r01 * r10,
+                         disc = std::sqrt(std::max(0., trace * trace - 4 * det));
             for (double eigenvalue : {(trace - disc) / 2, (trace + disc) / 2})
                 worst = std::max(worst, std::abs(std::sqrt(std::max(0., eigenvalue)) - 1));
         }
@@ -1284,7 +1343,7 @@ PageModel fitRelief(const PageModel &base, const std::vector<cv::Point2d> &point
         return values.empty() ? 0. : detail::finiteInterpolatedQuantile(values, .95);
     };
     const double end_reach = .1 * (bounds[2] - bounds[0]);
-    auto endScore = [&](const std::vector<double> &errors) {
+    auto endScore = [&, &surf_base = surf_base](const std::vector<double> &errors) {
         double sum = 0;
         int count = 0;
         for (size_t k = 0; k < errors.size(); ++k) {
@@ -1422,36 +1481,58 @@ PageModel fitRelief(const PageModel &base, const std::vector<cv::Point2d> &point
         auto current = withGrid(base, grid, ny, nx, bounds);
         const Eigen::MatrixXd penalty = reliefPenalty(ny, nx, bounds, scale, smoothness);
         std::vector<cv::Point2d> samples;
-        for (double v : linspace(bounds[1], bounds[3], 2 * ny + 1))
-            for (double u : linspace(bounds[0], bounds[2], 2 * nx + 1))
-                samples.emplace_back(u, v);
-        auto basis_u = reliefBasis(samples, bounds, ny, nx, 0),
-             basis_v = reliefBasis(samples, bounds, ny, nx, 1);
-        int sample_count = static_cast<int>(samples.size());
-        Eigen::MatrixXd strain_operator =
-            flatStrainOperator(base, samples, basis_u, basis_v, count);
-        const Eigen::MatrixXd reference_strain_operator = strain_operator;
+        int sample_count = 0;
+        Eigen::MatrixXd basis_u, basis_v, strain_operator, reference_strain_operator;
+        std::vector<std::array<double, strain_directions>> base_norms;
+        if (use_local) {
+            for (double v : linspace(bounds[1], bounds[3], 2 * ny + 1))
+                for (double u : linspace(bounds[0], bounds[2], 2 * nx + 1))
+                    samples.emplace_back(u, v);
+            sample_count = static_cast<int>(samples.size());
+            basis_u = reliefBasis(samples, bounds, ny, nx, 0);
+            basis_v = reliefBasis(samples, bounds, ny, nx, 1);
+            if (exact_strain) {
+                strain_operator.resize(strain_directions * sample_count, dim);
+                base_norms.resize(sample_count);
+                for (int j = 0; j < sample_count; ++j) {
+                    const auto base_frame = base.embedding(samples[j].x, samples[j].y);
+                    for (int a = 0; a < strain_directions; ++a) {
+                        const auto [ca, sa] = strainDirection(a);
+                        base_norms[j][a] = cv::norm(base_frame[1] * ca + base_frame[2] * sa);
+                    }
+                }
+            } else {
+                strain_operator = flatStrainOperator(base, samples, basis_u, basis_v, count);
+                reference_strain_operator = strain_operator;
+            }
+        }
         auto linearizeStrain = [&](const PageModel &surface) {
             Eigen::VectorXd values(strain_operator.rows());
             for (int j = 0; j < sample_count; ++j) {
-                auto base_frame = base.embedding(samples[j].x, samples[j].y);
-                auto current_frame = surface.embedding(samples[j].x, samples[j].y);
+                const auto current_frame = surface.embedding(samples[j].x, samples[j].y);
                 for (int a = 0; a < strain_directions; ++a) {
                     const auto [ca, sa] = strainDirection(a);
-                    auto original = base_frame[1] * ca + base_frame[2] * sa;
-                    auto tangent = current_frame[1] * ca + current_frame[2] * sa;
-                    double normalizer = cv::norm(original), length = cv::norm(tangent);
+                    const auto tangent = current_frame[1] * ca + current_frame[2] * sa;
+                    const double normalizer = base_norms[j][a], length = cv::norm(tangent);
+                    const double inv = 1. / std::max(1e-12, length * normalizer);
                     values[a * sample_count + j] = length / normalizer - 1.;
-                    for (int k = 0; k < count; ++k)
-                        for (int c = 0; c < 3; ++c)
-                            strain_operator(a * sample_count + j, 3 * k + c) =
-                                (ca * basis_u(j, k) + sa * basis_v(j, k)) * tangent[c] /
-                                std::max(1e-12, length * normalizer);
+                    const int row_idx = a * sample_count + j;
+                    for (int k = 0; k < count; ++k) {
+                        const double coef = (ca * basis_u(j, k) + sa * basis_v(j, k)) * inv;
+                        strain_operator(row_idx, 3 * k) = coef * tangent[0];
+                        strain_operator(row_idx, 3 * k + 1) = coef * tangent[1];
+                        strain_operator(row_idx, 3 * k + 2) = coef * tangent[2];
+                    }
                 }
             }
             return values;
         };
         std::vector<uint8_t> active(strain_operator.rows(), 0);
+        const cv::Matx33d rt = base.rotation.t();
+        std::vector<cv::Vec3d> world_rays(n);
+        for (int i = 0; i < n; ++i)
+            world_rays[i] = matrixVectorProduct(rt, viewingRay(base, points[i]));
+        const double cos_t = std::cos(base.axis_tilt), sin_t = std::sin(base.axis_tilt);
         for (int iteration = 0; iteration < (exact_strain ? 10 : 4); ++iteration) {
             check();
             auto [flat, surface] = current.inverseWithSurface(points);
@@ -1461,15 +1542,23 @@ PageModel fitRelief(const PageModel &base, const std::vector<cv::Point2d> &point
             if (!valid)
                 break;
             Eigen::MatrixXd sensitivity(n, 3);
-            for (int c = 0; c < 3; ++c) {
-                Eigen::VectorXd perturbed = grid;
-                for (int k = 0; k < count; ++k)
-                    perturbed[3 * k + c] += 1e-5;
-                auto shifted = withGrid(base, perturbed, ny, nx, bounds).inverse(points);
-                for (int i = 0; i < n; ++i)
-                    sensitivity(i, c) = ((axes[i] ? shifted[i].y : shifted[i].x) -
-                                         (axes[i] ? flat[i].y : flat[i].x)) /
-                                        1e-5;
+            for (int i = 0; i < n; ++i) {
+                const auto frame = current.embedding(surface[i].x, surface[i].y);
+                const cv::Vec3d c0 = frame[1], c1 = frame[2], c2 = -world_rays[i];
+                const cv::Vec3d n0 = c1.cross(c2), n1 = c2.cross(c0);
+                const double det = c0.dot(n0);
+                const double ds_du = fit_math::hypot(1., current.slope(surface[i].x));
+                const double g0 = axes[i] ? ds_du * sin_t : ds_du * cos_t;
+                const double g1 = axes[i] ? cos_t : -sin_t;
+                if (std::abs(det) > 1e-15) {
+                    const double inv_det = -1. / det;
+                    const cv::Vec3d w = (g0 * n0 + g1 * n1) * inv_det;
+                    sensitivity(i, 0) = w[0];
+                    sensitivity(i, 1) = w[1];
+                    sensitivity(i, 2) = w[2];
+                } else {
+                    sensitivity(i, 0) = sensitivity(i, 1) = sensitivity(i, 2) = 0.;
+                }
             }
             auto basis = reliefBasis(surface, bounds, ny, nx);
             Eigen::MatrixXd jacobian(n, dim);
@@ -1543,14 +1632,13 @@ PageModel fitRelief(const PageModel &base, const std::vector<cv::Point2d> &point
                                      const Eigen::VectorXd &coefficients) {
                     double total = (penalty * coefficients).squaredNorm();
                     if (local || mesh_candidates[candidate].fine)
-                        for (const auto &sample : samples) {
-                            auto original = base.embedding(sample.x, sample.y),
-                                 deformed = surface.embedding(sample.x, sample.y);
+                        for (int j = 0; j < sample_count; ++j) {
+                            const auto deformed = surface.embedding(samples[j].x, samples[j].y);
                             for (int a = 0; a < strain_directions; ++a) {
                                 const auto [ca, sa] = strainDirection(a);
                                 double directional_stretch =
                                     cv::norm(deformed[1] * ca + deformed[2] * sa) /
-                                        cv::norm(original[1] * ca + original[2] * sa) -
+                                        base_norms[j][a] -
                                     1.;
                                 double excess =
                                     std::max(0., std::abs(directional_stretch) - .020) * scale * 8;
@@ -2017,7 +2105,7 @@ PageModel fitPage(const std::vector<StaffTrace> &staves, cv::Size image_size,
         spanning += (left && right) || *last - *first >= .75 * w;
     }
     if (n < 50 || (few_endpoints && spanning < 3))
-        throw Error("not enough staff lines and staff endpoints to fit one page surface");
+        throw InsufficientStaffGeometry(static_cast<int>(staves.size()));
 
     std::vector<double> left_x, right_x, observed_x, observed_y;
     for (int i = 0; i < ne; ++i)

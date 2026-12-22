@@ -91,6 +91,29 @@ void checkContentBounds() {
         options.extra_crop_margin = 0;
     }
 }
+void checkDarkSheet() {
+    cv::Mat source(900, 700, CV_8UC3, cv::Scalar(42, 58, 78));
+    source.rowRange(0, 90).setTo(cv::Scalar(27, 104, 182));
+    source(cv::Rect(628, 90, 72, 810)).setTo(cv::Scalar(28, 70, 113));
+    cv::rectangle(source, {534, 232, 9, 200}, cv::Scalar::all(18), cv::FILLED);
+    for (int turn = 0; turn < 4; ++turn) {
+        const auto page = detectPhysicalPage(source);
+        const auto box = outlineBounds(page);
+        require(page.diagnostics.value("dark_sheet", false) &&
+                    std::abs(box.area() / (628. * 810) - 1) < .04 &&
+                    box.contains(cv::Point(source.cols / 2, source.rows / 2)),
+                "The supporting surface displaced a dark sheet");
+        cv::rotate(source, source, cv::ROTATE_90_CLOCKWISE);
+    }
+    for (const auto &stock :
+         {cv::Scalar::all(245), cv::Scalar(156, 192, 208), cv::Scalar(27, 104, 182)}) {
+        cv::Mat strip(900, 700, CV_8UC3, cv::Scalar(42, 58, 78));
+        strip.rowRange(0, 90).setTo(stock);
+        const auto paper = detectPhysicalPage(strip);
+        require(!paper.diagnostics.contains("dark_sheet") && outlineBounds(paper).height < 150,
+                "A narrow slip became the whole background");
+    }
+}
 void checkBlankAndPhysicalFrame() {
     const cv::Size size(600, 800);
     const cv::Mat white(size, CV_8UC3, cv::Scalar::all(255));
@@ -674,6 +697,120 @@ cv::Rect2d canvasBounds(const Canvas &canvas, const PageProjection &projection) 
                                                        (size.height - 1) / canvas.yppu));
     return {low, high};
 }
+void checkTightPhotographCoverage() {
+    const cv::Size size(740, 960);
+    for (double tilt : {-.105, .071}) {
+        OutlinedPage fixture(size, {{0, 0}, {739, 0}, {739, 959}, {0, 959}}, 0.);
+        auto &doc = fixture.document;
+        auto &model = doc.pages.front().model;
+        model.axis_tilt = tilt;
+        model.diagnostics["mode"] = "music";
+        model.music_bounds = {-255., -380., 255., 313.};
+        model.rebuild();
+        doc.render_cache = makeDocumentRenderCache();
+        auto prepared = preparedPage(*doc.render_cache, doc, 0);
+        prepared->paper = fixture.paper;
+        const PageProjection projection(doc.pages.front());
+        fixture.draw([&](cv::Mat &image) {
+            for (int y = -380; y < 380; y += 95) {
+                StaffTrace trace;
+                trace.confidence = 1.;
+                const auto left = projection.forward({-255., double(y + 14)});
+                const auto right = projection.forward({255., double(y + 14)});
+                for (int x = cvCeil(left.x) + 4; x < cvFloor(right.x) - 3; x += 8) {
+                    trace.x.push_back(x);
+                    std::array<double, 5> lines{};
+                    for (int i = 0; i < 5; ++i) {
+                        const double flat = y + 7 * i;
+                        auto a = projection.forward({-255., flat});
+                        auto b = projection.forward({255., flat});
+                        lines[i] = a.y + (x - a.x) * (b.y - a.y) / (b.x - a.x);
+                    }
+                    trace.y.push_back(lines);
+                }
+                doc.pages.front().staves.push_back(std::move(trace));
+                for (int line = 0; line < 5; ++line) {
+                    double at = y + 7 * line;
+                    cv::line(image, projection.forward({-255., at}), projection.forward({255., at}),
+                             cv::Scalar::all(32), 1);
+                }
+                for (int x = -220; x < 240; x += 36)
+                    cv::circle(
+                        image,
+                        projection.forward({double(x), double(y + 7 * ((x + 220) / 36 % 4))}), 4,
+                        cv::Scalar::all(18), cv::FILLED);
+            }
+        });
+        const auto whole = planCanvas(doc, 0);
+        for (bool layers : {false, true}) {
+            RenderOptions options;
+            options.crop = "tight";
+            options.layer_crops = layers;
+            options.quarter_turns = layers ? 1 : 0;
+            const auto canvas = planCanvas(doc, 0, options);
+            auto kept = canvas.unrotated_size.empty() ? canvas.size : canvas.unrotated_size;
+            const auto end = canvas.origin + cv::Point2d((kept.width - 1) / canvas.ppu,
+                                                         (kept.height - 1) / canvas.yppu);
+            require(canvas.crop_failure_code.empty() && kept.area() < whole.size.area() &&
+                        canvas.origin.x <= -255 && canvas.origin.y <= -380 && end.x >= 255 &&
+                        end.y >= 313,
+                    "Tight lost a staff or kept the rotated frame");
+            options.crop_background = "transparent";
+            const auto preview = renderPreview(doc, 0, options, {300, 300});
+            require(!preview.bgr.empty() &&
+                        (preview.alpha.empty() || cv::countNonZero(preview.alpha != 255) == 0),
+                    "Transparent pixels in the tilted Tight preview");
+            const auto inside = [&](int x, int y) {
+                const auto p = projection.forward(canvas.origin +
+                                                  cv::Point2d(x / canvas.ppu, y / canvas.yppu));
+                require(p.x >= -1e-5 && p.y >= -1e-5 && p.x <= size.width - 1. + 1e-5 &&
+                            p.y <= size.height - 1. + 1e-5,
+                        "Tight retained a corner outside the source");
+            };
+            for (int x = 0; x < kept.width; ++x) {
+                inside(x, 0);
+                inside(x, kept.height - 1);
+            }
+            for (int y = 1; y < kept.height - 1; ++y) {
+                inside(0, y);
+                inside(kept.width - 1, y);
+            }
+        }
+    }
+}
+
+void checkReversedPrint() {
+    OutlinedPage page({1200, 1650}, {}, 0., 0);
+    page.draw([](cv::Mat &image) {
+        for (int y : {148, 390, 920, 1410})
+            cv::putText(image, "Concert", {80, y}, cv::FONT_HERSHEY_SIMPLEX, 4.,
+                        cv::Scalar::all(255), 8);
+        cv::putText(image, "Co.", {980, 1530}, cv::FONT_HERSHEY_SIMPLEX, 1.2, cv::Scalar::all(255),
+                    3);
+        cv::threshold(image, image, 127., 255., cv::THRESH_BINARY);
+    });
+    page.prepared->paper.reset();
+    const auto ink = cv::boundingRect(page.document.gray);
+    require(bilevelPixels(page.document.image.bgr) && ink.br().y > 1500,
+            "the reversed scan needs a separate bilevel imprint");
+    RenderOptions options;
+    options.layer_crops = true;
+    for (const std::string mode : {"content", "tight", "loose"}) {
+        for (int extra : {0, 13}) {
+            options.crop = mode;
+            options.extra_crop_margin = extra;
+            const auto result = planCanvas(page.document, 0, options);
+            const auto classic = page.plan(mode, extra);
+            require(result.crop.value("light_print_scan", false) && result.size == classic.size &&
+                        result.origin == classic.origin && !result.crop.contains("evidence"),
+                    "the crop reinterpreted reversed lettering as a pale page");
+            const auto box = canvasBounds(result, PageProjection(page.document.pages[0]));
+            require(box.x <= ink.x + 1e-5 && box.y <= ink.y + 1e-5 &&
+                        box.br().x >= ink.br().x - 1.00001 && box.br().y >= ink.br().y - 1.00001,
+                    "the small reversed imprint was clipped");
+        }
+    }
+}
 void checkClassicTightAndLoose() {
     const cv::Size size(320, 280);
     const std::vector<cv::Point> outline{{80, 20},  {280, 20}, {280, 220}, {80, 220},
@@ -867,6 +1004,21 @@ void checkLightLettering() {
     const auto content = detectPrintedContent(image, fullFrame(image.size()));
     require(!content.boundary.empty() && content.diagnostics.at("ink_polarity") == "light",
             "light lettering on dark paper disappeared");
+    cv::Mat cover(1150, 950, CV_8UC3, cv::Scalar::all(40));
+    for (int y : {220, 370, 500})
+        cv::putText(cover, "VOLUME", {350, y}, cv::FONT_HERSHEY_SIMPLEX, 2., cv::Scalar::all(240),
+                    4);
+    for (int x : {749, 795, 841, 887})
+        cv::putText(cover, "Y", {x, 800}, cv::FONT_HERSHEY_SIMPLEX, 2., cv::Scalar::all(220), 1);
+    cv::line(cover, {941, 190}, {941, 240}, cv::Scalar::all(210), 2);
+    auto sheet = fullFrame(cover.size());
+    sheet.boundary = {{3, 3}, {946, 3}, {946, 1146}, {3, 1146}};
+    sheet.diagnostics["frame_filled"] = false;
+    const auto title = detectPrintedContent(cover, sheet);
+    double right = 0.;
+    for (const auto &p : title.boundary)
+        right = std::max(right, p.x);
+    require(right > 910 && right < 936, "thin final letter confused with a margin streak");
     image.setTo(cv::Scalar(55, 65, 75));
     cv::putText(image, "TITLE", {80, 200}, cv::FONT_HERSHEY_SIMPLEX, 1.5, cv::Scalar::all(10), 2);
     const auto dark_print = detectPrintedContent(image, fullFrame(image.size()));
@@ -1604,12 +1756,21 @@ void checkLayerPageCheck() {
     OutlinedPage whole(size, sheet);
     lettered(whole);
     withLayers(whole, sheet);
+    const auto interior = std::make_shared<PreparedContentCrop>();
+    const PageProjection projection(whole.document.pages[0]);
+    interior->geometry = inkBounds(projection.inverse(cv::Point2d{90., 100.}),
+                                   projection.inverse(cv::Point2d{350., 700.}));
+    whole.prepared->layer_content[1] = interior;
     const auto trusted = planCanvas(whole.document, 0, options);
     const auto whole_check = trusted.crop.value("layer_page_check", nlohmann::json::object());
     require(!trusted.crop.contains("layer_page_rejected") &&
                 !whole_check.value("layer_page_suspect", true) &&
                 whole_check.value("paper_sides_beyond_layer_page", 1) == 0,
             "a layers' page holding all the print was suspect");
+    require(whole_check.value("print_interior", false) && !whole.prepared->page_evidence,
+            "a sheet with matching edges and clear margins ran the page models");
+    require(page.prepared->page_evidence != nullptr,
+            "conflicting outlines skipped the crop checks");
     OutlinedPage specks(size, sheet);
     specks.draw([](cv::Mat &image) {
         for (int i = 0; i < 5; ++i)
@@ -1658,6 +1819,46 @@ void checkLayerPageCheck() {
                 patch_bounds.width >= 400. && patch_bounds.height >= 600.,
             "a layers' page a thirtieth of the paper did not take the paper");
 }
+void checkSheetOnBacking(int brightness, int rim = 0) {
+    const cv::Rect sheet(93, 148, 824, 1120);
+    OutlinedPage page({1000, 1400}, {}, 0., brightness);
+    page.draw([&](cv::Mat &image) {
+        if (rim)
+            image(sheet + cv::Size(2 * rim, 2 * rim) - cv::Point(rim, rim))
+                .setTo(cv::Scalar::all(124));
+        for (int x = sheet.x; x < sheet.br().x; ++x) {
+            const auto t = (x - sheet.x) / 91.;
+            image(cv::Rect(x, sheet.y, 1, sheet.height))
+                .setTo(cv::Scalar::all(222 - 42 * std::exp(-t * t)));
+        }
+        for (int i = 0; i < 15; ++i)
+            cv::putText(image, "Letters and figures", {180, 270 + i * 61}, cv::FONT_HERSHEY_SIMPLEX,
+                        1.4, cv::Scalar::all(25), 3);
+        cv::putText(image, "3", {860, 197}, cv::FONT_HERSHEY_SIMPLEX, .9, cv::Scalar::all(25), 2);
+    });
+    page.prepared->paper.reset();
+    const PageProjection projection(page.document.pages[0]);
+    const auto printed = cv::boundingRect(page.document.gray < 40);
+    for (const std::string crop : {"loose", "content", "tight"}) {
+        RenderOptions options;
+        options.crop = crop;
+        const auto plan = planCanvas(page.document, 0, options);
+        const auto area = canvasBounds(plan, projection);
+        const auto target = crop == "content" ? printed : sheet;
+        require(cv::norm(area.tl() - cv::Point2d(target.tl())) <= 6. &&
+                    cv::norm(area.br() - cv::Point2d(target.br())) <= 6.,
+                "The crop missed a sheet edge or the isolated page number");
+        for (const int extra : {-7, 12}) {
+            options.extra_crop_margin = extra;
+            const auto changed = planCanvas(page.document, 0, options);
+            require(changed.size == plan.size + cv::Size(2 * extra, 2 * extra) &&
+                        cv::norm(changed.origin - plan.origin +
+                                 cv::Point2d(extra / plan.ppu, extra / plan.yppu)) < 1e-8,
+                    "The output margin changed the sheet measurement");
+        }
+    }
+}
+
 void checkBilevelScanPaper() {
     const cv::Size size(600, 800);
     const std::vector<cv::Point> frame{{0, 0}, {599, 0}, {599, 799}, {0, 799}};
@@ -1885,8 +2086,10 @@ void checkSliverBetweenSamples() {
 } // namespace
 int main() {
     try {
+        checkTightPhotographCoverage();
         checkContentBounds();
         checkBlankAndPhysicalFrame();
+        checkDarkSheet();
         checkPhysicalCropPreparation();
         checkInteriorCropGrid();
         checkProtectedInkWithoutSearchPadding();
@@ -1895,6 +2098,7 @@ int main() {
         checkBraceBesideGutter();
         checkDarkerFacingLeaf();
         checkPassthroughCropScale();
+        checkReversedPrint();
         checkClassicTightAndLoose();
         checkLightLettering();
         checkBlankHintsAndRuledPaper();
@@ -1912,6 +2116,9 @@ int main() {
         checkStackedLeafEdges();
         checkObjectsAndTraces();
         checkLayerPageCheck();
+        checkSheetOnBacking(48);
+        checkSheetOnBacking(168);
+        checkSheetOnBacking(45, 4);
         checkBilevelScanPaper();
         checkFaintStampFromPaperDetection();
         checkContentWithinBoundingPaper();

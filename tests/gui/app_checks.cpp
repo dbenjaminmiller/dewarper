@@ -6169,6 +6169,191 @@ class CorrectnessSelfTest final : public wxEvtHandler {
                                         image.renderOptions(0).quarter_turns == 1);
                               frame_->unchecked_sources_.clear();
                           }});
+#if wxCHECK_VERSION(3, 1, 6)
+        const auto settings_choice = []() -> wxDialog * {
+            for (auto *window : wxTopLevelWindows)
+                if (auto *dialog = dynamic_cast<wxDialog *>(window);
+                    dialog && dialog->IsShown() &&
+                    dialog->GetTitle() == _("Copy Settings to Other Pages"))
+                    return dialog;
+            return nullptr;
+        };
+        steps_.push_back(
+            {"copy settings: the settings to copy, by tab",
+             [this] { frame_->CallAfter([this] { frame_->applySettingsToImages(); }); },
+             [settings_choice] { return settings_choice() != nullptr; },
+             [this, settings_choice] {
+                 auto *dialog = settings_choice();
+                 struct Row {
+                     wxString label;
+                     wxCheckBoxState state;
+                     bool heading;
+                 };
+#ifdef __WXOSX__
+                 const auto rows = [dialog] {
+                     std::vector<Row> found;
+                     for (const auto &row : dewarper::gui::selfTestCheckRows(dialog))
+                         found.push_back({row.label,
+                                          row.state == 1   ? wxCHK_CHECKED
+                                          : row.state == 0 ? wxCHK_UNCHECKED
+                                                           : wxCHK_UNDETERMINED,
+                                          row.level == 0});
+                     return found;
+                 };
+                 const auto click = [dialog](std::size_t row) {
+                     dewarper::gui::selfTestPressCheckRow(dialog, static_cast<int>(row));
+                 };
+#else
+#ifdef __WXMSW__
+                 using Tree = wxTreeCtrl;
+                 using Item = wxTreeItemId;
+                 const auto state = [](Tree *tree, const Item &item) {
+                     return static_cast<wxCheckBoxState>(tree->GetItemState(item));
+                 };
+                 const auto first = [](Tree *tree, const Item &parent) {
+                     wxTreeItemIdValue cookie;
+                     return tree->GetFirstChild(parent, cookie);
+                 };
+#else
+                 using Tree = wxTreeListCtrl;
+                 using Item = wxTreeListItem;
+                 const auto state = [](Tree *tree, const Item &item) {
+                     return tree->GetCheckedState(item);
+                 };
+                 const auto first = [](Tree *tree, const Item &parent) {
+                     return tree->GetFirstChild(parent);
+                 };
+#endif
+                 Tree *tree = nullptr;
+                 for (auto *child : dialog->GetChildren())
+                     if (auto *list = dynamic_cast<Tree *>(child))
+                         tree = list;
+                 check("Copy Settings To shows a tree", tree != nullptr);
+                 if (!tree)
+                     return;
+                 std::vector<Item> items;
+                 for (auto heading = first(tree, tree->GetRootItem()); heading.IsOk();
+                      heading = tree->GetNextSibling(heading)) {
+                     items.push_back(heading);
+                     if (tree->IsExpanded(heading))
+                         for (auto item = first(tree, heading); item.IsOk();
+                              item = tree->GetNextSibling(item))
+                             items.push_back(item);
+                 }
+                 const auto rows = [&] {
+                     std::vector<Row> found;
+                     for (const auto &item : items)
+                         found.push_back({tree->GetItemText(item), state(tree, item),
+                                          tree->GetItemParent(item) == tree->GetRootItem()});
+                     return found;
+                 };
+                 const auto click = [&](std::size_t row) {
+                     const auto &item = items.at(row);
+#ifdef __WXMSW__
+                     wxTreeEvent event(wxEVT_TREE_STATE_IMAGE_CLICK, tree, item);
+                     tree->ProcessWindowEvent(event);
+#else
+                     wxVariant value;
+                     value << wxDataViewCheckIconText(
+                         tree->GetItemText(item), wxBitmapBundle(),
+                         state(tree, item) == wxCHK_UNCHECKED ? wxCHK_CHECKED : wxCHK_UNCHECKED);
+                     tree->GetDataView()->GetModel()->ChangeValue(value,
+                                                                  wxDataViewItem(item.GetID()), 0);
+#endif
+                 };
+#endif
+                 std::vector<wxString> names;
+                 for (const auto &row : rows())
+                     if (row.heading)
+                         names.push_back(row.label);
+                 check("the settings to copy are under Import, Crop and Export",
+                       names == std::vector<wxString>{_("Import"), _("Crop"), _("Export")});
+                 check("the settings to copy start expanded", rows().size() == 16);
+                 if (rows().size() != 16)
+                     return;
+                 constexpr std::size_t crop = 7;
+                 const auto all_crop = [&](wxCheckBoxState wanted) {
+                     const auto shown = rows();
+                     return std::all_of(shown.begin() + crop, shown.begin() + crop + 4,
+                                        [&](const Row &row) { return row.state == wanted; });
+                 };
+                 if (rows()[crop].state != wxCHK_CHECKED)
+                     click(crop);
+                 check("every crop setting is ticked", all_crop(wxCHK_CHECKED));
+                 click(crop + 1);
+                 check("a tab with some settings unticked is partly ticked",
+                       rows()[crop + 1].state == wxCHK_UNCHECKED &&
+                           rows()[crop].state == wxCHK_UNDETERMINED &&
+                           rows()[0].state == wxCHK_CHECKED);
+#ifdef __WXOSX__
+                 const wxWindow *list = nullptr;
+                 for (const auto *child : dialog->GetChildren())
+                     if (!list || child->GetSize().y > list->GetSize().y)
+                         list = child;
+                 check("Copy Settings To's buttons meet its margins",
+                       dialog->FindWindow(wxID_NO)->GetRect().GetLeft() ==
+                               list->GetRect().GetLeft() &&
+                           dialog->FindWindow(wxID_OK)->GetRect().GetRight() ==
+                               list->GetRect().GetRight());
+                 check("Copy Settings To pictured",
+                       dewarper::gui::selfTestSnapshot(
+                           dialog, true, (folder_ / "copy-settings-dark.png").string()) &&
+                           dewarper::gui::selfTestSnapshot(
+                               dialog, false, (folder_ / "copy-settings-light.png").string()));
+#elif defined(__WXMSW__)
+                 wxBitmap pictured(dialog->GetClientSize(), 24);
+                 {
+                     wxMemoryDC canvas(pictured);
+                     canvas.SetBackground(dialog->GetBackgroundColour());
+                     canvas.Clear();
+                     SendMessageW(dialog->GetHWND(), WM_PRINT,
+                                  reinterpret_cast<WPARAM>(canvas.GetHDC()),
+                                  PRF_CLIENT | PRF_CHILDREN | PRF_ERASEBKGND);
+                     wxBitmap own(tree->GetClientSize(), 24);
+                     wxMemoryDC drawing(own);
+                     SendMessageW(tree->GetHWND(), WM_PRINTCLIENT,
+                                  reinterpret_cast<WPARAM>(drawing.GetHDC()), PRF_CLIENT);
+                     canvas.Blit(tree->GetPosition(), own.GetSize(), &drawing, wxPoint());
+                     for (auto *child : dialog->GetChildren())
+                         if (dynamic_cast<wxStaticText *>(child)) {
+                             child->Refresh();
+                             child->Update();
+                             wxClientDC shown(child);
+                             canvas.Blit(child->GetPosition(), child->GetClientSize(), &shown,
+                                         wxPoint());
+                         }
+                 }
+                 pictured.ConvertToImage().SaveFile((folder_ / "copy-settings.png").wstring(),
+                                                    wxBITMAP_TYPE_PNG);
+#endif
+                 click(crop);
+                 check("a partly ticked tab ticks all its settings", all_crop(wxCHK_CHECKED));
+#ifdef __WXOSX__
+                 check("Space presses the selected tab",
+                       dewarper::gui::selfTestKeyInCheckRow(dialog, crop, ' '));
+#else
+                 click(crop);
+#endif
+                 check("a ticked tab unticks all its settings",
+                       all_crop(wxCHK_UNCHECKED) && dialog->FindWindow(wxID_OK)->IsEnabled());
+                 click(0);
+                 click(11);
+                 check("nothing ticked, nothing to copy",
+                       !dialog->FindWindow(wxID_OK)->IsEnabled());
+#ifdef __WXOSX__
+                 dewarper::gui::selfTestKeyInCheckRow(dialog, 0, 27);
+#else
+                 wxCommandEvent cancel(wxEVT_BUTTON, wxID_CANCEL);
+                 cancel.SetEventObject(dialog->FindWindow(wxID_CANCEL));
+                 dialog->ProcessWindowEvent(cancel);
+#endif
+             }});
+        steps_.push_back({"copy settings: canceled", []{},
+                          [this, settings_choice] {
+                              return !settings_choice() && !frame_->document_->presenting_dialog;
+                          },
+                          [] {}});
+#endif
         const auto page_choice = []() -> wxDialog * {
             for (auto *window : wxTopLevelWindows)
                 if (auto *dialog = dynamic_cast<wxDialog *>(window);

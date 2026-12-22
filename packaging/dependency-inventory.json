@@ -66,7 +66,6 @@
         "output/dependencies/macos-dist-arm64/share/dawn-onnxruntime/NOTICES.txt"
       ],
       "runtime_libraries": [
-        "output/dependencies/macos-dist-arm64/lib/libonnxruntime.1.31.0.dylib",
         "output/dependencies/macos-dist-arm64/lib/libwebgpu_dawn.dylib"
       ]
     },
@@ -269,19 +268,6 @@
       ]
     },
     {
-      "name": "models",
-      "root": "third_party/models",
-      "licenses": [
-        "third_party/models/COPYRIGHT",
-        "third_party/models/LICENSE.docaligner",
-        "third_party/models/LICENSE.efficienttam",
-        "third_party/models/LICENSE.paddleocr"
-      ],
-      "runtime_libraries": [
-        "Contents/Resources/models in Dewarper.app"
-      ]
-    },
-    {
       "name": "nanosvg",
       "root": "output/dependency-sources/unpacked/wxWidgets-3.3.3/3rdparty/nanosvg",
       "licenses": [
@@ -478,7 +464,6 @@
     "output/dependencies/macos-dist-arm64/lib/liblcms2.2.dylib",
     "output/dependencies/macos-dist-arm64/lib/libleptonica.6.0.0.dylib",
     "output/dependencies/macos-dist-arm64/lib/liblzma.5.8.4.dylib",
-    "output/dependencies/macos-dist-arm64/lib/libonnxruntime.1.31.0.dylib",
     "output/dependencies/macos-dist-arm64/lib/libopencv_calib.5.0.0.dylib",
     "output/dependencies/macos-dist-arm64/lib/libopencv_core.5.0.0.dylib",
     "output/dependencies/macos-dist-arm64/lib/libopencv_features.5.0.0.dylib",

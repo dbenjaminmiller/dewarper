@@ -1,4 +1,6 @@
 #include "dewarper/document_rules.hpp"
+#include "gpu_analysis.hpp"
+#include "parallel.hpp"
 #include "statistics.hpp"
 #include "document_analysis.hpp"
 #include <opencv2/imgproc.hpp>
@@ -22,7 +24,7 @@ struct Trace {
 };
 
 std::optional<InkRun> narrowInkRun(const cv::Mat &contrast, const cv::Mat &interior, int x,
-                                   double prediction, int minimum_contrast) {
+                                   double prediction, int minimum_contrast, int max_width) {
     if (x < 2 || x >= contrast.cols - 2 || prediction < 5 || prediction >= contrast.rows - 5)
         return std::nullopt;
     const int predicted_row = cvRound(prediction);
@@ -42,7 +44,7 @@ std::optional<InkRun> narrowInkRun(const cv::Mat &contrast, const cv::Mat &inter
             ++bottom;
         y = bottom;
         const int width = bottom - top + 1;
-        if (width > 7)
+        if (width > max_width)
             continue;
         double mass = 0., moment = 0., maximum = 0.;
         for (int row = top; row <= bottom; ++row) {
@@ -53,7 +55,7 @@ std::optional<InkRun> narrowInkRun(const cv::Mat &contrast, const cv::Mat &inter
         }
         const double position = moment / mass;
         const double distance = std::abs(position - prediction);
-        if (distance > 4.5 || maximum < minimum_contrast * 1.4)
+        if (distance > std::max(4.5, .5 * width + 1.) || maximum < minimum_contrast * 1.4)
             continue;
         const double score = std::min(maximum, 80.) - distance * 22.;
         if (score > best_score) {
@@ -64,14 +66,15 @@ std::optional<InkRun> narrowInkRun(const cv::Mat &contrast, const cv::Mat &inter
     return best;
 }
 Trace followRule(const cv::Mat &contrast, const cv::Mat &interior, cv::Point2d seed,
-                 double initial_slope, int direction, int minimum_contrast) {
+                 double initial_slope, int direction, int minimum_contrast, int max_width) {
     Trace trace;
     double previous_y = seed.y, slope = initial_slope;
     int consecutive_misses = 0;
     for (int x = cvRound(seed.x), step = 0; x > 2 && x < contrast.cols - 3;
          x += direction * 2, ++step) {
         const double prediction = step == 0 ? seed.y : previous_y + direction * 2 * slope;
-        const auto run = narrowInkRun(contrast, interior, x, prediction, minimum_contrast);
+        const auto run =
+            narrowInkRun(contrast, interior, x, prediction, minimum_contrast, max_width);
         ++trace.attempted;
         if (!run) {
             previous_y = prediction;
@@ -101,22 +104,22 @@ struct TracingInputs {
     cv::Mat interior;
     std::vector<cv::Vec4f> segments;
 };
-TracingInputs prepareTracing(const cv::Mat &gray, const cv::Mat &mask, const cv::Mat &contrast) {
+TracingInputs prepareTracing(const cv::Mat &gray, const cv::Mat &interior, const cv::Mat &contrast,
+                             std::vector<cv::Vec4f> segments) {
     TracingInputs inputs;
     inputs.width = gray.cols;
     inputs.contrast = contrast.empty() ? detail::strokeContrast(gray) : contrast;
-    cv::Mat faint, smoothed;
+    cv::Mat faint;
     cv::GaussianBlur(gray, faint, {5, 1}, 1.1, 0.);
     inputs.faint_contrast = detail::strokeContrast(faint);
-    cv::erode(mask, inputs.interior, cv::Mat::ones(13, 13, CV_8U));
-    cv::GaussianBlur(gray, smoothed, {0, 0}, .7);
-    cv::createLineSegmentDetector(cv::LSD_REFINE_STD)->detect(smoothed, inputs.segments);
+    inputs.interior = interior;
+    inputs.segments = std::move(segments);
     std::sort(inputs.segments.begin(), inputs.segments.end(),
               [](auto a, auto b) { return std::abs(a[2] - a[0]) > std::abs(b[2] - b[0]); });
     return inputs;
 }
 std::vector<Points> traceHorizontalRules(const TracingInputs &inputs, bool supplemental,
-                                         int contrast_threshold) {
+                                         int contrast_threshold, int max_width = 7) {
     const cv::Mat &contrast = contrast_threshold < 8 ? inputs.faint_contrast : inputs.contrast;
     const cv::Mat &interior = inputs.interior;
     const int width = inputs.width;
@@ -127,8 +130,8 @@ std::vector<Points> traceHorizontalRules(const TracingInputs &inputs, bool suppl
             continue;
         const cv::Point2d seed((segment[0] + segment[2]) * .5, (segment[1] + segment[3]) * .5);
         const double slope = delta.y / delta.x;
-        auto left = followRule(contrast, interior, seed, slope, -1, contrast_threshold);
-        auto right = followRule(contrast, interior, seed, slope, 1, contrast_threshold);
+        auto left = followRule(contrast, interior, seed, slope, -1, contrast_threshold, max_width);
+        auto right = followRule(contrast, interior, seed, slope, 1, contrast_threshold, max_width);
         if (left.reaches_steep_curve && right.reaches_steep_curve)
             continue;
         std::reverse(left.points.begin(), left.points.end());
@@ -143,7 +146,10 @@ std::vector<Points> traceHorizontalRules(const TracingInputs &inputs, bool suppl
             points.size() < (left.attempted + right.attempted - 1) * (supplemental ? .83 : .93))
             continue;
         left.widths.insert(left.widths.end(), right.widths.begin(), right.widths.end());
-        if (detail::rankQuantileOrZero(left.widths, .90) > 6.)
+        if (detail::rankQuantileOrZero(left.widths, .90) > max_width - 1)
+            continue;
+        if (max_width > 7 && (points.back().x - points.front().x < width * .4 ||
+                              detail::rankQuantileOrZero(left.widths, .5) < 7.))
             continue;
         std::vector<double> local_errors;
         for (std::size_t i = 3; i + 3 < points.size(); ++i) {
@@ -206,32 +212,160 @@ std::vector<Points> traceHorizontalRules(const TracingInputs &inputs, bool suppl
     }
     return results;
 }
+void crossingRules(std::vector<DocumentReferenceLine> &rules, const TracingInputs &inputs) {
+    std::vector<const Points *> rows;
+    for (const auto &line : rules)
+        if (line.orientation &&
+            line.points.back().x - line.points.front().x > .15 * inputs.interior.rows)
+            rows.push_back(&line.points);
+    if (rows.size() < 4)
+        return;
+    std::vector<Points> additions;
+    for (const auto &segment : inputs.segments) {
+        const double first = std::min(segment[0], segment[2]);
+        const double last = std::max(segment[0], segment[2]);
+        const double length = last - first;
+        if (length < inputs.width * .043)
+            break;
+        if (length > .15 * inputs.width || std::abs(segment[3] - segment[1]) > .13 * length)
+            continue;
+        const double slope = (segment[3] - segment[1]) / (segment[2] - segment[0]);
+        const auto x = [&](double y) { return segment[1] + (y - segment[0]) * slope; };
+        const double middle = x(.5 * (first + last));
+        if (first < 0. || last >= inputs.width || middle < 15. ||
+            middle > inputs.interior.rows - 16. ||
+            !inputs.interior.at<uchar>(cvRound(middle), cvRound(.5 * (first + last))))
+            continue;
+        double top = last, bottom = first;
+        int upper = 0, lower = 0;
+        for (const auto *row : rows) {
+            const auto a = row->front(), b = row->back();
+            if (middle < a.x - .26 * inputs.interior.rows ||
+                middle > b.x + .26 * inputs.interior.rows)
+                continue;
+            const double at = a.y + (b.y - a.y) * (middle - a.x) / (b.x - a.x);
+            if (at < first - .48 * length || at > last + .48 * length)
+                continue;
+            bool reaches = false;
+            for (int direction : {-1, 1}) {
+                int connected = 0;
+                for (int i = 0; i < 16; ++i) {
+                    const int p =
+                        cvRound(x(at) + direction * (.007 + .001 * i) * inputs.interior.rows);
+                    if (p < 0 || p >= inputs.interior.rows)
+                        continue;
+                    const int q = cvRound(a.y + (b.y - a.y) * (p - a.x) / (b.x - a.x));
+                    const int band = std::max(3, cvRound(.002 * inputs.width));
+                    for (int j = std::max(0, q - band); j <= std::min(inputs.width - 1, q + band);
+                         ++j)
+                        if (inputs.contrast.at<uchar>(p, j) >= 32) {
+                            ++connected;
+                            break;
+                        }
+                }
+                if (connected >= 10) {
+                    reaches = true;
+                    break;
+                }
+            }
+            if (!reaches)
+                continue;
+            upper += at < first + .4 * length;
+            lower += at > last - .4 * length;
+            top = std::min(top, at);
+            bottom = std::max(bottom, at);
+        }
+        if (upper < 2 || lower < 2 || bottom - top < .65 * length)
+            continue;
+        const auto near = [&](const Points &line) {
+            return std::abs(line.front().x - middle) < .038 * inputs.interior.rows &&
+                   line.back().y > first && line.front().y < last;
+        };
+        if (std::any_of(rules.begin(), rules.end(),
+                        [&](const auto &r) { return !r.orientation && near(r.points); }) ||
+            std::any_of(additions.begin(), additions.end(), near))
+            continue;
+        Points points;
+        for (int i = 0; i < 60; ++i) {
+            const int y = cvRound(first + length * (i + .5) / 60.);
+            const int center = cvRound(x(y));
+            if (const auto run = narrowInkRun(inputs.contrast, inputs.interior, y, center, 32,
+                                              std::max(8, cvRound(.003 * inputs.width))))
+                points.emplace_back(run->center, y);
+        }
+        if (points.size() >= 42 && points.back().y - points.front().y > .86 * length)
+            additions.push_back(std::move(points));
+    }
+    for (auto &line : additions)
+        rules.push_back({"traced_printed_rule_join_", 0, std::move(line)});
+}
 } // namespace
 
 std::vector<DocumentReferenceLine> traceDocumentRules(const cv::Mat &gray, const cv::Mat &page_mask,
                                                       const cv::Mat &stroke_contrast) {
     constexpr int pass_contrast_thresholds[] = {14, 14, 8, 5};
-    std::vector<DocumentReferenceLine> result, supplemental;
+    std::vector<DocumentReferenceLine> result, supplemental, broad;
+    const int max_width = std::clamp(cvRound(std::max(gray.cols, gray.rows) * .0026), 7, 15);
+    cv::Mat interior_h, smoothed_h;
+    detail::erode(page_mask, interior_h, cv::Mat::ones(13, 13, CV_8U));
+    detail::gaussianBlur(gray, smoothed_h, {0, 0}, .7);
+    std::vector<cv::Vec4f> segments_h;
+    cv::createLineSegmentDetector(cv::LSD_REFINE_STD)->detect(smoothed_h, segments_h);
+    smoothed_h.release();
     for (int axis : {1, 0}) {
-        cv::Mat image, mask;
+        cv::Mat image, interior;
+        std::vector<cv::Vec4f> segments;
         if (axis == 1) {
             image = gray;
-            mask = page_mask;
+            interior = interior_h;
+            segments = segments_h;
         } else {
             cv::transpose(gray, image);
-            cv::transpose(page_mask, mask);
+            cv::transpose(interior_h, interior);
+            segments = std::move(segments_h);
+            for (auto &s : segments) {
+                std::swap(s[0], s[1]);
+                std::swap(s[2], s[3]);
+            }
         }
-        const auto inputs = prepareTracing(image, mask, axis == 1 ? stroke_contrast : cv::Mat());
+        const auto inputs = prepareTracing(image, interior, axis == 1 ? stroke_contrast : cv::Mat(),
+                                           std::move(segments));
+        const int task_count = max_width > 7 ? 5 : 4;
+        std::array<std::vector<Points>, 5> pass_results;
+        detail::parallelTasks(task_count, [&](int pass) {
+            if (pass < 4)
+                pass_results[pass] =
+                    traceHorizontalRules(inputs, pass != 0, pass_contrast_thresholds[pass]);
+            else
+                pass_results[4] = traceHorizontalRules(inputs, false, 14, max_width);
+        });
         for (int pass : {0, 1, 2, 3}) {
-            const bool additional = pass != 0;
-            auto &destination = additional ? supplemental : result;
-            for (auto &points :
-                 traceHorizontalRules(inputs, additional, pass_contrast_thresholds[pass])) {
+            auto &destination = pass != 0 ? supplemental : result;
+            for (auto &points : pass_results[pass]) {
                 if (axis == 0)
                     for (auto &point : points)
                         std::swap(point.x, point.y);
                 destination.push_back({"", axis, std::move(points)});
             }
+        }
+        if (axis == 0)
+            crossingRules(result, inputs);
+        if (max_width <= 7)
+            continue;
+        auto &candidates = pass_results[4];
+        for (const auto &line : candidates) {
+            const auto middle = line[line.size() / 2];
+            if (std::none_of(candidates.begin(), candidates.end(), [&](const Points &other) {
+                    const auto shared = std::min(line.back().x, other.back().x) -
+                                        std::max(line.front().x, other.front().x);
+                    const auto delta = other[other.size() / 2] - middle;
+                    return std::abs(delta.y) > image.rows * .25 && shared > image.cols * .35;
+                }))
+                continue;
+            auto &rule = broad.emplace_back(DocumentReferenceLine{"", axis, line});
+            if (axis == 0)
+                for (auto &point : rule.points)
+                    std::swap(point.x, point.y);
         }
     }
     auto span = [](const DocumentReferenceLine &line) {
@@ -300,6 +434,11 @@ std::vector<DocumentReferenceLine> traceDocumentRules(const cv::Mat &gray, const
         const double expected = across(first.points.back()) + gap * slope_a;
         return std::abs(expected - across(second.points.front())) < 12.;
     };
+    for (auto &line : broad)
+        if (std::none_of(result.begin(), result.end(), [&](const auto &existing) {
+                return parallelDistance(line, existing) < max_width;
+            }))
+            result.push_back(std::move(line));
     const std::size_t strong_count = result.size();
     for (const auto &line : supplemental) {
         const double extent = line.orientation == 0 ? gray.rows : gray.cols;
@@ -327,7 +466,9 @@ std::vector<DocumentReferenceLine> traceDocumentRules(const cv::Mat &gray, const
             result.push_back(line);
     }
     for (std::size_t index = 0; index < result.size(); ++index)
-        result[index].name = "traced_printed_rule_" + std::to_string(index + 1);
+        result[index].name =
+            (result[index].name.empty() ? "traced_printed_rule_" : result[index].name) +
+            std::to_string(index + 1);
     return result;
 }
 } // namespace dewarper

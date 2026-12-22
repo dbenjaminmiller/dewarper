@@ -1,4 +1,5 @@
 #include "paper_synthesis.hpp"
+#include "gpu_analysis.hpp"
 #include "parallel.hpp"
 #include "cache_memory.hpp"
 #include <mutex>
@@ -52,8 +53,8 @@ class Pyramid {
         cv::Mat half, closed, page;
         cv::pyrDown(analysis, half);
         cv::pyrDown(page_mask, page);
-        cv::morphologyEx(half, closed, cv::MORPH_CLOSE,
-                         cv::getStructuringElement(cv::MORPH_RECT, {5, 5}));
+        detail::morphologyEx(half, closed, cv::MORPH_CLOSE,
+                             cv::getStructuringElement(cv::MORPH_RECT, {5, 5}));
         cv::Mat before, after, ink(half.size(), CV_8U);
         cv::cvtColor(half, before, cv::COLOR_BGR2GRAY);
         cv::cvtColor(closed, after, cv::COLOR_BGR2GRAY);
@@ -181,9 +182,9 @@ cv::Mat paperWeights(const cv::Mat &values, const cv::Mat &page, const cv::Vec3f
     const int reach = std::max(3, cvRound(.028 * std::max(values.cols, values.rows)) | 1);
     const auto kernel = cv::getStructuringElement(cv::MORPH_RECT, {reach, reach});
     cv::Mat around;
-    cv::dilate(light, around, kernel);
+    detail::dilate(light, around, kernel);
     around.setTo(255, inside == 0);
-    cv::erode(around, around, kernel);
+    detail::erode(around, around, kernel);
     cv::Mat weights(values.size(), CV_32F, cv::Scalar(0));
     const float darkest = .5f * luminance(colour);
     for (int y = 0; y < values.rows; ++y) {

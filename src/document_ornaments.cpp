@@ -71,9 +71,9 @@ ornamentBoxGuides(const cv::Mat &gray, const cv::Mat &page_mask,
     ink.setTo(0, interior == 0);
     const int reach = std::max(2, cvRound(shorter * .003));
     cv::Mat joined, labels, statistics, centers;
-    cv::dilate(ink, joined,
-               cv::getStructuringElement(cv::MORPH_ELLIPSE, {2 * reach + 1, 2 * reach + 1}));
-    const int count = cv::connectedComponentsWithStats(joined, labels, statistics, centers);
+    detail::dilate(ink, joined,
+                   cv::getStructuringElement(cv::MORPH_ELLIPSE, {2 * reach + 1, 2 * reach + 1}));
+    const int count = detail::connectedComponentsWithStats(joined, labels, statistics, centers);
     std::vector<DocumentReferenceLine> result;
     int number = 0;
     for (int cluster = 1; cluster < count; ++cluster) {

@@ -42,7 +42,7 @@ def generate(root: Path) -> str:
         "#include <fstream>\n#include <opencv2/imgcodecs.hpp>\n"
         "#include <wx/dcscreen.h>\n#include <wx/display.h>\n#include <wx/dynlib.h>\n#include <wx/notebook.h>\n"
         "#include <wx/process.h>\n#include <wx/settings.h>\n#include <wx/spinctrl.h>\n"
-        "#include <wx/stdpaths.h>\n"
+        "#include <wx/stdpaths.h>\n#include <wx/treectrl.h>\n#include <wx/treelist.h>\n"
         "#include \"system_icons.hpp\"\n"
         "#include \"../model_runtime.hpp\"\n"
         "#ifdef __WXGTK__\n#include <gtk/gtk.h>\n#include \"../../tests/native_key_input.hpp\"\n#endif",
@@ -476,6 +476,10 @@ def generate(root: Path) -> str:
         "bool selfTestSeamlessTitleBar(wxTopLevelWindow *window);\n"
         "bool selfTestSnapshot(wxTopLevelWindow *window, bool dark, const std::string &png);\n"
         "bool selfTestSnapshot(wxWindow *window, const wxRect &area, bool dark, const std::string &png);\n"
+        "struct SelfTestCheckRow {\n    wxString label;\n    int level = 0, state = 0;\n};\n"
+        "std::vector<SelfTestCheckRow> selfTestCheckRows(wxTopLevelWindow *window);\n"
+        "void selfTestPressCheckRow(wxTopLevelWindow *window, int row);\n"
+        "bool selfTestKeyInCheckRow(wxTopLevelWindow *window, int row, char key);\n"
         "bool selfTestToolbarWhole(wxTopLevelWindow *window);\n"
         "std::string selfTestSheetText(wxTopLevelWindow *owner);\n"
         "bool selfTestSnapshotSheet(wxTopLevelWindow *owner, const std::string &png);\n"
@@ -487,7 +491,56 @@ def generate(root: Path) -> str:
     replace(
         "src/gui/macos_window.mm",
         "void useSeamlessTitleBar(wxTopLevelWindow *window) {",
-        """bool selfTestSnapshot(wxTopLevelWindow *window, bool dark, const std::string &png) {
+        """static NSOutlineView *selfTestOutline(NSView *view) {
+    if ([view isKindOfClass:[NSOutlineView class]])
+        return static_cast<NSOutlineView *>(view);
+    for (NSView *child in view.subviews)
+        if (NSOutlineView *found = selfTestOutline(child))
+            return found;
+    return nil;
+}
+static NSOutlineView *selfTestOutline(wxTopLevelWindow *window) {
+    NSView *content = static_cast<NSWindow *>(window->GetWXWindow()).contentView;
+    [content layoutSubtreeIfNeeded];
+    return selfTestOutline(content);
+}
+static NSButton *selfTestCheckBox(NSOutlineView *outline, NSInteger row) {
+    return [outline viewAtColumn:0 row:row makeIfNecessary:YES].subviews.firstObject;
+}
+std::vector<SelfTestCheckRow> selfTestCheckRows(wxTopLevelWindow *window) {
+    std::vector<SelfTestCheckRow> rows;
+    NSOutlineView *outline = selfTestOutline(window);
+    for (NSInteger row = 0; row < outline.numberOfRows; ++row) {
+        NSButton *box = selfTestCheckBox(outline, row);
+        rows.push_back({wxText(box.title), static_cast<int>([outline levelForRow:row]),
+                        static_cast<int>(box.state)});
+    }
+    return rows;
+}
+void selfTestPressCheckRow(wxTopLevelWindow *window, int row) {
+    [selfTestCheckBox(selfTestOutline(window), row) performClick:nil];
+}
+bool selfTestKeyInCheckRow(wxTopLevelWindow *window, int row, char key) {
+    NSOutlineView *outline = selfTestOutline(window);
+    if (![outline.window makeFirstResponder:outline])
+        return false;
+    [outline selectRowIndexes:[NSIndexSet indexSetWithIndex:static_cast<NSUInteger>(row)]
+         byExtendingSelection:NO];
+    NSString *text = [NSString stringWithFormat:@"%c", key];
+    [NSApp sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown
+                                      location:NSZeroPoint
+                                 modifierFlags:0
+                                     timestamp:0
+                                  windowNumber:outline.window.windowNumber
+                                       context:nil
+                                    characters:text
+                   charactersIgnoringModifiers:text
+                                     isARepeat:NO
+                                       keyCode:key == 27 ? 53 : 49]];
+    return true;
+}
+
+bool selfTestSnapshot(wxTopLevelWindow *window, bool dark, const std::string &png) {
     NSWindow *native_window = static_cast<NSWindow *>(window->GetWXWindow());
     native_window.appearance =
         [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];

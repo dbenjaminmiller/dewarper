@@ -13,6 +13,8 @@ void gaussianBlur(const cv::Mat &src, cv::Mat &dst, cv::Size ksize, double sigma
 void erode(const cv::Mat &src, cv::Mat &dst, const cv::Mat &kernel);
 void dilate(const cv::Mat &src, cv::Mat &dst, const cv::Mat &kernel);
 void morphologyEx(const cv::Mat &src, cv::Mat &dst, int op, const cv::Mat &kernel);
+int connectedComponentsWithStats(const cv::Mat &src, cv::Mat &labels, cv::Mat &stats,
+                                 cv::Mat &centroids, int connectivity = 8);
 
 namespace gpu {
 bool fixedPointKernels(const cv::Mat &src, cv::Size ksize, double sigma_x, double sigma_y,
@@ -20,6 +22,10 @@ bool fixedPointKernels(const cv::Mat &src, cv::Size ksize, double sigma_x, doubl
                        std::vector<std::uint32_t> &down);
 bool gaussianBlur(const cv::Mat &src, cv::Mat &dst, cv::Size ksize, double sigma_x, double sigma_y,
                   int border);
+bool separableFloatBlur(const cv::Mat &src, cv::Mat &dst, cv::Size ksize, double sigma_x,
+                        double sigma_y);
+bool staffProfiles(const cv::Mat &signal, const std::vector<int> &xs, int half_width,
+                   const std::vector<float> &slopes, cv::Mat &profiles);
 bool morphology(const cv::Mat &src, cv::Mat &dst, int op, const cv::Mat &kernel);
 #define DEWARPER_HAS_GPU_RIDGES 1
 bool ridges(const cv::Mat &src, cv::Mat &dst, float threshold);
@@ -42,7 +48,8 @@ bool inkGate(const cv::Mat &ink, const cv::Mat &levels, const cv::Mat &region,
 bool componentPeaks(const cv::Mat &ink, const cv::Mat &gradient, const cv::Mat &labels,
                     const cv::Mat &nearby, const cv::Mat &heads, cv::Mat &peaks);
 #define DEWARPER_HAS_GPU_COMPONENT_STATS 1
-bool componentStats(const cv::Mat &src, cv::Mat &labels, cv::Mat &stats);
+bool componentStats(const cv::Mat &src, cv::Mat &labels, cv::Mat &stats,
+                    cv::Mat *centroids = nullptr);
 #define DEWARPER_HAS_GPU_FINISH_LIGHT 1
 bool finishLight(const cv::Mat &src, const cv::Mat &gain, const cv::Mat &levels, cv::Mat &dst);
 #define DEWARPER_HAS_GPU_QUANTIZE 1

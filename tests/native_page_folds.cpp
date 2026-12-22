@@ -188,6 +188,29 @@ void checkInkRidgeOwnership() {
             "The border vetoed a seam outside the print");
     require(boundingFolds(framed, 0, {observed}, print, 5.).size() == 1,
             "A traced rule overrode an independently observed fold");
+    lines.clear();
+    auto &edges = page.evidence->page_edges;
+    for (int y = 100; y <= 1100; y += 10) {
+        edges["left"].emplace_back(60., y);
+        edges["right"].emplace_back(620., y);
+    }
+    for (int x = 60; x <= 620; x += 10) {
+        edges["top"].emplace_back(x, 100.);
+        edges["bottom"].emplace_back(x, 1100.);
+    }
+    auto left = line;
+    left.points = {{85., 0.}, {85., 1199.}};
+    require(boundingFolds(framed, 0, {left, line}, print, 5.).empty(),
+            "The inner rules cut away the outer printed frame");
+    require(boundingFolds(framed, 0, {exterior}, print, 5.).size() == 1 &&
+                boundingFolds(framed, 0, {observed}, print, 5.).size() == 1,
+            "A printed frame displaced an exterior or independently confirmed fold");
+    edges["bottom"].resize(50);
+    require(boundingFolds(framed, 0, {line}, print, 5.).empty(),
+            "A short interruption near one corner allowed the frame to be trimmed");
+    edges.erase("top");
+    require(boundingFolds(framed, 0, {line}, print, 5.).size() == 1,
+            "An incomplete frame overrode the fold geometry");
     page.folds = std::vector<BoundingFold>{{observed, -1, {{"user", true}}}};
     require(boundingFolds(framed, 0, {}, print, 5.).size() == 1,
             "A printed frame overrode a user fold");

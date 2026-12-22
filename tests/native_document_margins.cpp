@@ -56,6 +56,14 @@ int main() {
             require(guide.points.back().y - guide.points.front().y > 900.,
                     "margin did not span both blocks");
         }
+        cv::Mat offset(1400, 1100, CV_8U, cv::Scalar(240));
+        for (int i = 0; i < 6; ++i) {
+            row(offset, 140, 850, 200 + 24 * i);
+            row(offset, 210, 920, 1060 + 24 * i);
+        }
+        for (const auto &guide : margins(offset))
+            require(guide.points.back().y - guide.points.front().y < 700.,
+                    "different indentations manufactured a sloping margin");
         cv::Mat hanging(1400, 1100, CV_8U, cv::Scalar(240));
         for (int i = 0; i < 40; ++i) {
             const int y = 190 + i * 25;

@@ -30,13 +30,6 @@ def dawn_onnxruntime(prefix: Path) -> Notice:
                   f"Dawn and ONNX Runtime ({dawn_version(prefix)})\n\n" + notices.read_text())
 
 
-def models() -> Notice:
-    files = [ROOT / "third_party/models" / name for name in
-             ("COPYRIGHT", "LICENSE.docaligner", "LICENSE.paddleocr", "LICENSE.efficienttam")]
-    texts = dict.fromkeys(path.read_text() for path in files)
-    return Notice("models", files, "Models\n\n" + "\n\n".join(texts))
-
-
 def own_sources() -> list[Notice]:
     orientation = [ROOT / "resources/ocr" / name for name in ("COPYING", "readme.md", "provenance.json")]
     nanosvg = ROOT / "third_party/nanosvg/LICENSE.txt"
@@ -63,7 +56,7 @@ def main() -> None:
     text = "\n\n".join([
         acknowledgments.INTRODUCTION, "JSON for Modern C++\n\n" + json_license,
         *numerics_notices.sections().values(), dawn_onnxruntime(args.dawn_onnxruntime).text,
-        models().text, *(notice.text for notice in own_sources())]) + "\n"
+        *(notice.text for notice in own_sources())]) + "\n"
     args.output.mkdir(parents=True, exist_ok=True)
     acknowledgments.write(args.output, text, "#pragma once\n\n" + acknowledgments.declaration(text))
 

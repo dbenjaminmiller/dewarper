@@ -439,26 +439,50 @@ void restorePrintColour(cv::Mat &bgr, const cv::Mat &paper, const cv::Mat &print
     const cv::Mat tinted = printed & marked;
     if (!cv::countNonZero(tinted))
         return;
-    const cv::Mat light = detail::linearLight(bgr), blank = detail::linearLight(paper);
-    const cv::Mat level = detail::luminanceOf(light), blank_level = detail::luminanceOf(blank);
+    static const auto lut = [] {
+        std::array<float, 256> values;
+        for (int v = 0; v < 256; ++v)
+            values[v] = static_cast<float>(detail::linear(v / 255.));
+        return values;
+    }();
     cv::Mat ink(bgr.size(), CV_32FC3, cv::Scalar::all(0)), weight(bgr.size(), CV_32F, 0.f);
+    std::vector<cv::Vec3d> row_totals(bgr.rows, cv::Vec3d{});
+    std::vector<double> row_weights(bgr.rows, 0.);
+    detail::parallelChunks(bgr.rows, 32, [&](int begin, int end) {
+        for (int y = begin; y < end; ++y) {
+            const auto *p = printed.ptr<std::uint8_t>(y), *m = marked.ptr<std::uint8_t>(y);
+            const auto *cb = bgr.ptr<cv::Vec3b>(y), *pb = paper.ptr<cv::Vec3b>(y);
+            auto *i = ink.ptr<cv::Vec3f>(y);
+            auto *w = weight.ptr<float>(y);
+            cv::Vec3d local_total{};
+            double local_weight = 0.;
+            for (int x = 0; x < bgr.cols; ++x) {
+                if (!p[x] || m[x])
+                    continue;
+                const cv::Vec3f c(lut[cb[x][0]], lut[cb[x][1]], lut[cb[x][2]]);
+                const float l = c[0] * detail::kLuminance[0] + c[1] * detail::kLuminance[1] +
+                                c[2] * detail::kLuminance[2];
+                const float bl = lut[pb[x][0]] * detail::kLuminance[0] +
+                                 lut[pb[x][1]] * detail::kLuminance[1] +
+                                 lut[pb[x][2]] * detail::kLuminance[2];
+                const float cover = 1 - l / std::max(bl, 1e-4f);
+                if (cover < .5f)
+                    continue;
+                const float c2 = cover * cover;
+                w[x] = c2 * c2;
+                i[x] = c * w[x];
+                local_total += cv::Vec3d(i[x]);
+                local_weight += w[x];
+            }
+            row_totals[y] = local_total;
+            row_weights[y] = local_weight;
+        }
+    });
     cv::Vec3d total{};
     double total_weight = 0;
     for (int y = 0; y < bgr.rows; ++y) {
-        const auto *p = printed.ptr<std::uint8_t>(y), *m = marked.ptr<std::uint8_t>(y);
-        const auto *c = light.ptr<cv::Vec3f>(y), *b = blank.ptr<cv::Vec3f>(y);
-        const auto *l = level.ptr<float>(y), *bl = blank_level.ptr<float>(y);
-        auto *i = ink.ptr<cv::Vec3f>(y);
-        auto *w = weight.ptr<float>(y);
-        for (int x = 0; x < bgr.cols; ++x) {
-            const float cover = 1 - l[x] / std::max(bl[x], 1e-4f);
-            if (!p[x] || m[x] || cover < .5f)
-                continue;
-            w[x] = cover * cover * cover * cover;
-            i[x] = c[x] * w[x];
-            total += cv::Vec3d(i[x]);
-            total_weight += w[x];
-        }
+        total += row_totals[y];
+        total_weight += row_weights[y];
     }
     if (total_weight <= 0)
         return;
@@ -466,25 +490,32 @@ void restorePrintColour(cv::Mat &bgr, const cv::Mat &paper, const cv::Mat &print
     cv::boxFilter(ink, ink, -1, {2 * reach + 1, 2 * reach + 1}, {-1, -1}, false);
     cv::boxFilter(weight, weight, -1, {2 * reach + 1, 2 * reach + 1}, {-1, -1}, false);
     const cv::Vec3f fallback = total / total_weight;
-    for (int y = 0; y < bgr.rows; ++y) {
-        const auto *t = tinted.ptr<std::uint8_t>(y);
-        const auto *c = light.ptr<cv::Vec3f>(y), *b = blank.ptr<cv::Vec3f>(y),
-                   *i = ink.ptr<cv::Vec3f>(y);
-        const auto *l = level.ptr<float>(y), *bl = blank_level.ptr<float>(y),
-                   *w = weight.ptr<float>(y);
-        auto *out = bgr.ptr<cv::Vec3b>(y);
-        for (int x = 0; x < bgr.cols; ++x) {
-            if (!t[x])
-                continue;
-            const cv::Vec3f local = w[x] >= 3 ? i[x] / w[x] : fallback;
-            const float local_level = local.dot(cv::Vec3f(detail::kLuminance.data()));
-            const float cover =
-                std::clamp((bl[x] - l[x]) / std::max(bl[x] - local_level, 1e-4f), 0.f, 1.f);
-            const cv::Vec3f colour = (1 - cover) * b[x] + cover * local;
-            for (int k = 0; k < 3; ++k)
-                out[x][k] = detail::encodedLevel(colour[k]);
+    detail::parallelChunks(bgr.rows, 32, [&](int begin, int end) {
+        for (int y = begin; y < end; ++y) {
+            const auto *t = tinted.ptr<std::uint8_t>(y);
+            const auto *pb = paper.ptr<cv::Vec3b>(y);
+            const auto *i = ink.ptr<cv::Vec3f>(y);
+            const auto *w = weight.ptr<float>(y);
+            auto *out = bgr.ptr<cv::Vec3b>(y);
+            for (int x = 0; x < bgr.cols; ++x) {
+                if (!t[x])
+                    continue;
+                const cv::Vec3f b(lut[pb[x][0]], lut[pb[x][1]], lut[pb[x][2]]);
+                const float l = lut[out[x][0]] * detail::kLuminance[0] +
+                                lut[out[x][1]] * detail::kLuminance[1] +
+                                lut[out[x][2]] * detail::kLuminance[2];
+                const float bl = b[0] * detail::kLuminance[0] + b[1] * detail::kLuminance[1] +
+                                 b[2] * detail::kLuminance[2];
+                const cv::Vec3f local = w[x] >= 3 ? i[x] / w[x] : fallback;
+                const float local_level = local.dot(cv::Vec3f(detail::kLuminance.data()));
+                const float cover =
+                    std::clamp((bl - l) / std::max(bl - local_level, 1e-4f), 0.f, 1.f);
+                const cv::Vec3f colour = (1 - cover) * b + cover * local;
+                for (int k = 0; k < 3; ++k)
+                    out[x][k] = detail::encodedLevel(colour[k]);
+            }
         }
-    }
+    });
 }
 
 RedrawnLines redrawStaffLines(const Document &document, std::size_t page, const cv::Mat &removed) {

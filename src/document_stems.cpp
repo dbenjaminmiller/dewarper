@@ -1,5 +1,6 @@
 #include "dewarper/document_stems.hpp"
 #include "connected_components.hpp"
+#include "gpu_analysis.hpp"
 #include "statistics.hpp"
 #include "document_analysis.hpp"
 #include <opencv2/imgproc.hpp>
@@ -58,18 +59,33 @@ int nearestBaselineRow(const std::vector<Points> &sorted_baselines, cv::Point2d 
 }
 
 std::vector<Stem> dominantStems(const std::vector<Stem> &candidates) {
-    std::vector<Stem> consensus;
+    constexpr double kThreshold = 1.25 * CV_PI / 180.;
+    std::vector<double> angles;
+    angles.reserve(candidates.size());
+    for (const auto &c : candidates)
+        angles.push_back(c.angle);
+    std::sort(angles.begin(), angles.end());
+    std::size_t best_size = 0;
     double best_angle = 1e30;
-    for (const auto &candidate : candidates) {
-        std::vector<Stem> group;
-        for (const auto &other : candidates)
-            if (std::abs(other.angle - candidate.angle) < 1.25 * CV_PI / 180.)
-                group.push_back(other);
-        if (group.size() > consensus.size() * 1.2 ||
-            (group.size() >= consensus.size() * .85 && std::abs(candidate.angle) < best_angle)) {
-            consensus = std::move(group);
-            best_angle = std::abs(candidate.angle);
+    std::size_t best_index = candidates.size();
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        const double angle = candidates[i].angle;
+        const auto lo = std::upper_bound(angles.begin(), angles.end(), angle - kThreshold);
+        const auto hi = std::lower_bound(angles.begin(), angles.end(), angle + kThreshold);
+        const std::size_t size = static_cast<std::size_t>(hi - lo);
+        if (size > best_size * 1.2 || (size >= best_size * .85 && std::abs(angle) < best_angle)) {
+            best_size = size;
+            best_angle = std::abs(angle);
+            best_index = i;
         }
+    }
+    std::vector<Stem> consensus;
+    if (best_index < candidates.size()) {
+        consensus.reserve(best_size);
+        const double angle = candidates[best_index].angle;
+        for (const auto &other : candidates)
+            if (std::abs(other.angle - angle) < kThreshold)
+                consensus.push_back(other);
     }
     return consensus;
 }
@@ -85,7 +101,7 @@ documentStemGuides(const cv::Mat &gray, const cv::Mat &page_mask,
     cv::compare(stroke_contrast.empty() ? detail::strokeContrast(gray) : stroke_contrast, 18., ink,
                 cv::CMP_GT);
     ink.setTo(0, page_mask == 0);
-    cv::connectedComponentsWithStats(ink, labels, statistics, centroids);
+    detail::connectedComponentsWithStats(ink, labels, statistics, centroids);
     std::vector<cv::Vec4f> segments;
     cv::createLineSegmentDetector(cv::LSD_REFINE_STD)->detect(gray, segments);
     const auto baselines = sortedBaselines(text_baselines);

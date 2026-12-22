@@ -1,5 +1,6 @@
 #include "page_boundary.hpp"
 #include "dewarper/page_regions.hpp"
+#include "gpu_analysis.hpp"
 #include "pipeline_internal.hpp"
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
@@ -109,8 +110,9 @@ bool printBetween(const cv::Mat &gray, const PageFold &from, const PageFold &to,
                                      area.height + 2 * stroke) &
                             cv::Rect({}, gray.size());
     cv::Mat paper;
-    cv::morphologyEx(gray(around), paper, cv::MORPH_CLOSE,
-                     cv::getStructuringElement(cv::MORPH_RECT, {stroke, stroke}));
+    const cv::Mat cropped = gray(around).clone();
+    detail::morphologyEx(cropped, paper, cv::MORPH_CLOSE,
+                         cv::getStructuringElement(cv::MORPH_RECT, {stroke, stroke}));
     cv::Mat marks = gray(area) < .6 * paper(area - around.tl());
     for (int y = 0; y < marks.rows; ++y) {
         const double before = foldColumn(from, area.y + y), after = foldColumn(to, area.y + y);
@@ -122,7 +124,7 @@ bool printBetween(const cv::Mat &gray, const PageFold &from, const PageFold &to,
         marks.row(y).colRange(end, marks.cols).setTo(0);
     }
     cv::Mat labels, stats, centroids;
-    const int count = cv::connectedComponentsWithStats(marks, labels, stats, centroids);
+    const int count = detail::connectedComponentsWithStats(marks, labels, stats, centroids);
     const double speck = .002 * std::max(gray.cols, gray.rows);
     for (int i = 1; i < count; ++i) {
         const int width = stats.at<int>(i, cv::CC_STAT_WIDTH),

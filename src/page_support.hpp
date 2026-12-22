@@ -17,6 +17,30 @@
 #include <numeric>
 
 namespace dewarper::detail {
+bool supportBehindLabel(PaperOutline &outline, const std::vector<cv::Point2d> &clipped,
+                        const cv::Mat &gray);
+std::optional<PaperOutline> scanBedSheet(const cv::Mat &image);
+std::optional<PaperOutline> colorArtwork(const cv::Mat &image);
+std::optional<PaperOutline> framedPrint(const cv::Mat &gray);
+bool denseFramedPrint(const cv::Mat &gray);
+std::optional<PaperOutline> printedPlate(const cv::Mat &gray);
+std::optional<PaperOutline> scannedArtwork(const cv::Mat &gray);
+void protectMarginType(const cv::Mat &image, PaperOutline &paper);
+std::optional<PaperOutline> darkSheet(const cv::Mat &gray, const PageModel &model,
+                                      const DocumentEvidence &evidence);
+std::optional<PaperOutline> labeledCover(const cv::Mat &image, const cv::Mat &gray,
+                                         const PageModel &model);
+inline bool adjacentSheets(const cv::Rect2d &a, const cv::Rect2d &b) {
+    const auto adjacent = [](double x, double w, double u, double v) {
+        const double overlap = std::min(x + w, u + v) - std::max(x, u);
+        return std::min(w, v) > .55 * std::max(w, v) && std::abs(overlap) < .05 * std::min(w, v);
+    };
+    const auto aligned = [](double x, double w, double u, double v) {
+        return std::min(x + w, u + v) - std::max(x, u) > .75 * std::max(w, v);
+    };
+    return (adjacent(a.x, a.width, b.x, b.width) && aligned(a.y, a.height, b.y, b.height)) ||
+           (adjacent(a.y, a.height, b.y, b.height) && aligned(a.x, a.width, b.x, b.width));
+}
 inline std::vector<cv::Point2d> perimeter(const std::array<double, 4> &bounds, int steps) {
     const std::array<cv::Point2d, 4> corners{{{bounds[0], bounds[1]},
                                               {bounds[2], bounds[1]},
@@ -86,6 +110,32 @@ inline cv::Rect dividedCornerMark(const cv::Mat &depth, int edge) {
     return {};
 }
 
+inline bool continuousPaper(const cv::Mat &image, const cv::Mat &labels, int paper,
+                            cv::Point2d start, cv::Point2d end) {
+    if (image.type() != CV_8UC3 || labels.type() != CV_8U || labels.size() != image.size())
+        return false;
+    const double length = cv::norm(end - start);
+    if (!std::isfinite(length) || length < 64.)
+        return false;
+    const int steps = std::clamp(cvRound(length / 6.), 24, 128);
+    const int radius = std::clamp(cvRound(length / steps * .65), 2, 8);
+    const cv::Rect frame(radius, radius, image.cols - 2 * radius, image.rows - 2 * radius);
+    cv::Scalar first, previous;
+    for (int i = 0; i <= steps; ++i) {
+        const cv::Point p = start + (end - start) * (double(i) / steps);
+        if (!frame.contains(p) || labels.at<uchar>(p) != paper)
+            return false;
+        const auto color =
+            cv::mean(image(cv::Rect(p.x - radius, p.y - radius, 2 * radius + 1, 2 * radius + 1)));
+        if (!i)
+            first = previous = color;
+        for (int k = 0; k < 3; ++k)
+            if (std::abs(color[k] - previous[k]) > 9. || std::abs(color[k] - first[k]) > 36.)
+                return false;
+        previous = color;
+    }
+    return true;
+}
 inline int blankFrameInset(const cv::Mat &band, int expected) {
     if (band.type() != CV_8UC3 || expected < 4 || band.rows < expected + 10)
         return 0;
@@ -108,11 +158,27 @@ inline int blankFrameInset(const cv::Mat &band, int expected) {
     cv::Mat paper, contrast, labels, stats, centers;
     cv::GaussianBlur(gray, paper, {11, 11}, 2.);
     cv::subtract(paper, gray, contrast);
+    cv::Mat solid;
+    cv::erode(contrast.rowRange(0, missing + 6), solid, {}, {-1, -1}, 1, cv::BORDER_CONSTANT,
+              cv::Scalar::all(0));
+    if (cv::countNonZero(solid > 15))
+        return 0;
     const int count = cv::connectedComponentsWithStats(contrast > 22, labels, stats, centers);
     for (int i = 1; i < count; ++i) {
         const int *s = stats.ptr<int>(i);
-        if (s[1] <= missing + 4 && s[4] >= 6 && (s[2] > 2 || (s[0] > 0 && s[0] + s[2] < gray.cols)))
-            return 0;
+        if (s[1] > missing + 4 || s[4] < 6 ||
+            (s[2] <= 2 && (s[0] == 0 || s[0] + s[2] == gray.cols)))
+            continue;
+        if (s[4] < 10 && s[4] * 2 < s[2] * s[3] && s[4] > std::max(s[2], s[3])) {
+            const cv::Rect box(s[0], s[1], s[2], s[3]);
+            cv::Mat smooth;
+            cv::GaussianBlur(contrast(box), smooth, {3, 3}, .9);
+            double peak = 0.;
+            cv::minMaxLoc(smooth, nullptr, &peak);
+            if (peak <= 22.)
+                continue;
+        }
+        return 0;
     }
     return std::max(missing, expected) + 2;
 }
@@ -417,6 +483,42 @@ inline int clippedMusicEdge(const cv::Mat &gray, bool frame) {
             return 0;
     }
     return std::min(edge - 1, edge - first + cvRound(.16 * edge));
+}
+
+inline int clippedGutterPrint(const cv::Mat &gray) {
+    const int edge = gray.cols / 2, along = gray.rows;
+    if (gray.type() != CV_8UC1 || edge < 10 || along < 600)
+        return 0;
+    cv::Mat paper, depth;
+    const int diameter = std::max(9, cvRound(.01 * along)) | 1;
+    cv::morphologyEx(gray, paper, cv::MORPH_CLOSE,
+                     cv::getStructuringElement(cv::MORPH_RECT, {diameter, diameter}));
+    cv::subtract(paper, gray, depth);
+    cv::Mat labels, stats, centers;
+    const int count = cv::connectedComponentsWithStats((depth > 35) & (depth > .32 * paper), labels,
+                                                       stats, centers);
+    int first = edge;
+    for (int i = 1; i < count; ++i) {
+        const auto *s = stats.ptr<int>(i);
+        const int x = s[0], y = s[1], w = s[2], h = s[3];
+        if (x >= first || x < .35 * edge || x + w <= edge + .24 * w || y < .01 * along ||
+            y + h > .99 * along || w < .0022 * along || h < .0035 * along ||
+            s[4] < .000006 * along * along)
+            continue;
+        const bool glyph = h < .03 * along && w < 2.5 * h && h < 3.5 * w && s[4] > .09 * w * h &&
+                           s[4] < .84 * w * h;
+        const bool brace = h < .13 * along && h > 3.5 * w && w >= .003 * along &&
+                           s[4] > .06 * w * h && s[4] < .58 * w * h;
+        if (!glyph && !brace)
+            continue;
+        const cv::Rect mark(x, y, w, h);
+        const auto ink = labels(mark) == i;
+        const double level = cv::mean(paper(mark), ink)[0];
+        if (level < 76. || cv::mean(gray(mark), ink)[0] > .49 * level)
+            continue;
+        first = x;
+    }
+    return first < edge ? edge - first + std::max(2, cvRound(.001 * along)) : 0;
 }
 
 inline bool cutAtGutter(const cv::Mat &gray, int across) {
@@ -744,6 +846,10 @@ inline bool trimOppositeBands(const cv::Mat &gray, cv::Mat &page, nlohmann::json
     return true;
 }
 
+std::optional<DocumentFit> fitIsolatedHeading(const cv::Mat &gray, const FitCheckpoint &checkpoint);
+void fitMixedDirections(DocumentFit &fit, const cv::Mat &image, const FitCheckpoint &checkpoint);
+void refineSheetOutline(DocumentFit &fit, const cv::Mat &image, const cv::Mat &gray,
+                        std::optional<bool> crinkled, const FitCheckpoint &checkpoint);
 void alignPairedFrame(DocumentFit &fit, const cv::Mat &image, const FitCheckpoint &checkpoint);
 
 inline std::vector<cv::Point2f> pairedFrameEdge(const cv::Mat &image,

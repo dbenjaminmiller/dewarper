@@ -1,13 +1,51 @@
 #include "dewarper/document_margins.hpp"
 #include "connected_components.hpp"
+#include "gpu_analysis.hpp"
 #include "statistics.hpp"
 #include "document_analysis.hpp"
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
 #include <cmath>
+#include <set>
 #include <vector>
 
 namespace dewarper {
+bool detail::inconsistentMargin(const std::vector<cv::Point2d> &points, double height) {
+    if (points.size() < 5)
+        return false;
+    const double span = points.back().y - points.front().y;
+    double gap = .32 * span;
+    std::size_t split = 0;
+    for (std::size_t i = 2; i + 1 < points.size(); ++i) {
+        const double dy = points[i].y - points[i - 1].y;
+        if (dy > gap) {
+            split = i;
+            gap = dy;
+        }
+    }
+    if (!split)
+        return false;
+    cv::Point2d centers[2]{};
+    for (std::size_t i = 0; i < points.size(); ++i)
+        centers[i >= split] += points[i];
+    centers[0] *= 1. / split;
+    centers[1] *= 1. / (points.size() - split);
+    double xy = 0., yy = 0., xx = 0.;
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const auto p = points[i] - centers[i >= split];
+        xy += p.x * p.y;
+        yy += p.y * p.y;
+        xx += p.x * p.x;
+    }
+    if (yy <= 0.)
+        return false;
+    const auto delta = centers[1] - centers[0];
+    const double slope = xy / yy;
+    const double variance = std::max(1., (xx - slope * xy) / (points.size() - 3));
+    return std::abs(delta.x - delta.y * slope) >
+           std::max({.004 * height, .018 * delta.y, 3. * delta.y * std::sqrt(variance / yy)});
+}
+
 namespace {
 using Points = std::vector<cv::Point2d>;
 
@@ -102,14 +140,66 @@ void appendTextRow(const std::vector<cv::Rect> &row, double height, bool allow_s
                       height});
 }
 
+void excludeSideCaptions(std::vector<cv::Rect> &boxes, cv::Size size) {
+    std::vector<cv::Rect> side;
+    int maximum = 0;
+    for (const auto &b : boxes)
+        if (b.br().x < .28 * size.width || b.x > .72 * size.width) {
+            side.emplace_back(b.y, b.x, b.height, b.width);
+            maximum = std::max(maximum, b.width);
+        }
+    if (side.size() < 12 || boxes.size() - side.size() < 60)
+        return;
+    std::sort(side.begin(), side.end(), [](auto a, auto b) { return a.x < b.x; });
+    const auto columns = detail::glyphRowGroups(
+        side, size.width, [&](const cv::Rect &b) { return b.width + 2 * maximum; },
+        [](const cv::Rect &a, const cv::Rect &b) {
+            return b.x - a.br().x > 2 * std::max(a.height, b.height);
+        });
+    std::set<std::pair<int, int>> vertical;
+    for (const auto &column : columns) {
+        if (column.size() < 12)
+            continue;
+        const auto span = column.back().br().x - column.front().x;
+        if (span < .1 * size.height)
+            continue;
+        int covered = 0, end = 0;
+        std::vector<double> widths;
+        for (const auto &b : column) {
+            covered += std::max(0, b.br().x - std::max(b.x, end));
+            end = std::max(end, b.br().x);
+            widths.push_back(b.height);
+        }
+        const double width = detail::rankQuantileOrZero(widths, .5);
+        if (covered < .64 * span || span < 10 * width)
+            continue;
+        const auto center = [](cv::Rect r) { return r.y + .5 * r.height; };
+        const double first = center(column.front());
+        const double slope = (center(column.back()) - first) / span;
+        if (std::abs(slope) > .2)
+            continue;
+        const auto aligned = std::count_if(column.begin(), column.end(), [&](const auto &b) {
+            return std::abs(center(b) - first - slope * (b.x - column.front().x)) < .7 * width;
+        });
+        if (aligned < .85 * column.size())
+            continue;
+        for (const auto &b : column)
+            vertical.emplace(b.y, b.x);
+    }
+    if (!vertical.empty())
+        boxes.erase(std::remove_if(boxes.begin(), boxes.end(),
+                                   [&](auto b) { return vertical.count({b.x, b.y}); }),
+                    boxes.end());
+}
+
 std::vector<TextRow> layoutRows(const cv::Mat &gray, const cv::Mat &mask,
                                 const cv::Mat &prepared_contrast) {
     cv::Mat ink, interior, labels, statistics, centers;
     cv::compare(prepared_contrast.empty() ? detail::textContrast(gray) : prepared_contrast, 16.,
                 ink, cv::CMP_GT);
-    cv::erode(mask, interior, cv::Mat::ones(13, 13, CV_8U));
+    detail::erode(mask, interior, cv::Mat::ones(13, 13, CV_8U));
     ink.setTo(0, interior == 0);
-    const int count = cv::connectedComponentsWithStats(ink, labels, statistics, centers);
+    const int count = detail::connectedComponentsWithStats(ink, labels, statistics, centers);
     std::vector<cv::Rect> boxes;
     for (int label = 1; label < count; ++label) {
         const cv::Rect box = detail::componentBox(statistics, label);
@@ -119,6 +209,7 @@ std::vector<TextRow> layoutRows(const cv::Mat &gray, const cv::Mat &mask,
             area > box.area() * .08 && area < box.area() * .9)
             boxes.push_back(box);
     }
+    excludeSideCaptions(boxes, gray.size());
     std::sort(boxes.begin(), boxes.end(), [](auto a, auto b) { return a.x < b.x; });
     int maximum_height = 0;
     for (const auto &box : boxes)
@@ -279,33 +370,43 @@ std::vector<std::vector<std::size_t>> shortBlocks(const std::vector<TextRow> &ro
 std::vector<std::size_t> alignedRun(const std::vector<TextRow> &rows,
                                     const std::vector<std::size_t> &block, bool right_side,
                                     double row_slope, double tolerance, double minimum_span) {
+    const std::size_t n = block.size();
+    std::vector<cv::Point2d> pts(n);
+    std::vector<double> sx(n + 1, 0.), sy(n + 1, 0.), sxy(n + 1, 0.), syy(n + 1, 0.);
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto p = rowEnd(rows[block[i]], right_side);
+        pts[i] = p;
+        sx[i + 1] = sx[i] + p.x;
+        sy[i + 1] = sy[i] + p.y;
+        sxy[i + 1] = sxy[i] + p.x * p.y;
+        syy[i + 1] = syy[i] + p.y * p.y;
+    }
+    const double row_angle = std::atan(row_slope);
     std::vector<std::size_t> best;
     double best_error = 0.;
-    for (std::size_t first = 0; first + 2 < block.size(); ++first)
-        for (std::size_t last = first + 2; last < block.size(); ++last) {
+    for (std::size_t first = 0; first + 2 < n; ++first)
+        for (std::size_t last = first + 2; last < n; ++last) {
             const std::size_t count = last - first + 1;
-            if (count < best.size() ||
-                rowEnd(rows[block[last]], right_side).y - rowEnd(rows[block[first]], right_side).y <
-                    minimum_span)
+            if (count < best.size() || pts[last].y - pts[first].y < minimum_span)
                 continue;
-            cv::Point2d center(0., 0.);
-            for (std::size_t k = first; k <= last; ++k)
-                center += rowEnd(rows[block[k]], right_side) / double(count);
-            double moment = 0., spread = 0.;
-            for (std::size_t k = first; k <= last; ++k) {
-                const auto offset = rowEnd(rows[block[k]], right_side) - center;
-                moment += offset.x * offset.y;
-                spread += offset.y * offset.y;
-            }
+            const double inv = 1. / double(count);
+            const double cx = (sx[last + 1] - sx[first]) * inv;
+            const double cy = (sy[last + 1] - sy[first]) * inv;
+            const double moment = (sxy[last + 1] - sxy[first]) - count * cx * cy;
+            const double spread = (syy[last + 1] - syy[first]) - count * cy * cy;
             if (spread <= 0.)
                 continue;
             const double slope = moment / spread;
-            if (std::abs(std::atan(slope) + std::atan(row_slope)) > 6. * CV_PI / 180.)
+            if (std::abs(std::atan(slope) + row_angle) > 6. * CV_PI / 180.)
                 continue;
             double error = 0.;
             for (std::size_t k = first; k <= last; ++k) {
-                const auto offset = rowEnd(rows[block[k]], right_side) - center;
-                error = std::max(error, std::abs(offset.x - slope * offset.y));
+                const double e = std::abs((pts[k].x - cx) - slope * (pts[k].y - cy));
+                if (e > error) {
+                    error = e;
+                    if (error > tolerance)
+                        break;
+                }
             }
             if (error > tolerance || (count == best.size() && error >= best_error))
                 continue;
@@ -369,6 +470,8 @@ textBlockMarginGuides(const cv::Mat &gray, const cv::Mat &page_mask, const cv::M
                 used[i] = true;
                 points.push_back(rowEnd(rows[i], right_side));
             }
+            if (detail::inconsistentMargin(points, gray.rows))
+                continue;
             if (!primary_margin.empty() && points.size() < 12 &&
                 !consistentlySeparated(points, primary_margin))
                 continue;

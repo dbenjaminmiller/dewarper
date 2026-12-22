@@ -306,30 +306,6 @@
     ]
   },
   {
-    "component": "models",
-    "source": "third_party/models/COPYRIGHT",
-    "copy": "third_party/models/COPYRIGHT",
-    "sha256": "9b87d3412adc8e1b0fb4d0c495f95ee7b99c35af58127db0a3a5548aa8bd2eab"
-  },
-  {
-    "component": "models",
-    "source": "third_party/models/LICENSE.docaligner",
-    "copy": "third_party/models/LICENSE.docaligner",
-    "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
-  },
-  {
-    "component": "models",
-    "source": "third_party/models/LICENSE.paddleocr",
-    "copy": "third_party/models/LICENSE.paddleocr",
-    "sha256": "3840c5c0c61c294264d2dd77b8777be6ddd90121ef4e0e64abcd22edea581d6e"
-  },
-  {
-    "component": "models",
-    "copyright_sources": [
-      "third_party/models/COPYRIGHT"
-    ]
-  },
-  {
     "component": "nanosvg",
     "source": "output/dependency-sources/unpacked/wxWidgets-3.3.3/3rdparty/nanosvg/LICENSE.txt",
     "copy": "packaging/licenses/nanosvg/LICENSE.txt",

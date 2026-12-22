@@ -1,6 +1,7 @@
 #include "dewarper/page_regions.hpp"
 #include "statistics.hpp"
 #include "gpu_analysis.hpp"
+#include "staff_signal.hpp"
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
 #include <array>
@@ -135,41 +136,56 @@ bool reliableBoundary(const BoundaryFit &fit, int image_height) {
 }
 
 double foldScore(const cv::Mat &horizontal_gradient, int first_row, int last_row, int base_x,
-                 double slope, double pivot_y) {
-    std::vector<double> contrasts;
-    contrasts.reserve(last_row - first_row);
+                 double slope, double pivot_y, std::vector<double> &contrasts) {
+    contrasts.clear();
+    contrasts.reserve(static_cast<std::size_t>(std::max(0, last_row - first_row)));
     double signed_count = 0.;
     for (int y = first_row; y < last_row; ++y) {
         const int x = static_cast<int>(std::lround(base_x + slope * (y - pivot_y)));
-        const double value = horizontal_gradient.at<float>(y, x);
+        const double value = horizontal_gradient.ptr<float>(y)[x];
         contrasts.push_back(std::abs(value));
         signed_count += (value > 0.) - (value < 0.);
     }
     return detail::rankQuantileOrZero(contrasts, .15) * std::abs(signed_count) / contrasts.size();
 }
 
-int detectLocalContourFold(const cv::Mat &gray) {
+int detectLocalContourFold(const cv::Mat &gray, const cv::Mat &prepared_reduced = {}) {
     const int analysis_height = analysisHeight(gray);
     cv::Mat reduced;
-    detail::resizeArea(gray, reduced, {analysis_width, analysis_height});
-    reduced.convertTo(reduced, CV_32F);
+    if (!prepared_reduced.empty())
+        prepared_reduced.convertTo(reduced, CV_32F);
+    else {
+        detail::resizeArea(gray, reduced, {analysis_width, analysis_height});
+        reduced.convertTo(reduced, CV_32F);
+    }
     cv::GaussianBlur(reduced, reduced, {0, 0}, 2.);
+    cv::Mat base_hx, base_vy;
+    cv::Sobel(reduced, base_hx, CV_32F, 1, 0, 3, 1. / 8.);
+    cv::Sobel(reduced, base_vy, CV_32F, 0, 1, 3, 1. / 8.);
     double best_score = 1.;
     double best_fold_center = 0.;
     for (bool bottom : {false, true}) {
-        cv::Mat view, horizontal_gradient, vertical_gradient;
-        if (bottom)
-            cv::flip(reduced, view, 0);
-        else
-            view = reduced;
-        cv::Sobel(view, horizontal_gradient, CV_32F, 1, 0, 3, 1. / 8.);
-        cv::Sobel(view, vertical_gradient, CV_32F, 0, 1, 3, 1. / 8.);
+        cv::Mat horizontal_gradient, vertical_gradient;
+        if (bottom) {
+            cv::flip(base_hx, horizontal_gradient, 0);
+            cv::flip(base_vy, vertical_gradient, 0);
+            vertical_gradient = -vertical_gradient;
+        } else {
+            horizontal_gradient = base_hx;
+            vertical_gradient = base_vy;
+        }
         std::vector<BoundarySample> edge(analysis_width);
         for (int x = 180; x < 850; ++x) {
             edge[x].x = x;
             findStrongestEdge(vertical_gradient, x, 1, static_cast<int>(.32 * analysis_height), 1.,
                               edge[x].top, edge[x].top_contrast);
         }
+        struct Candidate {
+            int x;
+            double contour_y;
+            int first_row, last_row;
+        };
+        std::vector<Candidate> candidates;
         for (int candidate_x = 270; candidate_x < 760; candidate_x += 2) {
             BoundaryFit contour_fits[2];
             for (int side = 0; side < 2; ++side) {
@@ -189,21 +205,36 @@ int detectLocalContourFold(const cv::Mat &gray) {
                 contour_y > .30 * analysis_height || contour_step < 4. ||
                 contour_step > .08 * analysis_height)
                 continue;
-            const int first_row = static_cast<int>(std::lround(contour_y + .10 * analysis_height));
-            const int last_row = static_cast<int>(std::lround(.94 * analysis_height));
-            for (int slope_step = -12; slope_step <= 12; ++slope_step) {
-                const double slope = .01 * slope_step;
-                for (int offset = -8; offset <= 8; offset += 2) {
-                    const double score = foldScore(horizontal_gradient, first_row, last_row,
-                                                   candidate_x + offset, slope, contour_y);
-                    if (score > best_score) {
-                        best_score = score;
-                        best_fold_center =
-                            candidate_x + offset + slope * (.5 * analysis_height - contour_y);
+            candidates.push_back({candidate_x, contour_y,
+                                  static_cast<int>(std::lround(contour_y + .10 * analysis_height)),
+                                  static_cast<int>(std::lround(.94 * analysis_height))});
+        }
+        std::vector<std::pair<double, double>> results(candidates.size(), {1., 0.});
+        detail::parallelChunks(static_cast<int>(candidates.size()), 4, [&](int begin, int end) {
+            std::vector<double> contrasts;
+            for (int idx = begin; idx < end; ++idx) {
+                const auto &c = candidates[idx];
+                double local_best = 1., local_center = 0.;
+                for (int slope_step = -12; slope_step <= 12; ++slope_step) {
+                    const double slope = .01 * slope_step;
+                    for (int offset = -8; offset <= 8; offset += 2) {
+                        const double score = foldScore(horizontal_gradient, c.first_row, c.last_row,
+                                                       c.x + offset, slope, c.contour_y, contrasts);
+                        if (score > local_best) {
+                            local_best = score;
+                            local_center =
+                                c.x + offset + slope * (.5 * analysis_height - c.contour_y);
+                        }
                     }
                 }
+                results[idx] = {local_best, local_center};
             }
-        }
+        });
+        for (const auto &[score, center] : results)
+            if (score > best_score) {
+                best_score = score;
+                best_fold_center = center;
+            }
     }
     return static_cast<int>(std::lround(best_fold_center * gray.cols / analysis_width));
 }
@@ -275,17 +306,31 @@ std::optional<FoldSearch> searchFold(const cv::Mat &gray) {
     const int first_row = static_cast<int>(std::lround(upper + .08 * (lower - upper)));
     const int last_row = static_cast<int>(std::lround(lower - .03 * (lower - upper)));
 
-    for (int slope_step = -12; slope_step <= 12; ++slope_step) {
-        const double slope = slope_step * .01;
-        for (int x = 320; x <= 680; ++x) {
-            const double score =
-                foldScore(horizontal_gradient, first_row, last_row, x, slope, analysis_height / 2.);
-            if (score > search.score) {
-                search.score = score;
-                search.fold_x = x;
+    std::array<std::pair<double, int>, 25> slope_best;
+    slope_best.fill({0., 0});
+    detail::parallelChunks(25, 1, [&](int begin, int end) {
+        std::vector<double> contrasts;
+        for (int idx = begin; idx < end; ++idx) {
+            const int slope_step = idx - 12;
+            const double slope = slope_step * .01;
+            double best_s = 0.;
+            int best_x = 0;
+            for (int x = 320; x <= 680; ++x) {
+                const double score = foldScore(horizontal_gradient, first_row, last_row, x, slope,
+                                               analysis_height / 2., contrasts);
+                if (score > best_s) {
+                    best_s = score;
+                    best_x = x;
+                }
             }
+            slope_best[idx] = {best_s, best_x};
         }
-    }
+    });
+    for (const auto &[score, x] : slope_best)
+        if (score > search.score) {
+            search.score = score;
+            search.fold_x = x;
+        }
     return search;
 }
 
@@ -348,7 +393,7 @@ std::vector<cv::Rect> detectBoundPageRegions(const cv::Mat &gray) {
     if (implausibleSpreadShape(gray))
         return {};
     const int middle = detectLocalContourFold(gray);
-    if (middle <= 0 || middle >= gray.cols)
+    if (middle <= 0 || middle >= gray.cols || staff_signal::stavesCrossColumn(gray, middle))
         return {};
     return splitAtColumn(gray, middle);
 }

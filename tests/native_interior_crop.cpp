@@ -166,6 +166,22 @@ void scaleAndComplexity() {
     }
     require(rejected, "nonfinite polygon accepted");
 }
+void rippledEdge() {
+    Polygon polygon;
+    for (int i = 0; i <= 4600; ++i)
+        polygon.emplace_back(i / 46., (i % 2 ? 2. : 0.) + i * .0001);
+    polygon.emplace_back(100., 150.);
+    polygon.emplace_back(0., 150.);
+    const cv::Rect2d marks(10., 8., 77., 133.);
+    const cv::Size grid(160, 224);
+    const auto result = interiorCrop(polygon, .2, grid, {}, &marks);
+    require(result.grid == grid && result.precision.width < result.precision.height &&
+                result.rectangle.area() > 14550 && (result.rectangle & marks) == marks,
+            "dense torn edge lost protected content");
+    require(std::abs(result.filled_area - 14877.) < .001, "torn sheet area");
+    checkContained(polygon, result.rectangle, .2);
+}
+
 void crossedFill() {
     const Polygon overlapping{{0, 0},  {6, 0},  {6, 6}, {0, 6}, {0, 0}, {4, 0},
                               {10, 0}, {10, 6}, {4, 6}, {4, 0}, {0, 0}};
@@ -298,6 +314,7 @@ int main() {
         basicGeometry();
         exhaustiveOracle();
         scaleAndComplexity();
+        rippledEdge();
         crossedFill();
         architectureSelection();
         protectedContent();

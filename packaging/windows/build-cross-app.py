@@ -83,7 +83,7 @@ subprocess.run(
         + " -lurlmon -L" + str(SDK / "lib"),
         "-DDEWARPER_BUILD_GUI=ON",
         "-DDEWARPER_GPU=ON",
-        "-DDEWARPER_ML=ON",
+        "-DDEWARPER_ML=OFF",
         "-DBUILD_TESTING=" + ("ON" if TEST_TARGETS else "OFF"),
         *TEST_ARGUMENTS,
         "-DDEWARPER_ACKNOWLEDGMENTS_HEADER=" + str(NOTICES / "acknowledgments.hpp"),

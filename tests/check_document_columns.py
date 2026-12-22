@@ -72,8 +72,19 @@ def main():
     texture, lines = column_texture()
     results = []
     for name, bend, curved_print in [('concave', -1, False), ('flat', 0, False),
-                                     ('curved-print-flat', 0, True)]:
+                                     ('curved-print-flat', 0, True),
+                                     ('mixed-directions', 1, False),
+                                     ('inclined-title', 0, False)]:
         pixels = texture.copy()
+        if name in ('mixed-directions', 'inclined-title'):
+            rotation = cv2.getRotationMatrix2D((600, 95), -3.5, 1.)
+            pixels[:180] = cv2.warpAffine(texture[:180], rotation, (1200, 180),
+                                          borderValue=(241, 237, 221))
+        if name == 'mixed-directions':
+            strip = np.full((52, 850, 3), (241, 237, 221), np.uint8)
+            cv2.putText(strip, 'Printed for the original edition of the songs', (10, 35),
+                        cv2.FONT_HERSHEY_TRIPLEX, .94, (29, 27, 25), 2, cv2.LINE_AA)
+            pixels[330:1180, 24:76] = cv2.rotate(strip, cv2.ROTATE_90_COUNTERCLOCKWISE)
         if curved_print:
             y, x = np.indices(pixels.shape[:2], dtype=np.float32)
             shift = 45 * ((x - 600) / 600) ** 2

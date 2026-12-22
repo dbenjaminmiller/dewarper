@@ -52,8 +52,9 @@ struct NonMusicLine {
     double weight = 1.;
     std::vector<cv::Point2d> points;
 };
-std::vector<NonMusicLine>
-detectNonMusicLines(const cv::Mat &gray, const std::function<bool(cv::Point2d)> &in_music = {});
+std::vector<NonMusicLine> detectNonMusicLines(const cv::Mat &gray,
+                                              const std::function<bool(cv::Point2d)> &in_music = {},
+                                              bool include_rules = true);
 struct NonMusicFlatness {
     double bow = 0., lean = 0.;
     double support = 0.;

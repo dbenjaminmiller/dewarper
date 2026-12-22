@@ -2,6 +2,10 @@
 #include "render_cache.hpp"
 
 namespace dewarper::detail {
+bool includeFrameText(const DocumentEvidence &evidence, const cv::Mat &gray, cv::Mat &mask,
+                      const cv::Mat &blocked = {});
+int recoverFrameText(const DocumentEvidence &evidence, const cv::Mat &gray, const cv::Mat &page,
+                     cv::Mat &marks);
 cv::Mat layerPageMask(const LayerMeasurements &layers);
 cv::Mat layerContentMask(const LayerMeasurements &layers, bool include_handwriting,
                          bool assessed_blank, const PipelineCallbacks &callbacks = {});

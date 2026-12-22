@@ -450,6 +450,9 @@ void checkFacingPages() {
     auto image = spread();
     auto pages = dewarper::detectMusicPages(image);
     require(pages.size() == 2, "automatic mode missed a complete facing page");
+    const auto negative = dewarper::detectMusicPages(255 - image);
+    require(negative.size() == 2 && negative[0].size() == 12 && negative[1].size() == 12,
+            "Light rulings on dark paper changed page or staff counts");
     for (size_t p = 0; p < pages.size(); ++p) {
         require(pages[p].size() == 12, "incorrect facing-page staff count");
         for (const auto &staff : pages[p]) {

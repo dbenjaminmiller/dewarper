@@ -3,7 +3,7 @@
 %global debug_package %{nil}
 
 Name:           dewarper
-Version:        1.1.3
+Version:        1.1.4
 Release:        1%{?dist}
 Summary:        Automatic page dewarping software
 License:        0BSD AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND MIT AND MPL-2.0 AND Zlib
@@ -84,11 +84,15 @@ DESTDIR=%{buildroot} cmake --install build
 %{_datadir}/mime/packages/org.dbmiller.dewarper.xml
 
 %files -n dewarper-models
-%license third_party/models/COPYRIGHT third_party/models/LICENSE.* resources/ocr/COPYING
+%license resources/ocr/COPYING
 %dir %{_datadir}/dewarper
 %{_datadir}/dewarper/models
 
 %changelog
+* Tue Dec 22 2026 Daniel Benjamin Miller <dbmiller@dbmiller.org> - 1.1.4-1
+- Improved dewarping and cropping algorithms.
+- Improved GPU acceleration.
+
 * Fri Dec 18 2026 Daniel Benjamin Miller <dbmiller@dbmiller.org> - 1.1.3-1
 - Improved dewarping and cropping algorithms.
 

@@ -35,6 +35,56 @@ struct Scene {
     }
 };
 
+void outsideFrame() {
+    for (int scale : {1, 2}) {
+        DocumentEvidence evidence;
+        evidence.reference_boundary = "printed border";
+        for (int i = 0; i <= 20; ++i) {
+            const double x = scale * (60. + 24 * i), y = scale * (70. + 30 * i);
+            evidence.page_edges["left"].emplace_back(60. * scale, y);
+            evidence.page_edges["right"].emplace_back(540. * scale, y);
+            evidence.page_edges["top"].emplace_back(x, 70. * scale);
+            evidence.page_edges["bottom"].emplace_back(x, 670. * scale);
+        }
+        cv::Mat gray(800 * scale, 600 * scale, CV_8U, cv::Scalar(205));
+        cv::Mat page(gray.size(), CV_8U, cv::Scalar(255)),
+            marks = cv::Mat::zeros(gray.size(), CV_8U);
+        std::vector<cv::Point2d> row;
+        for (int i = 0; i < 12; ++i) {
+            const int x = (190 + 20 * i) * scale;
+            cv::rectangle(gray, {x, 712 * scale, 10 * scale, 14 * scale}, cv::Scalar(96),
+                          2 * scale);
+            row.emplace_back(x + 5 * scale, 725 * scale);
+        }
+        evidence.text_baselines.push_back(row);
+        cv::rectangle(gray, {64 * scale, 700 * scale, 58 * scale, 60 * scale}, cv::Scalar(65), -1);
+        require(recoverFrameText(evidence, gray, page, marks) == 1 && cv::countNonZero(marks) > 0 &&
+                    !cv::countNonZero(marks.colRange(0, 150 * scale)),
+                "a line of print below a frame was lost or restored edge clutter");
+        marks.setTo(0);
+        page.rowRange(680 * scale, page.rows).setTo(0);
+        require(!recoverFrameText(evidence, gray, page, marks) && !cv::countNonZero(marks),
+                "a caption on another sheet was included");
+        const cv::Mat blocked = ~page;
+        require(!includeFrameText(evidence, gray, page, blocked), "printed text crossed a fold");
+        require(includeFrameText(evidence, gray, page) &&
+                    page.at<uchar>(720 * scale, 200 * scale) &&
+                    !page.at<uchar>(740 * scale, 65 * scale),
+                "a frame hid its imprint or expanded to an unrelated object");
+        page.rowRange(680 * scale, page.rows).setTo(0);
+        cv::Mat gap = cv::Mat::zeros(gray.size(), CV_8U);
+        gap.rowRange(690 * scale, 700 * scale).setTo(255);
+        require(!includeFrameText(evidence, gray, page, gap), "a blocked strip was bridged");
+        cv::Mat separated = gray.clone();
+        separated.setTo(35, gap);
+        require(!includeFrameText(evidence, separated, page),
+                "print across a dark gutter was included");
+        for (auto &p : evidence.text_baselines.front())
+            p.y += 70 * scale;
+        require(!includeFrameText(evidence, gray, page), "a distant baseline expanded the sheet");
+    }
+}
+
 void exteriorTraceAndDetachedMarks() {
     Scene scene;
     const cv::Rect trace(60, 300, 5, 18);
@@ -569,6 +619,7 @@ void finalPageOwnership() {
 
 int main() {
     try {
+        outsideFrame();
         exteriorTraceAndDetachedMarks();
         classicCorroborationAndFrameProtection();
         detachedStampAndEdgeRule();

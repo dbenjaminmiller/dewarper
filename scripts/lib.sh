@@ -172,10 +172,10 @@ dw_configure_mac() {
         "-DOpenCV_DIR=$DW_OPENCV_DIR" "-DwxWidgets_CONFIG_EXECUTABLE=$DW_MAC_SDK/bin/wx-config"
         -DDEWARPER_ACKNOWLEDGMENTS_HEADER=)
     if [ -f "$DW_DAWN_PREFIX/share/dawn-onnxruntime/link-libraries.txt" ]; then
-        args+=(-DDEWARPER_GPU=ON -DDEWARPER_ML=ON "-DCMAKE_PREFIX_PATH=$DW_MAC_SDK;$DW_DAWN_PREFIX"
+        args+=(-DDEWARPER_GPU=ON "-DDEWARPER_ML=${DEWARPER_ML:-OFF}" "-DCMAKE_PREFIX_PATH=$DW_MAC_SDK;$DW_DAWN_PREFIX"
             -DDEWARPER_EMBED_MODELS=OFF)
     else
-        printf 'note: no Dawn and ONNX Runtime in %s: no GPU acceleration, no models. Build them with\n  DEWARPER_MACOS_ARCH=%s packaging/macos/build-primary.sh dawn-onnxruntime\n' \
+        printf 'note: no Dawn and ONNX Runtime in %s: no GPU acceleration. Build them with\n  DEWARPER_MACOS_ARCH=%s packaging/macos/build-primary.sh dawn-onnxruntime\n' \
             "$DW_DAWN_PREFIX" "$(uname -m)" >&2
         args+=(-DDEWARPER_GPU=OFF -DDEWARPER_ML=OFF "-DCMAKE_PREFIX_PATH=$DW_MAC_SDK")
     fi

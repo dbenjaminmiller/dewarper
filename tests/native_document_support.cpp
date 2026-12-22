@@ -2,6 +2,9 @@
 #include "dewarper/pipeline.hpp"
 #include "../src/geometry_math.hpp"
 #include "../src/document_analysis.hpp"
+#include "../src/document_observations.hpp"
+#include "../src/layer_sides.hpp"
+#include "../src/page_support.hpp"
 #include "../src/pipeline_internal.hpp"
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -32,6 +35,123 @@ cv::Mat spread(bool supported_right) {
             }
     return image;
 }
+void checkSheetContrast() {
+    for (const int scale : {1, 2}) {
+        cv::Mat color(1500 * scale, 1000 * scale, CV_8UC3, cv::Scalar(40, 100, 150));
+        const int x = 210 * scale, y = 335 * scale;
+        const cv::Rect page(x, y, 560 * scale, 765 * scale);
+        cv::rectangle(color, page, cv::Scalar(120, 96, 100), cv::FILLED);
+        cv::rectangle(color, {x, y + 240 * scale}, {x + 540 * scale, y + 560 * scale},
+                      cv::Scalar(15, 45, 180), cv::FILLED);
+        const std::vector<detail::Points> rows{
+            {{250. * scale, 450. * scale}, {590. * scale, 450. * scale}},
+            {{310. * scale, 720. * scale}, {610. * scale, 720. * scale}}};
+        require(detail::measuredSheet(color, rows, 0, true).empty(),
+                "A small interior panel supplied a complete sheet fit");
+        cv::Mat backed(color.size(), CV_8UC3, cv::Scalar(100, 110, 125));
+        const cv::Rect sheet(110 * scale, 190 * scale, 780 * scale, 1090 * scale);
+        cv::rectangle(backed, {110 * scale, 190 * scale}, {880 * scale, 1330 * scale},
+                      cv::Scalar(215, 227, 221), cv::FILLED);
+        cv::rectangle(backed, sheet, cv::Scalar(50, 100, 150), cv::FILLED);
+        const auto outer = detail::measuredSheet(backed, rows, 0, true);
+        require(outer.size() == 4 && cv::norm(outer[2] - sheet.br()) < 5 * scale,
+                "A backing edge displaced the bottom of the cover");
+        const auto outline = detail::measuredSheet(color, rows);
+        require(outline.size() == 4 && cv::norm(outline[0] - page.tl()) < 5 * scale &&
+                    cv::norm(outline[2] - page.br()) < 5 * scale,
+                "A sheet with several ink colors lost its outer boundary");
+        auto outside = rows;
+        outside.front().front().x = 110. * scale;
+        require(detail::measuredSheet(color, outside).empty(),
+                "A panel cut across printed lettering");
+        color.setTo(cv::Scalar(40, 100, 150));
+        cv::rectangle(color, page, cv::Scalar(58, 105, 150), cv::FILLED);
+        cv::line(color, {x + 94 * scale, y}, {x + 94 * scale, page.br().y}, cv::Scalar(8, 14, 18),
+                 5 * scale);
+        const auto soft = detail::measuredSheet(color, rows);
+        require(soft.size() == 4 && cv::norm(soft[0] - page.tl()) < 5 * scale &&
+                    cv::norm(soft[2] - page.br()) < 5 * scale,
+                "An ink rule inside the title displaced a faint paper edge");
+        require(detail::measuredSheet(color, outside).empty(),
+                "A faint panel crossed a line of type");
+        color.setTo(cv::Scalar(40, 100, 150));
+        cv::rectangle(color, {x, 0}, {page.br().x, color.rows}, cv::Scalar(120, 96, 100),
+                      cv::FILLED);
+        require(detail::measuredSheet(color, rows).empty(),
+                "Unbounded sides invented a complete sheet");
+        color.setTo(cv::Scalar(40, 100, 150));
+        const cv::Rect clipped(0, 160 * scale, 870 * scale, 1190 * scale);
+        cv::rectangle(color, clipped, cv::Scalar(150, 120, 95), cv::FILLED);
+        require(detail::measuredSheet(color, rows).empty() &&
+                    detail::measuredSheet(color, rows, 1).empty(),
+                "A partial sheet was used to infer a complete rectangle");
+        const auto visible = detail::measuredSheet(color, rows, -1);
+        require(visible.size() == 4 && visible.front().x == 0 &&
+                    cv::norm(visible[2] - clipped.br()) < 5 * scale,
+                "A visible margin of a partial sheet was discarded");
+        cv::flip(color, color, 1);
+        const auto mirrored = detail::measuredSheet(color, rows, 1);
+        require(mirrored.size() == 4 && mirrored[1].x >= color.cols - 2 * scale,
+                "A visible right margin was discarded");
+    }
+}
+
+void checkInterruptedFrame() {
+    for (const int scale : {1, 2}) {
+        detail::DocumentObservations observed;
+        auto &image = observed.analysis.image;
+        image = cv::Mat(1500 * scale, 1200 * scale, CV_8U, cv::Scalar(216));
+        const int w = image.cols, h = image.rows;
+        const int left = 160 * scale, top = 145 * scale;
+        const int right = w - left, bottom = h - top;
+        const cv::Rect frame(left, top, right - left, bottom - top);
+        cv::rectangle(image, frame, 24, 3 * scale);
+        cv::rectangle(image,
+                      frame - cv::Size(90 * scale, 90 * scale) + cv::Point(45 * scale, 45 * scale),
+                      24, 3 * scale);
+        cv::rectangle(image, {left + 95 * scale, bottom - 15 * scale, 58 * scale, 30 * scale}, 216,
+                      cv::FILLED);
+        cv::line(image, {left + 95 * scale, bottom}, {left, bottom - 95 * scale}, 24, 3 * scale);
+        observed.text = {{{.32 * w, .4 * h}, {.68 * w, .4 * h}},
+                         {{.21 * w, .5 * h}, {.79 * w, .5 * h}},
+                         {{.37 * w, .93 * h}, {.63 * w, .93 * h}}};
+        observed.rules.push_back(
+            {"rule", 1, {{double(left), double(top)}, {double(right), double(top)}}});
+        const auto detect = [&] {
+            return detail::interruptedFrame(observed, detail::strokeContrast(image));
+        };
+        const auto border = detect();
+        require(border.size() == 4 && border.at("left").front().x < left + scale,
+                "An interrupted outer frame was lost to the inner rules");
+        PageResult page;
+        page.model = PageModel(cv::Matx33d::eye(), {0, 0, 1}, w, {.5 * w, .5 * h}, 0, 0, w);
+        auto &evidence = page.evidence.emplace();
+        evidence.reference_boundary = "printed border";
+        evidence.page_edges = border;
+        cv::Mat mask = cv::Mat::zeros(image.size(), CV_8U);
+        const auto inner =
+            frame - cv::Size(100 * scale, 100 * scale) + cv::Point(50 * scale, 50 * scale);
+        mask(inner).setTo(255);
+        cv::Mat blocked(mask.size(), CV_8U, cv::Scalar(0));
+        blocked.colRange(0, left + 5 * scale).setTo(255);
+        require(detail::includePrintedFrame(page, mask, blocked) && mask.at<uchar>(h / 2, right) &&
+                    !mask.at<uchar>(h / 2, left) && !mask.at<uchar>(h / 2, right + 20 * scale),
+                "Frame recovery lost an outer rule or crossed a blocked edge");
+        image.colRange(0, left - 4 * scale).setTo(130);
+        require(detect().size() == 4, "A shadow at one side removed an interrupted border");
+        image.rowRange(bottom + 4 * scale, h).setTo(164);
+        require(detect().size() == 4, "A shaded corner hid a border supported on both axes");
+        image.colRange(0, left - 4 * scale).setTo(216);
+        image.rowRange(bottom - 70 * scale, h).setTo(216);
+        require(detect().empty(), "Three rules invented a fourth side of a frame");
+        image.setTo(130);
+        cv::rectangle(image, frame, 216, cv::FILLED);
+        cv::rectangle(image, frame, 30, 3 * scale);
+        image(cv::Rect(left + 95 * scale, bottom - 14 * scale, 55 * scale, 30 * scale)).setTo(130);
+        require(detect().empty(), "The rim of a book was mistaken for a printed border");
+    }
+}
+
 void checkAlignedTextBand() {
     using Line = std::vector<cv::Point2d>;
     const Line column{{10., 5.}, {14., 44.}, {18., 86.}, {19., 107.}, {25., 164.}, {33., 242.}};
@@ -57,6 +177,19 @@ void checkAlignedTextBand() {
             "short or narrow text cluster acquired a full-width reference");
 }
 
+void checkColumns() {
+    cv::Mat image(1400, 1230, CV_8U, cv::Scalar(235));
+    for (int x : {75, 435, 795}) {
+        cv::rectangle(image, {x, 240, 360, 940}, 25, 8);
+        for (int y = 320; y < 1120; y += 80)
+            cv::putText(image, "Full score", {x + 45, y}, cv::FONT_HERSHEY_SIMPLEX, 1.3, 25, 3);
+    }
+    cv::putText(image, "PUBLICATIONS", {290, 156}, cv::FONT_HERSHEY_SIMPLEX, 2.7, 25, 5);
+    require(fitDocumentPages(image, std::nullopt, false).size() == 1,
+            "An aligned middle column was divided between facing pages");
+    require(fitDocumentPages(image, 2, false).size() == 2,
+            "An explicit page split was overruled by column spacing");
+}
 void checkRegionFallback() {
     const cv::Mat image = spread(true);
     bool rejected_without_fallback = false;
@@ -200,6 +333,40 @@ void checkUnstableLeaf() {
                  "a document-page projection cannot cover the complete photograph";
     }
     require(failed, "two unstable leaves' failure was lost");
+}
+void checkIsolatedHeading() {
+    for (double slope : {-.045, .031}) {
+        cv::Mat page(2000, 1400, CV_8U, cv::Scalar(204));
+        const auto letter = [&](int x, int y, int height) {
+            y += cvRound((x - 700) * slope);
+            cv::line(page, {x - 6, y}, {x - 6, y + height}, 32, 2);
+            cv::line(page, {x + 6, y}, {x + 6, y + height}, 32, 2);
+            cv::line(page, {x - 6, y + height / 2}, {x + 6, y + height / 2}, 32, 2);
+        };
+        for (int x = 640; x <= 760; x += 20)
+            letter(x, 1000, 25);
+        require(!detail::fitIsolatedHeading(page, {}), "unconfirmed word provided rotation");
+        letter(690, 952, 20);
+        letter(710, 952, 20);
+        const auto fit = detail::fitIsolatedHeading(page, {});
+        require(fit.has_value(), "centered heading was missed");
+        const auto flat = fit->first.inverse(fit->second.text_baselines.back());
+        require(std::abs(detail::robustLine(flat).slope) < .004, "heading was not leveled");
+        cv::rectangle(page, {600, 935, 200, 118}, 48, 3);
+        require(!detail::fitIsolatedHeading(page, {}), "boxed stamp provided rotation");
+        page.setTo(255);
+        for (int i = 0; i < 8; ++i) {
+            const int height = i % 3 ? 26 : 39;
+            letter(200 + i * 33, 400 - height, height);
+        }
+        letter(216, 362, 13);
+        const auto title = detail::fitIsolatedHeading(page, {});
+        require(title.has_value(), "an offset title lost its baseline");
+        const auto line = title->first.inverse(title->second.text_baselines.front());
+        require(std::abs(detail::robustLine(line).slope) < .004, "an offset title tilted");
+        letter(900, 640, 25);
+        require(!detail::fitIsolatedHeading(page, {}), "a second line was ignored");
+    }
 }
 void checkSmallPrint() {
     cv::Mat page(4000, 3000, CV_8UC1, cv::Scalar(232));
@@ -500,9 +667,13 @@ int main(int argc, char **argv) {
         const auto folder = argc > 1 ? std::filesystem::path(argv[1])
                                      : std::filesystem::current_path() / "document-support";
         std::filesystem::create_directories(folder);
+        checkSheetContrast();
+        checkInterruptedFrame();
         checkAlignedTextBand();
+        checkColumns();
         checkRegionFallback();
         checkUnstableLeaf();
+        checkIsolatedHeading();
         checkSmallPrint();
         checkMarginNotes();
         checkRaggedMargins();

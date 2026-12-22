@@ -21,6 +21,339 @@ int main() {
         if (!condition)
             throw std::runtime_error(message);
     };
+    for (const int scale : {1, 2}) {
+        using dewarper::detail::scanBedSheet;
+        cv::Mat image(1400 * scale, 1000 * scale, CV_8UC3, cv::Scalar(212, 209, 204));
+        const auto fill = [&](int left, int top, int right, int bottom, const cv::Scalar &color) {
+            image(
+                cv::Rect(left * scale, top * scale, (right - left) * scale, (bottom - top) * scale))
+                .setTo(color);
+        };
+        fill(50, 0, 960, 1370, {133, 185, 219});
+        fill(350, 100, 900, 1000, {36, 48, 190});
+        auto measured = scanBedSheet(image);
+        require(measured && measured->boundary.front().y == 0. &&
+                    std::abs(measured->boundary.front().x - 50 * scale) < 3 &&
+                    std::abs(measured->boundary[256].y - 1370 * scale) < 3,
+                "An interior print displaced the sides of a scanned sheet");
+        cv::flip(image, image, -1);
+        measured = scanBedSheet(image);
+        require(measured && std::abs(measured->boundary.front().y - 30 * scale) < 3,
+                "The top margin of an inverted scan was lost");
+        fill(0, 0, 70, 1400, {120, 126, 170});
+        require(!scanBedSheet(image), "A colored margin supplied a scanner edge");
+        image.setTo(cv::Scalar::all(255));
+        fill(20, 55, 950, 1380, {110, 161, 208});
+        require(!scanBedSheet(image), "An illustration on white paper displaced the sheet");
+        image.setTo(cv::Scalar(212, 209, 204));
+        for (int y = 25; y < 1370; ++y) {
+            const int x = 89 - y / 45 + (y / 27 % 2 ? 3 : -3);
+            fill(x, y, 956, y + 1, {133, 185, 219});
+        }
+        measured = scanBedSheet(image);
+        require(measured && measured->boundary.front().x <= 88 * scale &&
+                    measured->boundary[384].x < 59 * scale,
+                "a worn spine lost the sheet");
+        fill(925, 25, 970, 1370, {212, 209, 204});
+        for (int y = 25; y < 1370; ++y)
+            fill(924, y, 956 + (y / 17 % 2 ? 5 : -5), y + 1, {133, 185, 219});
+        require(!scanBedSheet(image), "two broken sides supplied a sheet");
+        using dewarper::detail::colorArtwork;
+        image.setTo(cv::Scalar::all(12));
+        fill(28, 48, 950, 1360, {24, 20, 61});
+        fill(235, 580, 770, 803, {225, 222, 212});
+        require(!colorArtwork(image), "a paper label made a solid board into artwork");
+        for (int y = 95; y < 1330; y += 135)
+            fill(48, y, 925, y + 5, {35, 29, 155});
+        measured = colorArtwork(image);
+        require(measured && std::abs(measured->boundary.front().y - 48 * scale) < 4 &&
+                    std::abs(measured->boundary[256].x - 950 * scale) < 4 &&
+                    measured->content_boundary == measured->boundary,
+                "a light title panel displaced a dark color sheet");
+        image.setTo(cv::Scalar(215, 218, 240));
+        for (int y = 20; y < 1400; y += 70)
+            fill(0, y, 1000, y + 28, {31, 36, 102});
+        measured = colorArtwork(image);
+        require(measured && measured->boundary.front() == cv::Point2d(0., 0.) &&
+                    measured->boundary[256] == cv::Point2d(image.cols - 1., image.rows - 1.),
+                "color printing across all four sides was cut");
+        fill(0, 0, 135, 1400, {215, 218, 240});
+        require(!colorArtwork(image), "an interior design filled the scan");
+        image.setTo(cv::Scalar(36, 34, 80));
+        require(!colorArtwork(image), "a plain board became a printed cover");
+        fill(0, 0, 42, 1400, {140, 180, 211});
+        fill(0, 1310, 1000, 1400, {140, 180, 211});
+        require(!colorArtwork(image), "a plain board with two margins became an illustration");
+        for (int x = 48; x < 990; x += 27)
+            fill(x, 0, x + 8, 1310, {73, 115, 139});
+        measured = colorArtwork(image);
+        require(measured && measured->boundary.front() == cv::Point2d(0., 0.) &&
+                    measured->boundary[256] == cv::Point2d(image.cols - 1., image.rows - 1.),
+                "the surviving corner of an illustration was cut");
+    }
+    for (const int scale : {1, 2}) {
+        using dewarper::detail::framedPrint;
+        cv::Mat image(1400 * scale, 1000 * scale, CV_8U, cv::Scalar(225));
+        image(cv::Rect(20 * scale, 3 * scale, 910 * scale, 8 * scale)).setTo(15);
+        const auto line = [&](int x) {
+            cv::rectangle(image, cv::Rect(x * scale, 130 * scale, 5 * scale, 1100 * scale), 40,
+                          cv::FILLED);
+        };
+        line(94);
+        require(!framedPrint(image), "a single line became a frame");
+        line(895);
+        cv::rectangle(image, cv::Rect(62 * scale, 85 * scale, 24 * scale, 24 * scale), 40,
+                      cv::FILLED);
+        const auto measured = framedPrint(image);
+        require(measured && measured->boundary.front().y > 10 * scale &&
+                    measured->content_boundary.front().x <= 62 * scale &&
+                    measured->content_boundary[256].x >= 899 * scale,
+                "a fragmented border lost the marginal number");
+        using dewarper::detail::denseFramedPrint;
+        require(!denseFramedPrint(image), "isolated rules became an engraving");
+        auto hatch = image.clone();
+        for (int y = 130; y < 1200; y += 10)
+            cv::rectangle(hatch, cv::Rect(97 * scale, y * scale, 799 * scale, 5 * scale), 0,
+                          cv::FILLED);
+        require(denseFramedPrint(hatch), "crosshatching lost the frame");
+        image.rowRange(0, 60 * scale).setTo(225);
+        require(!framedPrint(image), "columns without a scanner edge became a plate");
+        image.setTo(224);
+        const auto box = [&](int x, int y, int w, int h, int width) {
+            cv::rectangle(image, cv::Rect(x * scale, y * scale, w * scale, h * scale), 28,
+                          width * scale);
+        };
+        box(310, 320, 414, 610, 6);
+        box(245, 1100, 485, 25, 4);
+        require(!framedPrint(image), "a single panel and caption supplied a plate");
+        box(105, 140, 162, 250, 3);
+        box(530, 5, 8, 10, 1);
+        box(560, 7, 12, 18, 1);
+        const auto plate = framedPrint(image);
+        require(plate && plate->content_boundary.front().x < 106 * scale &&
+                    plate->content_boundary.front().y <= 5 * scale &&
+                    plate->content_boundary[256].y >= 1124 * scale,
+                "the ornament or small number above the panel was cut");
+    }
+    for (const int scale : {1, 2}) {
+        using dewarper::detail::printedPlate;
+        cv::Mat image(1400 * scale, 1000 * scale, CV_8U, cv::Scalar(255));
+        image.rowRange(0, 720 * scale).setTo(0);
+        require(!printedPlate(image), "a solid block supplied a page");
+        cv::circle(image, {280 * scale, 300 * scale}, 202 * scale, 255, cv::FILLED);
+        require(!printedPlate(image), "a half page panel forced the crop");
+        image.rowRange(1310 * scale, 1390 * scale).setTo(0);
+        const auto page = printedPlate(image);
+        require(page && page->content_boundary.front().y == 0 &&
+                    page->content_boundary[256].y >= 1390 * scale - 1,
+                "a detached lower panel was lost");
+        image.setTo(0);
+        image(cv::Rect(50, 58, 8, 9)).setTo(255);
+        const auto empty = printedPlate(image);
+        require(empty && empty->content_boundary.empty(), "a speck defined a page");
+        cv::rectangle(image, cv::Rect(85 * scale, 60 * scale, 400 * scale, 1250 * scale), 255,
+                      13 * scale);
+        require(!printedPlate(image), "a single narrow white label supplied a frame");
+        cv::rectangle(image, cv::Rect(515 * scale, 60 * scale, 400 * scale, 1250 * scale), 255,
+                      13 * scale);
+        require(printedPlate(image).has_value(), "paired negative frames were cropped");
+    }
+    for (const int scale : {1, 2}) {
+        using dewarper::detail::scannedArtwork;
+        cv::Mat page(1400 * scale, 1000 * scale, CV_8U, cv::Scalar(155));
+        const auto box = [&](int x, int y, int w, int h) {
+            return cv::Rect(x * scale, y * scale, w * scale, h * scale);
+        };
+        const auto frame = box(90, 165, 820, 1100);
+        cv::rectangle(page, frame, 25, 5 * scale);
+        require(!scannedArtwork(page), "a colored border without scan margins forced a flat page");
+        page(box(24, 4, 950, 7)).setTo(40);
+        page(box(905, 87, 34, 25)).setTo(39);
+        const auto separated = scannedArtwork(page);
+        require(separated && separated->boundary.front().y > 11 * scale &&
+                    separated->content_boundary.front().y <= 87 * scale &&
+                    separated->content_boundary[128].x >= 939 * scale - 1,
+                "the scanner strip or the price was misclassified");
+        cv::rectangle(page, box(82, 7, 836, 1260), 23, 5 * scale);
+        const auto attached = scannedArtwork(page);
+        require(attached && attached->boundary.front().y == 0.,
+                "a printed frame touching the rim was cut");
+        page.colRange(0, 23 * scale).setTo(20);
+        require(!scannedArtwork(page), "a dark binding counted as a clean margin");
+        page.setTo(255);
+        const auto label = box(300, 500, 400, 420);
+        page(label).setTo(0);
+        require(!scannedArtwork(page), "a solid block became an illustration");
+        page(box(320, 638, 360, 262)).setTo(255);
+        const auto plate = scannedArtwork(page);
+        require(plate && plate->content_boundary.front().x == label.x &&
+                    plate->content_boundary.front().y == label.y,
+                "the bookplate was cut");
+        page(box(185, 130, 550, 35)).setTo(0);
+        require(!scannedArtwork(page), "detached text was discarded around a small panel");
+    }
+    for (const int scale : {1, 2}) {
+        cv::Mat image(1400 * scale, 1100 * scale, CV_8UC3, cv::Scalar(105, 145, 180));
+        dewarper::PaperOutline sheet;
+        sheet.boundary = dewarper::detail::perimeter(
+            {50. * scale, 100. * scale, 1050. * scale, 1300. * scale}, 8);
+        const cv::Scalar pigment(28, 35, 124);
+        for (int x = 220; x < 850; x += 50)
+            cv::rectangle(image, cv::Rect(x * scale, 570 * scale, 20 * scale, 100 * scale), pigment,
+                          cv::FILLED);
+        for (int x : {130, 155, 180}) {
+            cv::rectangle(image, cv::Rect(x * scale, 97 * scale, 13 * scale, 25 * scale), pigment,
+                          cv::FILLED);
+            auto trial = sheet;
+            dewarper::detail::protectMarginType(image, trial);
+            if (x < 180)
+                require(!trial.diagnostics.contains("margin_type"),
+                        "isolated color spots enlarged the crop");
+            else
+                require(trial.diagnostics.at("margin_type").size() == 3,
+                        "repeated color lettering at the paper edge disappeared");
+        }
+        image.rowRange(400 * scale, 800 * scale).setTo(cv::Scalar(105, 145, 180));
+        dewarper::detail::protectMarginType(image, sheet);
+        require(!sheet.diagnostics.contains("margin_type"), "edge marks without matching print");
+    }
+    {
+        using dewarper::detail::perimeter;
+        using dewarper::detail::supportBehindLabel;
+        dewarper::PaperOutline outline;
+        outline.boundary = perimeter({90., 5., 1110., 1690.}, 4);
+        const auto strip = perimeter({430., 5., 770., 1690.}, 4);
+        cv::Mat page(1700, 1200, CV_8U, cv::Scalar(16));
+        page(cv::Rect(155, 380, 890, 1100)).setTo(95);
+        const cv::Rect slip(380, 700, 440, 310);
+        page(slip).setTo(195);
+        require(!supportBehindLabel(outline, strip, page), "blank field replaced the folds");
+        cv::putText(page, "Music", {430, 855}, cv::FONT_HERSHEY_SIMPLEX, 2., 25, 6);
+        const auto wide = perimeter({190., 5., 1010., 1690.}, 4);
+        require(!supportBehindLabel(outline, wide, page), "full leaf treated as an inset");
+        auto recovered = outline;
+        require(supportBehindLabel(recovered, strip, page) &&
+                    recovered.diagnostics.contains("label_on_backing") &&
+                    !recovered.content_boundary.empty(),
+                "folds on a label hid its backing");
+        page.setTo(16);
+        page(slip).setTo(195);
+        cv::putText(page, "Music", {430, 855}, cv::FONT_HERSHEY_SIMPLEX, 2., 25, 6);
+        require(!supportBehindLabel(outline, strip, page), "loose label acquired a backing");
+        outline.diagnostics["target_paper_on_sheet"] = .08;
+        require(supportBehindLabel(outline, strip, page), "sheet lost to inset folds");
+        require(!supportBehindLabel(outline, wide, page), "gutter on a broad sheet was ignored");
+    }
+    {
+        using dewarper::detail::adjacentSheets;
+        const cv::Rect2d leaf(0., 0., 400., 600.);
+        require(adjacentSheets(leaf, {395., 2., 410., 610.}), "a gutter was taken for the page");
+        require(adjacentSheets({0., 598., 405., 594.}, leaf), "a turned pair was intersected");
+        require(!adjacentSheets(leaf, {18., 0., 372., 598.}), "overlapping sheets were separated");
+        require(!adjacentSheets(leaf, {20., 604., 320., 60.}),
+                "a narrow strip became a facing leaf");
+    }
+    {
+        using dewarper::detail::darkSheet;
+        dewarper::PageModel model(cv::Matx33d::eye(), {0., 0., 1.}, 1200., {600., 850.}, 0., 0.,
+                                  1200.);
+        cv::Mat page(1700, 1200, CV_8U, cv::Scalar(186));
+        dewarper::DocumentEvidence evidence;
+        evidence.reference_boundary = "paper edges";
+        auto &edges = evidence.physical_page_edges;
+        for (int i = 0; i <= 40; ++i) {
+            edges["left"].emplace_back(150, 150 + 35 * i);
+            edges["right"].emplace_back(1050, 150 + 35 * i);
+            edges["top"].emplace_back(150 + 22.5 * i, 150);
+            edges["bottom"].emplace_back(150 + 22.5 * i, 1550);
+        }
+        page(cv::Rect(150, 150, 901, 1401)).setTo(42);
+        for (int y : {350, 610, 1100}) {
+            cv::putText(page, "TITLE", {340, y}, cv::FONT_HERSHEY_SIMPLEX, 2., 214, 4);
+            evidence.text_baselines.push_back(
+                {{350., double(y)}, {440., double(y)}, {500., double(y)}});
+        }
+        require(bool(darkSheet(page, model, evidence)), "light print lost its dark sheet");
+        evidence.text_baselines.back().back().x = 1090.;
+        require(!darkSheet(page, model, evidence), "measured sheet cut through the title");
+        evidence.text_baselines.back().back().x = 500.;
+        page.setTo(42);
+        require(!darkSheet(page, model, evidence), "an internal frame became a paper edge");
+    }
+    {
+        using dewarper::detail::labeledCover;
+        dewarper::PageModel model(cv::Matx33d::eye(), {0., 0., 1.}, 1200., {600., 850.}, 0., 0.,
+                                  1200.);
+        cv::Mat page(1700, 1200, CV_8UC3, cv::Scalar(15, 15, 15));
+        const cv::Rect cloth(135, 160, 920, 1400), slip(350, 1020, 500, 375);
+        cv::RNG noise(4384);
+        auto fabric = page(cloth);
+        noise.fill(fabric, cv::RNG::UNIFORM, cv::Scalar(17, 23, 35), cv::Scalar(32, 47, 64));
+        const auto detect = [&] {
+            cv::Mat gray;
+            cv::cvtColor(page, gray, cv::COLOR_BGR2GRAY);
+            return labeledCover(page, gray, model);
+        };
+        const auto print = [&](const char *s, cv::Point p, cv::Scalar ink) {
+            cv::putText(page, s, p, cv::FONT_HERSHEY_SIMPLEX, 1.65, ink, 4);
+        };
+        const auto label = [&](cv::Scalar color) {
+            page(slip).setTo(color);
+            print("PARTS", {425, 1160}, cv::Scalar::all(22));
+        };
+        const cv::Scalar gilt(20, 152, 225);
+        label({76, 136, 181});
+        require(!detect(), "a loose printed slip was treated as a book");
+        print("STRINGS", {758, 340}, gilt);
+        require(!detect(), "one stray line established a binding");
+        print("ORCHESTRAL SUITE", {265, 865}, gilt);
+        const auto cover = detect();
+        require(bool(cover), "the faded label hid the cover title");
+        for (const auto &outline : {cover->boundary, cover->content_boundary}) {
+            std::vector<cv::Point> pixels;
+            for (const auto &p : outline)
+                pixels.emplace_back(cvRound(p.x), cvRound(p.y));
+            const auto box = cv::boundingRect(pixels);
+            require(box.x < 265 && box.y < 305 && box.br().x > 952 && box.br().y >= slip.br().y,
+                    "part of the lettering or the notice was clipped");
+            require((box & cloth) == box, "the binding extended into the background");
+        }
+        label({228, 234, 237});
+        require(bool(detect()), "a white printed label hid the title");
+        page(slip).setTo(cv::Scalar::all(220));
+        require(!detect(), "an unmarked highlight was used as a printed slip");
+        page(slip).setTo(cv::Scalar::all(20));
+        require(!detect(), "isolated lettering was treated as a labeled book");
+    }
+    {
+        using dewarper::detail::continuousPaper;
+        cv::Mat page(180, 480, CV_8UC3), labels(180, 480, CV_8U, cv::Scalar(2));
+        for (int x = 0; x < page.cols; ++x)
+            page.col(x).setTo(cv::Scalar(150, 170, 200) - cv::Scalar::all(x / 14.));
+        require(continuousPaper(page, labels, 2, {20, 90}, {450, 90}),
+                "a smooth shadow stopped the page");
+        labels.colRange(300, 340).setTo(3);
+        require(!continuousPaper(page, labels, 2, {450, 90}, {20, 90}),
+                "paper extended beyond a known boundary");
+        labels.setTo(2);
+        page.colRange(115, 480) -= cv::Scalar(0, 0, 27);
+        require(!continuousPaper(page, labels, 2, {20, 90}, {450, 90}),
+                "a color transition was mistaken for a shadow");
+    }
+    {
+        using dewarper::detail::clippedGutterPrint;
+        for (const int s : {1, 2, 3}) {
+            cv::Mat strip(1500 * s, 52 * s, CV_8U);
+            for (int x = 0; x < strip.cols; ++x)
+                strip.col(x).setTo(100 + 80. * x / strip.cols);
+            cv::rectangle(strip, {2 * s, 270 * s, 12 * s, 19 * s}, 16, cv::FILLED);
+            cv::circle(strip, {26 * s, 540 * s}, s, 16, cv::FILLED);
+            require(!clippedGutterPrint(strip), "shadow or facing print moved the crop");
+            cv::ellipse(strip, {28 * s, 650 * s}, {5 * s, 7 * s}, 0., 50., 310., 20, 2 * s);
+            const auto add = clippedGutterPrint(strip);
+            require(add >= 4 * s && add < 9 * s, "a gutter label was cut");
+        }
+    }
     {
         using dewarper::detail::cutAtGutter;
         cv::Mat strip(1410, 91, CV_8U, cv::Scalar(224));
@@ -100,6 +433,16 @@ int main() {
             band.col(x).rowRange(0, (x - 200) * 48 / 1799).setTo(cv::Scalar::all(255));
         require(blankFrameInset(band, 48) == 50, "unsampled corner remained on blank paper");
         require(!blankFrameInset(band, 32), "a white page boundary replaced sensor evidence");
+        cv::Mat crease = band.clone();
+        for (const auto p : std::array<cv::Point, 6>{
+                 {{280, 22}, {281, 22}, {282, 22}, {283, 22}, {283, 21}, {284, 20}}})
+            crease.at<cv::Vec3b>(p) -= cv::Vec3b(32, 32, 32);
+        require(blankFrameInset(crease, 48) == 50, "weak scattered grain held the crop open");
+        cv::line(crease, {310, 27}, {316, 21}, cv::Scalar(75, 89, 118), 1);
+        require(!blankFrameInset(crease, 48), "a short ink stroke was removed");
+        cv::Mat dotted = band.clone();
+        cv::circle(dotted, {170, 20}, 2, cv::Scalar(80, 94, 123), cv::FILLED);
+        require(!blankFrameInset(dotted, 48), "a faint dot was removed");
         cv::line(band, {350, 27}, {360, 18}, cv::Scalar(55, 71, 93), 2);
         require(!blankFrameInset(band, 48), "a sloped edge clipped a pencil mark");
     }

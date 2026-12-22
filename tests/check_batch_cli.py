@@ -237,14 +237,15 @@ pages = OUT/'in-unloaded'
 pages.mkdir()
 for name in ('first.tif', 'second.tif'):
     shutil.copy(page, pages/name)
-for models, told in ((OUT/'no-models', 1), ('', 0)):
+for case, models, told in (('missing', OUT/'no-models', int(os.environ.get('DEWARPER_ML', '1'))),
+                           ('carried', '', 0)):
     environment = {**os.environ, 'DEWARPER_MODELS': str(models)}
     single = subprocess.run([str(AUTODEWARP), '--non-crinkled', '--auto-crop-tight',
-                             str(pages/'first.tif'), str(OUT/f'unloaded-{told}.tif')],
+                             str(pages/'first.tif'), str(OUT/f'unloaded-{case}.tif')],
                             capture_output=True, text=True, env=environment)
     assert single.returncode == 0 and single.stderr.count(unloaded) == told, single.stderr
     result = subprocess.run([str(BATCH), '--non-crinkled', '--auto-crop-tight', '--output-dir',
-                             OUT/f'unloaded-{told}', pages/'first.tif', pages/'second.tif'],
+                             OUT/f'unloaded-{case}', pages/'first.tif', pages/'second.tif'],
                             capture_output=True, text=True, env=environment)
     assert result.returncode == 0 and result.stderr.count(unloaded) == told, result.stderr
 

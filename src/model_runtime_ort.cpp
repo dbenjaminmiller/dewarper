@@ -70,6 +70,7 @@ struct Source {
 Ort::SessionOptions sessionOptions() {
     environment();
     Ort::SessionOptions options;
+    options.DisableCpuMemArena();
     options.SetIntraOpNumThreads(1);
     options.SetInterOpNumThreads(1);
     options.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
@@ -284,6 +285,7 @@ class OrtNetwork final : public Network {
                  std::to_string(reinterpret_cast<std::uintptr_t>(device.instance))},
                 {"webgpuDevice", std::to_string(reinterpret_cast<std::uintptr_t>(device.device))},
             };
+            options.AddConfigEntry("ep.webgpuexecutionprovider.storageBufferCacheMode", "disabled");
             options.AppendExecutionProvider("WebGPU", provider);
             auto session = open(source_, options);
             auto signature = signatureOf(session);

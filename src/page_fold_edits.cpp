@@ -311,7 +311,44 @@ std::vector<BoundingFold> automaticBounds(const Document &document, const PageRe
                 }
                 return false;
             };
-            if (std::any_of(lines.begin(), lines.end(), crossed)) {
+            const auto through_frame = [&] {
+                const auto &edges = fit.evidence->page_edges;
+                const auto outer = edges.find(side > 0 ? "left" : "right");
+                if (edges.size() != 4 || outer == edges.end() || outer->second.size() < 24)
+                    return false;
+                const auto &points = outer->second;
+                if (std::abs(points.back().y - points.front().y) < .4 * analysis.height)
+                    return false;
+                const auto beyond = [&](const auto &p) {
+                    const double d = -side * fold.offset(p);
+                    return d > .003 * analysis.width && d < .07 * analysis.width;
+                };
+                if (std::count_if(points.begin(), points.end(), beyond) < .75 * points.size())
+                    return false;
+                int crossings = 0;
+                for (const auto *key : {"top", "bottom"}) {
+                    const auto rule = edges.find(key);
+                    if (rule == edges.end() || rule->second.size() < 24)
+                        return false;
+                    const auto &a = rule->second.front(), &b = rule->second.back();
+                    if (std::abs(b.x - a.x) < .4 * analysis.width)
+                        return false;
+                    if ((beyond(a) || beyond(b)) && fold.offset(a) * fold.offset(b) < 0.) {
+                        ++crossings;
+                        continue;
+                    }
+                    const auto &tip = side > 0 ? a : b;
+                    const auto &end =
+                        std::abs(points.front().y - tip.y) < std::abs(points.back().y - tip.y)
+                            ? points.front()
+                            : points.back();
+                    if (!beyond(end) || std::abs(end.x - tip.x) > .13 * analysis.width ||
+                        std::abs(end.y - tip.y) > .035 * analysis.height)
+                        return false;
+                }
+                return crossings > 0;
+            };
+            if (through_frame() || std::any_of(lines.begin(), lines.end(), crossed)) {
                 side = 0;
                 entry["bounds_page"] = false;
                 entry["ownership_rejection"] = "intersects the corner of a printed border";

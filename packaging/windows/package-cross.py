@@ -188,6 +188,8 @@ def main():
                 "src/gui/background_job.hpp",
                 "include/dewarper/pipeline.hpp",
                 "src/pipeline.cpp",
+                "src/pipeline_output.cpp",
+                "src/pipeline_layer_crop.cpp",
                 "src/session.cpp",
                 "COPYING",
             )

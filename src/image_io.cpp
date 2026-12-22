@@ -62,6 +62,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <chrono>
+#include <map>
 
 namespace dewarper {
 namespace {
@@ -133,9 +134,29 @@ void setOutputLayout(TIFF *tiff, cv::Size size, int channels) {
     TIFFSetField(tiff, TIFFTAG_PREDICTOR, PREDICTOR_HORIZONTAL);
 }
 
+void setBilevelLayout(TIFF *tiff, cv::Size size) {
+    TIFFSetField(tiff, TIFFTAG_IMAGEWIDTH, size.width);
+    TIFFSetField(tiff, TIFFTAG_IMAGELENGTH, size.height);
+    TIFFSetField(tiff, TIFFTAG_SAMPLESPERPIXEL, 1);
+    TIFFSetField(tiff, TIFFTAG_BITSPERSAMPLE, 1);
+    TIFFSetField(tiff, TIFFTAG_ORIENTATION, ORIENTATION_TOPLEFT);
+    TIFFSetField(tiff, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
+    TIFFSetField(tiff, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_MINISWHITE);
+    TIFFSetField(tiff, TIFFTAG_FILLORDER, FILLORDER_MSB2LSB);
+    TIFFSetField(tiff, TIFFTAG_COMPRESSION, COMPRESSION_CCITTFAX4);
+    TIFFSetField(tiff, TIFFTAG_ROWSPERSTRIP, size.height);
+}
+
 class StripEncoder {
   public:
-    StripEncoder(cv::Size size, int channels, uint32_t rows_per_strip, const char *mode) {
+    StripEncoder(cv::Size size, int channels, uint32_t rows_per_strip, const char *mode)
+        : StripEncoder(
+              [&](TIFF *handle) {
+                  setOutputLayout(handle, size, channels);
+                  TIFFSetField(handle, TIFFTAG_ROWSPERSTRIP, rows_per_strip);
+              },
+              mode) {}
+    StripEncoder(const std::function<void(TIFF *)> &layout, const char *mode) {
 #ifdef TIFFLIB_MAJOR_VERSION
         auto *handle = TIFFClientOpenExt("strips", mode, &sink_, read, write, seek, close, fileSize,
                                          map, unmap, quietOptions().get());
@@ -146,8 +167,7 @@ class StripEncoder {
         if (!handle)
             throw Error("cannot start TIFF compression");
         tiff_.reset(handle);
-        setOutputLayout(handle, size, channels);
-        TIFFSetField(handle, TIFFTAG_ROWSPERSTRIP, rows_per_strip);
+        layout(handle);
     }
     std::vector<unsigned char> encode(uint32_t index, const cv::Mat &rgb) {
         std::vector<unsigned char> bytes;
@@ -262,13 +282,16 @@ Alpha directoryAlpha(TIFF *tiff) {
 cv::Mat eightBitSamples(const cv::Mat &sixteen_bit) {
     cv::Mat eight_bit(sixteen_bit.size(), CV_MAKETYPE(CV_8U, sixteen_bit.channels()));
     const double scale = 1 / 257.;
-    for (int y = 0; y < sixteen_bit.rows; ++y) {
-        const auto *source = sixteen_bit.ptr<std::uint16_t>(y);
-        auto *destination = eight_bit.ptr<unsigned char>(y);
-        for (int x = 0; x < sixteen_bit.cols * sixteen_bit.channels(); ++x)
-            destination[x] = static_cast<unsigned char>(
-                std::clamp(static_cast<double>(source[x]) * scale, 0., 255.));
-    }
+    const int cols_ch = sixteen_bit.cols * sixteen_bit.channels();
+    detail::parallelChunks(sixteen_bit.rows, 64, [&](int begin, int end) {
+        for (int y = begin; y < end; ++y) {
+            const auto *source = sixteen_bit.ptr<std::uint16_t>(y);
+            auto *destination = eight_bit.ptr<unsigned char>(y);
+            for (int x = 0; x < cols_ch; ++x)
+                destination[x] = static_cast<unsigned char>(
+                    std::clamp(static_cast<double>(source[x]) * scale, 0., 255.));
+        }
+    });
     return eight_bit;
 }
 
@@ -401,17 +424,19 @@ cv::Mat decodeTiffFrame(const std::filesystem::path &path, std::size_t source_fr
             return {};
         bgr.create(static_cast<int>(height), static_cast<int>(width), CV_8UC3);
         const bool associated = alpha != Alpha::Unassociated || photometric == PHOTOMETRIC_RGB;
-        for (uint32_t y = 0; y < height; ++y) {
-            const uint32_t *source = raster.data() + static_cast<std::size_t>(y) * width;
-            auto *destination = bgr.ptr<cv::Vec3b>(static_cast<int>(y));
-            for (uint32_t x = 0; x < width; ++x) {
-                const auto pixel = source[x];
-                const unsigned int opacity = TIFFGetA(pixel);
-                destination[x] = cv::Vec3b(onWhite(TIFFGetB(pixel), opacity, associated),
-                                           onWhite(TIFFGetG(pixel), opacity, associated),
-                                           onWhite(TIFFGetR(pixel), opacity, associated));
+        detail::parallelChunks(static_cast<int>(height), 64, [&](int begin, int end) {
+            for (int y = begin; y < end; ++y) {
+                const uint32_t *source = raster.data() + static_cast<std::size_t>(y) * width;
+                auto *destination = bgr.ptr<cv::Vec3b>(y);
+                for (uint32_t x = 0; x < width; ++x) {
+                    const auto pixel = source[x];
+                    const unsigned int opacity = TIFFGetA(pixel);
+                    destination[x] = cv::Vec3b(onWhite(TIFFGetB(pixel), opacity, associated),
+                                               onWhite(TIFFGetG(pixel), opacity, associated),
+                                               onWhite(TIFFGetR(pixel), opacity, associated));
+                }
             }
-        }
+        });
     }
     orientation = tiff_orientation;
     if (has_resolution &&
@@ -721,7 +746,56 @@ cv::Mat normalizeToEightBitBgr(const cv::Mat &input) {
         eight_bit = input;
     else if (input.depth() == CV_16U)
         eight_bit = eightBitSamples(input);
-    else {
+    else if (input.depth() == CV_32F) {
+        const int cols_ch = input.cols * input.channels();
+        constexpr int kChunk = 64;
+        const int chunks = (input.rows + kChunk - 1) / kChunk;
+        std::vector<double> lows(chunks, std::numeric_limits<double>::infinity());
+        std::vector<double> highs(chunks, -std::numeric_limits<double>::infinity());
+        detail::parallelTasks(chunks, [&](int idx) {
+            const int begin = idx * kChunk, end = std::min(input.rows, begin + kChunk);
+            double lo = std::numeric_limits<double>::infinity(), hi = -lo;
+            for (int y = begin; y < end; ++y) {
+                const float *row = input.ptr<float>(y);
+                for (int x = 0; x < cols_ch; ++x) {
+                    const double pixel = row[x];
+                    if (std::isfinite(pixel)) {
+                        lo = std::min(lo, pixel);
+                        hi = std::max(hi, pixel);
+                    }
+                }
+            }
+            lows[idx] = lo;
+            highs[idx] = hi;
+        });
+        double low = std::numeric_limits<double>::infinity(), high = -low;
+        for (int idx = 0; idx < chunks; ++idx) {
+            low = std::min(low, lows[idx]);
+            high = std::max(high, highs[idx]);
+        }
+        if (!std::isfinite(low))
+            throw Error("image contains no finite pixel values");
+        double scale = 1, offset = 0;
+        if (low >= 0 && high <= 1)
+            scale = 255;
+        else if (low < 0 || high > 255) {
+            scale = 255 / std::max(high - low, 1e-12);
+            offset = -low * scale;
+        }
+        eight_bit.create(input.size(), CV_MAKETYPE(CV_8U, input.channels()));
+        detail::parallelChunks(input.rows, 64, [&](int begin, int end) {
+            for (int y = begin; y < end; ++y) {
+                const float *src = input.ptr<float>(y);
+                auto *dst = eight_bit.ptr<unsigned char>(y);
+                for (int x = 0; x < cols_ch; ++x) {
+                    double pixel = static_cast<double>(src[x]) * scale + offset;
+                    if (std::isnan(pixel))
+                        pixel = 0;
+                    dst[x] = static_cast<unsigned char>(std::clamp(pixel, 0., 255.));
+                }
+            }
+        });
+    } else {
         cv::Mat values;
         input.convertTo(values, CV_64F);
         double low = std::numeric_limits<double>::infinity(), high = -low;
@@ -894,6 +968,18 @@ bool SourceInspection::matches(const std::filesystem::path &path) const {
     }
 }
 
+std::optional<PageOrientation> SourceInspection::orientation(std::size_t frame) const {
+    std::lock_guard<std::mutex> lock(orientations_mutex_);
+    const auto found = orientations_.find(frame);
+    return found == orientations_.end() ? std::nullopt : std::optional(found->second);
+}
+
+void SourceInspection::keepOrientation(std::size_t frame,
+                                       const PageOrientation &orientation) const {
+    std::lock_guard<std::mutex> lock(orientations_mutex_);
+    orientations_[frame] = orientation;
+}
+
 std::shared_ptr<const SourceInspection> inspectImageSource(const std::filesystem::path &path,
                                                            bool ignore_thumbnails) {
     constexpr int attempts = 3;
@@ -939,6 +1025,26 @@ void keepLargeBlocksMapped() {
 #endif
 }
 
+namespace {
+void turnTo(InputImage &image, int quarter_turns) {
+    image.automatic_quarter_turns = quarter_turns;
+    applyQuarterTurn(image.bgr, quarter_turns);
+    if (quarter_turns % 2 != 0)
+        std::swap(image.metadata.x_dpi, image.metadata.y_dpi);
+}
+} // namespace
+
+void turnUpright(InputImage &image, std::size_t source_frame, const SourceInspection *inspection) {
+    auto found = inspection ? inspection->orientation(source_frame) : std::nullopt;
+    if (!found) {
+        found = detectOrientation(image.bgr);
+        if (inspection)
+            inspection->keepOrientation(source_frame, *found);
+    }
+    image.script = found->script;
+    turnTo(image, found->quarter_turns);
+}
+
 InputImage readImage(const std::filesystem::path &path, std::size_t source_frame,
                      std::optional<int> quarter_turns, const SourceInspection *inspection,
                      const std::function<void()> &checkpoint) {
@@ -967,16 +1073,10 @@ InputImage readImage(const std::filesystem::path &path, std::size_t source_frame
         if (orientation >= 5 && orientation <= 8)
             std::swap(result.metadata.x_dpi, result.metadata.y_dpi);
         check();
-        if (quarter_turns) {
-            result.automatic_quarter_turns = *quarter_turns;
-        } else {
-            const auto found = detectOrientation(result.bgr);
-            result.automatic_quarter_turns = found.quarter_turns;
-            result.script = found.script;
-        }
-        applyQuarterTurn(result.bgr, result.automatic_quarter_turns);
-        if (result.automatic_quarter_turns % 2 != 0)
-            std::swap(result.metadata.x_dpi, result.metadata.y_dpi);
+        if (quarter_turns)
+            turnTo(result, *quarter_turns);
+        else
+            turnUpright(result, source_frame, reuse_inspection ? inspection : nullptr);
         check();
         if (detail::sourceStamp(path) != decoded_stamp)
             throw SourceChanged(Message("source image changed while it was decoded"));
@@ -1591,5 +1691,381 @@ void writeTiff(const std::filesystem::path &path, const cv::Mat &bgr,
     writeTiffRows(
         path, bgr.size(), metadata,
         [&](int row, int count) { return bgr.rowRange(row, row + count); }, bgr.channels());
+}
+namespace {
+std::uint16_t exifWord(const unsigned char *raw, bool little) {
+    return little ? std::uint16_t(raw[0] | raw[1] << 8) : std::uint16_t(raw[0] << 8 | raw[1]);
+}
+std::uint32_t exifLong(const unsigned char *raw, bool little) {
+    return little ? std::uint32_t(raw[0]) | std::uint32_t(raw[1]) << 8 |
+                        std::uint32_t(raw[2]) << 16 | std::uint32_t(raw[3]) << 24
+                  : std::uint32_t(raw[0]) << 24 | std::uint32_t(raw[1]) << 16 |
+                        std::uint32_t(raw[2]) << 8 | std::uint32_t(raw[3]);
+}
+class ExifDirectory {
+  public:
+    using Read = std::function<bool(std::uint64_t, std::size_t, unsigned char *)>;
+    struct Entry {
+        std::uint16_t type = 0;
+        std::uint32_t count = 0;
+        std::uint64_t data = 0;
+    };
+
+    ExifDirectory(Read read, std::uint64_t offset, std::uint64_t base, bool little)
+        : read_(std::move(read)), base_(base), little_(little) {
+        unsigned char count[2];
+        if (!read_(offset, 2, count))
+            return;
+        for (unsigned i = 0, n = word(count); i < n && i < 1024; ++i) {
+            unsigned char raw[12];
+            if (!read_(offset + 2 + 12 * std::uint64_t(i), 12, raw))
+                return;
+            Entry entry{word(raw + 2), longword(raw + 4), 0};
+            const auto bytes = std::uint64_t(typeSize(entry.type)) * entry.count;
+            entry.data =
+                bytes <= 4 ? offset + 2 + 12 * std::uint64_t(i) + 8 : base_ + longword(raw + 8);
+            entries_.emplace(word(raw), entry);
+        }
+    }
+    const Entry *find(std::uint16_t tag) const {
+        const auto found = entries_.find(tag);
+        return found == entries_.end() ? nullptr : &found->second;
+    }
+    std::optional<double> number(std::uint16_t tag, std::uint32_t index = 0) const {
+        const auto *entry = find(tag);
+        if (!entry || index >= entry->count || !typeSize(entry->type))
+            return std::nullopt;
+        const auto size = typeSize(entry->type);
+        unsigned char raw[8];
+        if (!read_(entry->data + std::uint64_t(size) * index, size, raw))
+            return std::nullopt;
+        double value;
+        switch (entry->type) {
+        case 1:
+        case 7:
+            value = raw[0];
+            break;
+        case 6:
+            value = static_cast<std::int8_t>(raw[0]);
+            break;
+        case 3:
+            value = word(raw);
+            break;
+        case 8:
+            value = static_cast<std::int16_t>(word(raw));
+            break;
+        case 4:
+            value = longword(raw);
+            break;
+        case 9:
+            value = static_cast<std::int32_t>(longword(raw));
+            break;
+        case 5:
+            value = double(longword(raw)) / longword(raw + 4);
+            break;
+        case 10:
+            value = double(static_cast<std::int32_t>(longword(raw))) /
+                    static_cast<std::int32_t>(longword(raw + 4));
+            break;
+        default:
+            return std::nullopt;
+        }
+        return std::isfinite(value) ? std::optional(value) : std::nullopt;
+    }
+    std::string text(std::uint16_t tag) const {
+        const auto *entry = find(tag);
+        if (!entry || entry->type != 2 || entry->count > 4096)
+            return {};
+        std::string value(entry->count, '\0');
+        if (!read_(entry->data, value.size(), reinterpret_cast<unsigned char *>(value.data())))
+            return {};
+        value.erase(std::find(value.begin(), value.end(), '\0'), value.end());
+        while (!value.empty() && value.back() == ' ')
+            value.pop_back();
+        return value;
+    }
+    std::optional<std::uint64_t> offset(std::uint16_t tag) const {
+        if (const auto value = number(tag))
+            return base_ + static_cast<std::uint64_t>(*value);
+        return std::nullopt;
+    }
+
+  private:
+    std::uint16_t word(const unsigned char *raw) const { return exifWord(raw, little_); }
+    std::uint32_t longword(const unsigned char *raw) const { return exifLong(raw, little_); }
+    static unsigned typeSize(std::uint16_t type) {
+        constexpr unsigned sizes[] = {0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8};
+        return type < std::size(sizes) ? sizes[type] : 0;
+    }
+    Read read_;
+    std::uint64_t base_;
+    bool little_;
+    std::map<std::uint16_t, Entry> entries_;
+};
+
+void readAppleNotes(const ExifDirectory::Read &read, std::uint64_t notes,
+                    CaptureMetadata &metadata) {
+    unsigned char header[14];
+    if (!read(notes, sizeof(header), header) || std::memcmp(header, "Apple iOS", 10) != 0)
+        return;
+    const ExifDirectory apple(read, notes + 14, notes, header[12] == 'I');
+    if (const auto stable = apple.number(0x0007))
+        metadata.focus_stable = *stable != 0;
+    if (const auto x = apple.number(0x0008, 0), y = apple.number(0x0008, 1),
+        z = apple.number(0x0008, 2);
+        x && y && z)
+        metadata.acceleration = cv::Vec3d(*x, *y, *z);
+    metadata.focus_position = apple.number(0x002f);
+    metadata.measured_depth = apple.number(0x0038);
+    metadata.focus_confidence = apple.number(0x003d);
+}
+
+void readCanonNotes(const ExifDirectory::Read &read, std::uint64_t notes, bool little,
+                    CaptureMetadata &metadata) {
+    const ExifDirectory canon(read, notes, 0, little);
+    for (const auto [tag, first] :
+         {std::pair<std::uint16_t, std::uint32_t>{0x0026, 4}, {0x0012, 2}})
+        if (const auto width = canon.number(tag, first), height = canon.number(tag, first + 1);
+            width && height && *width > 0 && *height > 0) {
+            metadata.sensor_size = cv::Size(int(*width), int(*height));
+            break;
+        }
+    const auto distance = [&](std::uint32_t index) -> std::optional<double> {
+        const auto value = canon.number(0x0093, index);
+        if (!value || *value <= 0 || *value >= 65535)
+            return std::nullopt;
+        return *value / 100;
+    };
+    metadata.focus_distance_far = distance(0x14);
+    metadata.focus_distance_near = distance(0x15);
+}
+
+CaptureMetadata exifMetadata(const ExifDirectory::Read &read) {
+    CaptureMetadata metadata;
+    unsigned char header[8];
+    if (!read(0, sizeof(header), header) || !hasTiffSignature(header, 4) || header[2] == 43 ||
+        header[3] == 43)
+        return metadata;
+    const bool little = header[0] == 'I';
+    const ExifDirectory image(read, exifLong(header + 4, little), 0, little);
+    metadata.make = image.text(0x010f);
+    metadata.model = image.text(0x0110);
+    metadata.software = image.text(0x0131);
+    metadata.captured = image.text(0x0132);
+    if (const auto orientation = image.number(0x0112))
+        metadata.orientation = int(*orientation);
+    const auto exif_offset = image.offset(0x8769);
+    if (!exif_offset)
+        return metadata;
+    const ExifDirectory exif(read, *exif_offset, 0, little);
+    if (auto original = exif.text(0x9003); !original.empty())
+        metadata.captured = std::move(original);
+    metadata.captured_subseconds = exif.text(0x9291);
+    metadata.lens = exif.text(0xa434);
+    if (const auto source = exif.number(0xa300))
+        metadata.file_source = int(*source);
+    if (const auto unit = exif.number(0xa210))
+        metadata.focal_plane_unit = int(*unit);
+    const auto positive = [&](std::uint16_t tag) -> std::optional<double> {
+        const auto value = exif.number(tag);
+        return value && *value > 0 ? value : std::nullopt;
+    };
+    metadata.focal_length = positive(0x920a);
+    metadata.focal_length_35mm = positive(0xa405);
+    metadata.digital_zoom = positive(0xa404);
+    metadata.focal_plane_x_resolution = positive(0xa20e);
+    metadata.subject_distance = positive(0x9206);
+    if (const auto *notes = exif.find(0x927c); notes && notes->count >= 14) {
+        if (metadata.make.rfind("Apple", 0) == 0)
+            readAppleNotes(read, notes->data, metadata);
+        else if (metadata.make.rfind("Canon", 0) == 0)
+            readCanonNotes(read, notes->data, little, metadata);
+    }
+    return metadata;
+}
+
+std::vector<unsigned char> exifProfile(const std::filesystem::path &path) {
+    initializeMagick();
+#ifdef _WIN32
+    auto *file = _wfopen(path.c_str(), L"rb");
+#else
+    auto *file = std::fopen(path.c_str(), "rb");
+#endif
+    const std::unique_ptr<FILE, decltype(&std::fclose)> input(file, std::fclose);
+    if (!input)
+        throw Error("cannot open input: %s", path.u8string());
+    Wand wand(NewMagickWand(), DestroyMagickWand);
+    if (MagickPingImageFile(wand.get(), input.get()) == MagickFalse)
+        throwUnreadable(wand.get(), path);
+    std::size_t length = 0;
+    const std::unique_ptr<unsigned char, decltype(&MagickRelinquishMemory)> profile(
+        MagickGetImageProfile(wand.get(), "exif", &length), MagickRelinquishMemory);
+    if (!profile)
+        return {};
+    std::vector<unsigned char> bytes(profile.get(), profile.get() + length);
+    if (bytes.size() >= 6 && std::memcmp(bytes.data(), "Exif\0\0", 6) == 0)
+        bytes.erase(bytes.begin(), bytes.begin() + 6);
+    return bytes;
+}
+} // namespace
+
+CaptureMetadata readCaptureMetadata(const std::filesystem::path &path) {
+    if (isTiffFile(path)) {
+        std::ifstream stream(path, std::ios::binary);
+        return exifMetadata([&](std::uint64_t offset, std::size_t size, unsigned char *out) {
+            stream.clear();
+            stream.seekg(static_cast<std::streamoff>(offset));
+            stream.read(reinterpret_cast<char *>(out), static_cast<std::streamsize>(size));
+            return static_cast<std::size_t>(stream.gcount()) == size;
+        });
+    }
+    const auto bytes = exifProfile(path);
+    return exifMetadata([&](std::uint64_t offset, std::size_t size, unsigned char *out) {
+        if (offset > bytes.size() || size > bytes.size() - offset)
+            return false;
+        std::memcpy(out, bytes.data() + offset, size);
+        return true;
+    });
+}
+namespace {
+class MemoryTiff {
+  public:
+    explicit MemoryTiff(std::vector<unsigned char> bytes = {}) : bytes_(std::move(bytes)) {}
+    Tiff open(const char *mode) {
+        position_ = 0;
+#ifdef TIFFLIB_MAJOR_VERSION
+        auto *handle = TIFFClientOpenExt("memory", mode, this, read, write, seek, close, fileSize,
+                                         map, unmap, quietOptions().get());
+#else
+        auto *handle =
+            TIFFClientOpen("memory", mode, this, read, write, seek, close, fileSize, map, unmap);
+#endif
+        if (!handle)
+            throw Error("cannot open a TIFF in memory");
+        return Tiff(handle, TIFFClose);
+    }
+
+  private:
+    static MemoryTiff &of(thandle_t handle) { return *static_cast<MemoryTiff *>(handle); }
+    static tmsize_t read(thandle_t handle, void *data, tmsize_t count) {
+        auto &tiff = of(handle);
+        const auto available =
+            tiff.position_ < tiff.bytes_.size() ? tiff.bytes_.size() - tiff.position_ : 0;
+        const auto taken = std::min<std::size_t>(available, static_cast<std::size_t>(count));
+        std::memcpy(data, tiff.bytes_.data() + tiff.position_, taken);
+        tiff.position_ += taken;
+        return static_cast<tmsize_t>(taken);
+    }
+    static tmsize_t write(thandle_t handle, void *data, tmsize_t count) {
+        auto &tiff = of(handle);
+        const auto end = tiff.position_ + static_cast<std::size_t>(count);
+        if (end > tiff.bytes_.size())
+            tiff.bytes_.resize(end);
+        std::memcpy(tiff.bytes_.data() + tiff.position_, data, static_cast<std::size_t>(count));
+        tiff.position_ = end;
+        return count;
+    }
+    static toff_t seek(thandle_t handle, toff_t offset, int whence) {
+        auto &tiff = of(handle);
+        const std::size_t base = whence == SEEK_CUR   ? tiff.position_
+                                 : whence == SEEK_END ? tiff.bytes_.size()
+                                                      : 0;
+        tiff.position_ = base + static_cast<std::size_t>(offset);
+        return tiff.position_;
+    }
+    static int close(thandle_t) { return 0; }
+    static toff_t fileSize(thandle_t handle) { return of(handle).bytes_.size(); }
+    static int map(thandle_t, void **, toff_t *) { return 0; }
+    static void unmap(thandle_t, void *, toff_t) {}
+
+    std::vector<unsigned char> bytes_;
+    std::size_t position_ = 0;
+};
+
+cv::Mat packedInk(const cv::Mat &ink) {
+    if (ink.empty() || ink.type() != CV_8UC1)
+        throw std::invalid_argument("bilevel pages are one 8-bit channel");
+    if (ink.cols > maximum_export_side || ink.rows > maximum_export_side)
+        throw ExportTooLarge();
+    cv::Mat packed(ink.rows, (ink.cols + 7) / 8, CV_8U, cv::Scalar(0));
+    detail::parallelChunks(ink.rows, 64, [&](int begin, int end) {
+        for (int y = begin; y < end; ++y) {
+            const auto *in = ink.ptr<unsigned char>(y);
+            auto *out = packed.ptr<unsigned char>(y);
+            for (int x = 0; x < ink.cols; ++x)
+                if (in[x])
+                    out[x >> 3] |= static_cast<unsigned char>(0x80 >> (x & 7));
+        }
+    });
+    return packed;
+}
+} // namespace
+
+std::vector<unsigned char> encodeGroup4(const cv::Mat &ink) {
+    const auto packed = packedInk(ink);
+#ifndef TIFFLIB_MAJOR_VERSION
+    std::lock_guard<std::recursive_mutex> codec_lock(legacyCodecMutex);
+#endif
+    StripEncoder encoder([&](TIFF *tiff) { setBilevelLayout(tiff, ink.size()); }, "w");
+    return encoder.encode(0, packed);
+}
+
+cv::Mat decodeGroup4(const std::vector<unsigned char> &strip, cv::Size size) {
+    if (size.width <= 0 || size.height <= 0)
+        throw std::invalid_argument("bilevel pages need a positive size");
+#ifndef TIFFLIB_MAJOR_VERSION
+    std::lock_guard<std::recursive_mutex> codec_lock(legacyCodecMutex);
+#endif
+    MemoryTiff memory;
+    {
+        auto tiff = memory.open("w");
+        setBilevelLayout(tiff.get(), size);
+        if (TIFFWriteRawStrip(tiff.get(), 0, const_cast<unsigned char *>(strip.data()),
+                              static_cast<tmsize_t>(strip.size())) < 0 ||
+            !TIFFWriteDirectory(tiff.get()))
+            throw Error("cannot hold Group 4 data");
+    }
+    auto tiff = memory.open("r");
+    cv::Mat packed(size.height, (size.width + 7) / 8, CV_8U);
+    if (TIFFReadEncodedStrip(tiff.get(), 0, packed.data, static_cast<tmsize_t>(packed.total())) !=
+        tmsize_t(packed.total()))
+        throw Error("damaged Group 4 data");
+    cv::Mat ink(size, CV_8U);
+    detail::parallelChunks(size.height, 64, [&](int begin, int end) {
+        for (int y = begin; y < end; ++y) {
+            const auto *in = packed.ptr<unsigned char>(y);
+            auto *out = ink.ptr<unsigned char>(y);
+            for (int x = 0; x < size.width; ++x)
+                out[x] = in[x >> 3] & (0x80 >> (x & 7)) ? 255 : 0;
+        }
+    });
+    return ink;
+}
+
+void writeBilevelTiff(const std::filesystem::path &path, const cv::Mat &ink,
+                      const ImageMetadata &metadata) {
+    const auto packed = packedInk(ink);
+    writeOutputFile(path, [&](const auto &temporary) {
+#ifndef TIFFLIB_MAJOR_VERSION
+        std::lock_guard<std::recursive_mutex> codec_lock(legacyCodecMutex);
+#endif
+        errno = 0;
+        auto *raw = openTiff(temporary, "w");
+        if (!raw)
+            throwFileWriteError(errno, temporary,
+                                Message("cannot write output: %s", temporary.u8string()));
+        Tiff owner(raw, TIFFClose);
+        setBilevelLayout(raw, ink.size());
+        if (metadata.x_dpi > 0 && metadata.y_dpi > 0) {
+            TIFFSetField(raw, TIFFTAG_RESOLUTIONUNIT, RESUNIT_INCH);
+            TIFFSetField(raw, TIFFTAG_XRESOLUTION, metadata.x_dpi);
+            TIFFSetField(raw, TIFFTAG_YRESOLUTION, metadata.y_dpi);
+        }
+        errno = 0;
+        if (TIFFWriteEncodedStrip(raw, 0, packed.data, static_cast<tmsize_t>(packed.total())) < 0 ||
+            !TIFFFlush(raw))
+            throwFileWriteError(errno, temporary,
+                                Message("failed writing TIFF: %s", temporary.u8string()));
+    });
 }
 } // namespace dewarper

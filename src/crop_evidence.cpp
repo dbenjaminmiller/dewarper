@@ -1,5 +1,6 @@
 #include "crop_evidence.hpp"
 #include "crop_models.hpp"
+#include "gpu_analysis.hpp"
 #include "parallel.hpp"
 #include <opencv2/imgproc.hpp>
 #if __has_include(<opencv2/geometry.hpp>)
@@ -54,8 +55,8 @@ cv::Mat holesFilled(const cv::Mat &mask) {
 cv::Mat pageComponent(const cv::Mat &mask, int *parts) {
     const int k = std::max(1, cvRound(.006 * std::max(mask.cols, mask.rows)));
     cv::Mat opened;
-    cv::morphologyEx(mask, opened, cv::MORPH_OPEN,
-                     cv::getStructuringElement(cv::MORPH_RECT, {2 * k + 1, 2 * k + 1}));
+    detail::morphologyEx(mask, opened, cv::MORPH_OPEN,
+                         cv::getStructuringElement(cv::MORPH_RECT, {2 * k + 1, 2 * k + 1}));
     cv::Mat labels, stats, centroids;
     const int count = cv::connectedComponentsWithStats(opened, labels, stats, centroids, 4);
     int largest = 0, largest_area = 0;
@@ -100,30 +101,49 @@ cv::Mat surfaceLikeness(const cv::Mat &embedding, const cv::Mat &page, cv::Size 
     const int channels = embedding.size[1], rows = embedding.size[2], cols = embedding.size[3];
     cv::Mat inside;
     const int k = std::max(1, cvRound(.1 * std::min(page.cols, page.rows)));
-    cv::erode(page, inside, cv::getStructuringElement(cv::MORPH_RECT, {2 * k + 1, 2 * k + 1}));
+    detail::erode(page, inside, cv::getStructuringElement(cv::MORPH_RECT, {2 * k + 1, 2 * k + 1}));
     cv::Mat cells;
     cv::resize(inside, cells, cv::Size(cols, rows), 0, 0, cv::INTER_AREA);
-    cv::Mat features(rows * cols, channels, CV_32F);
+    const int n = rows * cols;
+    cv::Mat features(n, channels, CV_32F);
     for (int c = 0; c < channels; ++c) {
         const float *plane = embedding.ptr<float>(0, c);
-        for (int i = 0; i < rows * cols; ++i)
-            features.at<float>(i, c) = plane[i];
+        for (int i = 0; i < n; ++i)
+            features.ptr<float>(i)[c] = plane[i];
     }
-    for (int i = 0; i < rows * cols; ++i)
-        cv::normalize(features.row(i), features.row(i));
-    cv::Mat mean = cv::Mat::zeros(1, channels, CV_32F);
+    std::vector<float> mean(channels, 0.f);
     int count = 0;
-    for (int i = 0; i < rows * cols; ++i)
-        if (cells.at<std::uint8_t>(i / cols, i % cols) > 200) {
-            mean += features.row(i);
+    const auto *cell_ptr = cells.ptr<std::uint8_t>();
+    for (int i = 0; i < n; ++i) {
+        float *row = features.ptr<float>(i);
+        double sq = 0.;
+        for (int c = 0; c < channels; ++c)
+            sq += double(row[c]) * row[c];
+        if (sq > 0.) {
+            const float inv = static_cast<float>(1. / std::sqrt(sq));
+            for (int c = 0; c < channels; ++c)
+                row[c] *= inv;
+        }
+        if (cell_ptr[i] > 200) {
+            for (int c = 0; c < channels; ++c)
+                mean[c] += row[c];
             ++count;
         }
+    }
     if (count < 4)
         return {};
-    cv::normalize(mean, mean);
-    cv::Mat likeness(rows, cols, CV_32F);
-    for (int i = 0; i < rows * cols; ++i)
-        likeness.at<float>(i / cols, i % cols) = float(features.row(i).dot(mean));
+    double mean_sq = 0.;
+    for (int c = 0; c < channels; ++c)
+        mean_sq += double(mean[c]) * mean[c];
+    if (mean_sq > 0.) {
+        const float inv = static_cast<float>(1. / std::sqrt(mean_sq));
+        for (int c = 0; c < channels; ++c)
+            mean[c] *= inv;
+    }
+    cv::Mat mean_mat(channels, 1, CV_32F, mean.data());
+    cv::Mat likeness_flat;
+    cv::gemm(features, mean_mat, 1., cv::noArray(), 0., likeness_flat);
+    cv::Mat likeness = likeness_flat.reshape(1, rows);
     cv::Mat up;
     cv::resize(likeness, up, size, 0, 0, cv::INTER_LINEAR);
     cv::Mat bytes;
@@ -300,12 +320,15 @@ class SamSource : public EvidenceSource {
         }
         const double quad_area = std::max(1, cv::countNonZero(prompt_area));
         std::vector<double> covers, matches;
+        std::vector<cv::Mat> candidate_masks;
+        candidate_masks.reserve(masks->logits.size());
         for (const auto &logits : masks->logits) {
-            const cv::Mat candidate = models::samMask(logits, input.size());
+            cv::Mat candidate = models::samMask(logits, input.size());
             const double both = cv::countNonZero(candidate & prompt_area),
                          either = cv::countNonZero(candidate | prompt_area);
             covers.push_back(both / quad_area);
             matches.push_back(either > 0. ? both / either : 0.);
+            candidate_masks.push_back(std::move(candidate));
         }
         auto best = static_cast<std::size_t>(
             std::max_element(masks->scores.begin(), masks->scores.end()) - masks->scores.begin());
@@ -314,8 +337,7 @@ class SamSource : public EvidenceSource {
             best = static_cast<std::size_t>(std::max_element(matches.begin(), matches.end()) -
                                             matches.begin());
         int parts = 0;
-        const cv::Mat page_part =
-            pageComponent(models::samMask(masks->logits[best], input.size()), &parts);
+        const cv::Mat page_part = pageComponent(candidate_masks[best], &parts);
         cv::Mat mask = cv::Mat::zeros(view.bgr.size(), CV_8U);
         page_part.copyTo(mask(region));
         nlohmann::json touches = nlohmann::json::object();
@@ -502,10 +524,11 @@ EvidenceView renderEvidenceView(const Document &document, const PageProjection &
     const cv::Mat everywhere(analysis.size(), CV_8U, cv::Scalar(255));
     const cv::Mat rendered =
         warpedRows(analysis, projection, 1., canvas, 0, canvas.size.height, everywhere);
-    std::vector<cv::Mat> channels;
-    cv::split(rendered, channels);
-    view.photo = channels[3] >= 128;
-    cv::merge(std::vector<cv::Mat>{channels[0], channels[1], channels[2]}, view.bgr);
+    cv::Mat alpha;
+    cv::extractChannel(rendered, alpha, 3);
+    view.photo = alpha >= 128;
+    alpha.release();
+    cv::cvtColor(rendered, view.bgr, cv::COLOR_BGRA2BGR);
     view.bgr.setTo(kFillGrey, ~view.photo);
     const auto box_low = view.grid.pixel(engines_box.tl()),
                box_high = view.grid.pixel(engines_box.br());
@@ -516,8 +539,8 @@ EvidenceView renderEvidenceView(const Document &document, const PageProjection &
     cv::cvtColor(view.bgr, gray, cv::COLOR_BGR2GRAY);
     const int diameter =
         std::max(5, cvRound(std::min(view.engines_box.width, view.engines_box.height) / 100.)) | 1;
-    cv::morphologyEx(gray, view.closed, cv::MORPH_CLOSE,
-                     cv::getStructuringElement(cv::MORPH_RECT, {diameter, diameter}));
+    detail::morphologyEx(gray, view.closed, cv::MORPH_CLOSE,
+                         cv::getStructuringElement(cv::MORPH_RECT, {diameter, diameter}));
     cv::Mat contrast;
     cv::subtract(view.closed, gray, contrast);
     view.marks = (contrast > 32) & view.photo;
@@ -536,10 +559,10 @@ cv::Mat maskOnGrid(const cv::Mat &analysis_mask, const PageProjection &projectio
     cv::Mat packed;
     cv::merge(std::vector<cv::Mat>{inverted, inverted, inverted}, packed);
     const cv::Mat rendered = renderRows(packed, projection, 1., canvas, 0, canvas.size.height);
-    std::vector<cv::Mat> channels;
-    cv::split(rendered, channels);
+    cv::Mat channel;
+    cv::extractChannel(rendered, channel, 0);
     cv::Mat result;
-    cv::threshold(channels[0], result, 127, 255, cv::THRESH_BINARY_INV);
+    cv::threshold(channel, result, 127, 255, cv::THRESH_BINARY_INV);
     return result;
 }
 

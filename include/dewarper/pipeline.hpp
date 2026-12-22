@@ -279,6 +279,15 @@ Preview renderPreview(const Document &document, std::size_t page, const RenderOp
                       cv::Size maximum = {1400, 1700}, const PipelineCallbacks &callbacks = {});
 Preview renderRegion(const Document &document, std::size_t page, const RenderOptions &options,
                      cv::Rect region, double density = 1., const PipelineCallbacks &callbacks = {});
+struct PageRender {
+    cv::Mat bgr, alpha;
+    Canvas canvas;
+    ImageMetadata metadata;
+    nlohmann::json report;
+};
+PageRender renderPage(const Document &document, std::size_t page, const RenderOptions &options = {},
+                      const PipelineCallbacks &callbacks = {});
+nlohmann::json staffObservations(const Document &document, std::size_t page);
 std::vector<ExportedPage> exportDocument(const Document &document,
                                          const std::filesystem::path &output,
                                          const RenderOptions &options = {},

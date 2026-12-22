@@ -47,13 +47,10 @@ struct Edge {
         return std::fma(high.x - low.x, (y - low.y) / (high.y - low.y), low.x);
     }
 };
-} // namespace interior_crop
 
-inline InteriorCrop interiorCrop(const std::vector<cv::Point2d> &polygon, double guard,
-                                 cv::Size grid = {1536, 1536},
-                                 const std::function<void()> &checkpoint = {},
-                                 const cv::Rect2d *required = nullptr) {
-    using namespace interior_crop;
+inline InteriorCrop search(const std::vector<cv::Point2d> &polygon, double guard, cv::Size grid,
+                           const std::function<void()> &checkpoint, const cv::Rect2d *required,
+                           bool transposed) {
     if (checkpoint)
         checkpoint();
     if (polygon.size() < 3 || !std::isfinite(guard) || guard < 0 || grid.width < 1 ||
@@ -148,8 +145,23 @@ inline InteriorCrop interiorCrop(const std::vector<cv::Point2d> &polygon, double
             if (!(center > bottom && center < top))
                 continue;
             visited_edges += active.size();
-            if (visited_edges > 8000000)
-                throw std::invalid_argument("physical-page outline exceeds crop search complexity");
+            if (visited_edges > 8000000) {
+                if (transposed)
+                    throw std::invalid_argument(
+                        "physical-page outline exceeds crop search complexity");
+                for (auto &point : outline)
+                    std::swap(point.x, point.y);
+                cv::Rect2d protected_box;
+                if (required)
+                    protected_box = {required->y, required->x, required->height, required->width};
+                auto result = search(outline, guard, {grid.height, grid.width}, checkpoint,
+                                     required ? &protected_box : nullptr, true);
+                std::swap(result.rectangle.x, result.rectangle.y);
+                std::swap(result.rectangle.width, result.rectangle.height);
+                std::swap(result.grid.width, result.grid.height);
+                std::swap(result.precision.width, result.precision.height);
+                return result;
+            }
             std::sort(active.begin(), active.end(), [&](std::size_t a, std::size_t b) {
                 const double xa = edges[a].x(center), xb = edges[b].x(center);
                 return xa == xb ? a < b : xa < xb;
@@ -273,5 +285,13 @@ inline InteriorCrop interiorCrop(const std::vector<cv::Point2d> &polygon, double
             {},
             false,
             false};
+}
+} // namespace interior_crop
+
+inline InteriorCrop interiorCrop(const std::vector<cv::Point2d> &polygon, double guard,
+                                 cv::Size grid = {1536, 1536},
+                                 const std::function<void()> &checkpoint = {},
+                                 const cv::Rect2d *required = nullptr) {
+    return interior_crop::search(polygon, guard, grid, checkpoint, required, false);
 }
 } // namespace dewarper::detail

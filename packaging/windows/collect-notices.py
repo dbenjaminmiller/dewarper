@@ -103,12 +103,6 @@ COMPONENTS = [
         ["NOTICES.txt"],
         [],
     ),
-    (
-        "Models",
-        ROOT / "third_party/models",
-        ["COPYRIGHT", "LICENSE.docaligner", "LICENSE.paddleocr", "LICENSE.efficienttam"],
-        [],
-    ),
     *([("WinSparkle 0.9.4", updater_sources.folder("winsparkle"), ["COPYING", "COPYING.expat"], [])]
       if linkage() == "shared" else []),
     ("LLVM runtimes", TOOLCHAIN, ["LICENSE.TXT"], []),

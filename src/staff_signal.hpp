@@ -1,10 +1,15 @@
 #pragma once
 
+#include "gpu_analysis.hpp"
 #include "parallel.hpp"
 #include <opencv2/imgproc.hpp>
 #include <cmath>
+#include <cstring>
+#include <vector>
 
 namespace dewarper::staff_signal {
+bool stavesCrossColumn(const cv::Mat &gray, int column);
+
 inline cv::Mat remapLinear(const cv::Mat &source, const cv::Mat &mapX, const cv::Mat &mapY,
                            int border = cv::BORDER_CONSTANT) {
     CV_Assert(source.type() == CV_32FC1 && mapX.type() == CV_32FC1 && mapY.type() == CV_32FC1 &&
@@ -62,27 +67,47 @@ inline cv::Mat gaussianBlur(const cv::Mat &source, cv::Size kernelSize, double s
         kernelSize.height = 1;
     CV_Assert((kernelSize.width == 1 || kernelSize.width >= 7) && kernelSize.width % 2 == 1 &&
               kernelSize.height > 0 && kernelSize.height % 2 == 1);
+    const int radiusX = kernelSize.width / 2, radiusY = kernelSize.height / 2;
+    if (radiusX > 0 && radiusY > 0) {
+        cv::Mat device;
+        if (detail::gpu::separableFloatBlur(source, device, kernelSize, sigmaX, sigmaY))
+            return device;
+    }
     const cv::Mat kernelX = cv::getGaussianKernel(kernelSize.width, sigmaX, CV_32F);
     const cv::Mat kernelY = cv::getGaussianKernel(kernelSize.height, sigmaY, CV_32F);
-    const int radiusX = kernelSize.width / 2, radiusY = kernelSize.height / 2;
     const int minRows = std::max(8, 16384 / source.cols);
     cv::Mat horizontal(source.size(), CV_32F);
     if (radiusX == 0) {
         source.copyTo(horizontal);
     } else {
         const float *weights = kernelX.ptr<float>();
+        std::vector<int> leftIndex(radiusX), rightIndex(radiusX);
+        for (int i = 0; i < radiusX; ++i) {
+            leftIndex[i] = cv::borderInterpolate(i - radiusX, source.cols, cv::BORDER_REFLECT_101);
+            rightIndex[i] =
+                cv::borderInterpolate(source.cols + i, source.cols, cv::BORDER_REFLECT_101);
+        }
         detail::parallelChunks(source.rows, minRows, [&](int begin, int end) {
-            cv::Mat padded;
+            std::vector<float> padded(static_cast<std::size_t>(source.cols) + 2 * radiusX);
+            float *input = padded.data();
             for (int y = begin; y < end; ++y) {
-                cv::copyMakeBorder(source.row(y), padded, 0, 0, radiusX, radiusX,
-                                   cv::BORDER_REFLECT_101 | cv::BORDER_ISOLATED);
-                const float *input = padded.ptr<float>();
+                const float *srcRow = source.ptr<float>(y);
+                for (int i = 0; i < radiusX; ++i)
+                    input[i] = srcRow[leftIndex[i]];
+                std::memcpy(input + radiusX, srcRow,
+                            static_cast<std::size_t>(source.cols) * sizeof(float));
+                for (int i = 0; i < radiusX; ++i)
+                    input[radiusX + source.cols + i] = srcRow[rightIndex[i]];
                 float *output = horizontal.ptr<float>(y);
+                const float w0 = weights[0];
                 for (int x = 0; x < source.cols; ++x)
-                    output[x] = input[x] * weights[0];
-                for (int k = 1; k < kernelSize.width; ++k)
+                    output[x] = input[x] * w0;
+                for (int k = 1; k < kernelSize.width; ++k) {
+                    const float wk = weights[k];
+                    const float *shifted = input + k;
                     for (int x = 0; x < source.cols; ++x)
-                        output[x] = std::fma(input[x + k], weights[k], output[x]);
+                        output[x] = std::fma(shifted[x], wk, output[x]);
+                }
             }
         });
     }
@@ -94,15 +119,17 @@ inline cv::Mat gaussianBlur(const cv::Mat &source, cv::Size kernelSize, double s
         for (int y = begin; y < end; ++y) {
             const float *middle = horizontal.ptr<float>(y);
             float *output = result.ptr<float>(y);
+            const float w0 = weights[0];
             for (int x = 0; x < source.cols; ++x)
-                output[x] = middle[x] * weights[0];
+                output[x] = middle[x] * w0;
             for (int k = 1; k <= radiusY; ++k) {
                 const float *above = horizontal.ptr<float>(
                     cv::borderInterpolate(y - k, source.rows, cv::BORDER_REFLECT_101));
                 const float *below = horizontal.ptr<float>(
                     cv::borderInterpolate(y + k, source.rows, cv::BORDER_REFLECT_101));
+                const float wk = weights[k];
                 for (int x = 0; x < source.cols; ++x)
-                    output[x] = std::fma(above[x] + below[x], weights[k], output[x]);
+                    output[x] = std::fma(above[x] + below[x], wk, output[x]);
             }
         }
     });

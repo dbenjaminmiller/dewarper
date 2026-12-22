@@ -140,7 +140,7 @@ if (resolved_prefix/'share/dawn-onnxruntime/NOTICES.txt').is_file() and \
     source_roots['dawn-onnxruntime'] = resolved_prefix/'share/dawn-onnxruntime'
     component_libraries['dawn-onnxruntime'] = [
         'Dawn and ONNX Runtime static libraries linked into the programs']
-if (resolved_build/'Dewarper.app/Contents/Resources/models').is_dir():
+if any((resolved_build/'Dewarper.app/Contents/Resources/models').glob('*.onnx')):
     source_roots['models'] = project/'third_party/models'
     component_libraries['models'] = ['Contents/Resources/models in Dewarper.app']
 if (resolved_build/'Dewarper.app/Contents/Frameworks/Sparkle.framework').is_dir():

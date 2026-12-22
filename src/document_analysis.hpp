@@ -13,6 +13,8 @@ namespace dewarper::detail {
 std::vector<std::vector<cv::Point2d>>
 alignedTextBand(const std::vector<std::vector<cv::Point2d>> &rows, double width);
 
+bool inconsistentMargin(const std::vector<cv::Point2d> &points, double height);
+
 inline bool steppedMargin(const std::vector<cv::Point2d> &points, double height) {
     if (points.size() < 6)
         return false;

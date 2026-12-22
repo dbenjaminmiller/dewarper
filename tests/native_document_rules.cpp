@@ -54,6 +54,17 @@ int main() {
             require(last - first > 1000., "curved rule did not cover its real extent");
             require(largest_error < .8, "rule observations replaced real curvature by a line");
         }
+        for (int extent : {3200, 4600}) {
+            cv::Mat sheet(1200, extent, CV_8U, cv::Scalar(240));
+            cv::Mat mask(sheet.size(), CV_8U, cv::Scalar(255));
+            for (int y : {160, 980}) {
+                const int width = extent / 450;
+                cv::rectangle(sheet, {500, y, extent - 1000, width}, 30, cv::FILLED);
+                const auto lines = dewarper::traceDocumentRules(sheet, mask);
+                require(lines.size() == (y == 160 ? 0U : 2U),
+                        "wide rules must have independent support across the page");
+            }
+        }
         cv::Mat gapped(850, 1300, CV_8U, cv::Scalar(240));
         cv::line(gapped, {100, 300}, {1200, 300}, 30, 2);
         const int seed = seedColumn(gapped);
@@ -86,6 +97,21 @@ int main() {
         require(dewarper::traceDocumentRules(text, cv::Mat(text.size(), CV_8U, cv::Scalar(255)))
                     .empty(),
                 "text or dotted leaders were mistaken for a continuous rule");
+        for (bool connected : {true, false}) {
+            cv::Mat score(2400, 1600, CV_8U, cv::Scalar(235));
+            for (int top : {480, 635})
+                for (int line = 0; line < 5; ++line)
+                    cv::line(score, {connected ? 300 : 445, top + line * 10},
+                             {1400, top + line * 10}, 25, 2);
+            cv::line(score, {300, 480}, {300, 675}, 25, 3);
+            const auto rules =
+                dewarper::traceDocumentRules(score, cv::Mat(score.size(), CV_8U, cv::Scalar(255)));
+            const int joins = std::count_if(rules.begin(), rules.end(), [](const auto &line) {
+                return line.orientation == 0 && std::abs(line.points.front().x - 300) < 3.;
+            });
+            require(joins == (connected ? 1 : 0),
+                    "A short vertical must connect both bands of ruled lines");
+        }
         cv::Mat noise(text.size(), CV_8U);
         cv::RNG random(7182);
         random.fill(noise, cv::RNG::NORMAL, 230., 12.);

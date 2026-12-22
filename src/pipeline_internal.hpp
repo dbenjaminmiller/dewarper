@@ -2,6 +2,7 @@
 #include "dewarper/pipeline.hpp"
 #include "dewarper/paper_detection.hpp"
 #include "output_names.hpp"
+#include <functional>
 #include <memory>
 #include <mutex>
 
@@ -195,12 +196,15 @@ bool cutsMarks(const cv::Rect2d &rectangle, const std::vector<cv::Point2d> &samp
                double tolerance);
 ContentCropGeometry measureContentCrop(const PrintedContent &content,
                                        const PageProjection &projection, double analysis_scale);
-std::vector<NonMusicLine> nonMusicLines(const cv::Mat &gray, const std::vector<StaffTrace> &staves);
+std::vector<NonMusicLine> nonMusicLines(const cv::Mat &gray, const std::vector<StaffTrace> &staves,
+                                        bool include_rules = true);
 PaperOutline measureCropPaper(const Document &document, std::size_t page,
                               const PipelineCallbacks &callbacks = {});
+using OutlineReady = std::function<void(const std::vector<cv::Point> &)>;
 LayerMeasurements measureLayersWithPaper(const Document &document, std::size_t page,
                                          const PaperOutline *physical,
-                                         const PipelineCallbacks &callbacks = {});
+                                         const PipelineCallbacks &callbacks = {},
+                                         const OutlineReady &outline_ready = {});
 Canvas classicCropCanvas(Canvas canvas, const PaperOutline &paper, const PageProjection &projection,
                          const Options &options, const PhysicalCropGeometry *prepared = nullptr,
                          const PipelineCallbacks &callbacks = {});
@@ -266,6 +270,10 @@ class CanvasRows {
 
 cv::Mat overlay(const cv::Mat &gray, const std::vector<StaffTrace> &staves,
                 const PageProjection &projection, const std::optional<DocumentEvidence> &evidence);
+json pageReport(const std::vector<StaffTrace> &staves, const PageProjection &projection,
+                const Canvas &canvas, const std::optional<DocumentEvidence> &evidence,
+                double analysis_scale);
+json staffObservations(const std::vector<StaffTrace> &staves, cv::Size source, double scale);
 fs::path saveDiagnostics(const fs::path &folder, const fs::path &source_path, const cv::Mat &gray,
                          const std::vector<StaffTrace> &staves, const PageProjection &projection,
                          const Canvas &canvas, const cv::Mat &preview,
@@ -337,6 +345,8 @@ std::pair<cv::Mat, cv::Size> writeUnwarped(const cv::Mat &pixels, const InputIma
                                            const PipelineCallbacks &callbacks, bool staged = false);
 fs::path passthrough(const InputImage &image, const Options &options, const json &assessment,
                      const PipelineCallbacks &callbacks);
+json passthroughReport(const InputImage &image, const Options &options, const json &assessment,
+                       cv::Size size);
 PageResult unwarpedFit(cv::Size analysis_size);
 inline constexpr const char *kNoAutoCorrection = "no_auto_correction";
 PageResult uncorrectedFit(cv::Size analysis_size);
@@ -355,4 +365,40 @@ void markRectangleSides(std::vector<ControlPoint> &controls);
 EditMap validatePage(const Document &document, const PageResult &page);
 std::optional<std::array<double, 4>>
 followedCrop(const Document &document, const PageResult &before, const PageResult &after);
+
+struct PreparedRenderPage;
+struct PreparedContentCrop;
+bool singlePixelTiff(const Document &document);
+std::shared_ptr<const CanvasGeometry> canvasGeometry(const Document &document,
+                                                     PreparedRenderPage &prepared,
+                                                     const PipelineCallbacks &callbacks);
+bool boundedCanvas(const Document &document, PreparedRenderPage &prepared,
+                   const PipelineCallbacks &callbacks);
+Canvas croppedWithin(Canvas crop, const Canvas &uncropped);
+PreparedContentCrop measurePreparedContent(const Document &document, const PageResult &fit,
+                                           const PaperOutline &paper,
+                                           const PageProjection &projection,
+                                           const PipelineCallbacks &callbacks);
+cv::Mat outlinePageMask(cv::Size size, const std::vector<cv::Point2d> &outline);
+bool croppedToPage(const Canvas &canvas);
+void keepPlacedFolds(std::vector<BoundingFold> &folds);
+double outlineArea(const std::vector<cv::Point2d> &outline);
+Canvas planLayerCrop(const Document &document, std::size_t page, Canvas canvas,
+                     const Options &combined, const RenderOptions &options,
+                     PreparedRenderPage &prepared, const PipelineCallbacks &given,
+                     bool stage1 = false);
+Canvas planClassicCrop(const Document &document, std::size_t page, Canvas canvas,
+                       const Options &combined, const RenderOptions &options,
+                       PreparedRenderPage &prepared, const PipelineCallbacks &callbacks);
+std::optional<Canvas> unrotatedPlan(const Document &document, std::size_t page,
+                                    const RenderOptions &options, PreparedRenderPage &prepared,
+                                    const PipelineCallbacks &callbacks, bool asked);
+std::vector<ExportedPage> exportPages(const Document &document,
+                                      const std::filesystem::path &requested_output,
+                                      const std::vector<RenderOptions> &render_options,
+                                      const std::vector<AnalysisOptions> &analysis_options,
+                                      const std::filesystem::path &diagnostics,
+                                      const PipelineCallbacks &callbacks,
+                                      const std::vector<bool> &enabled = {}, bool staged = false,
+                                      const std::filesystem::path &published = {});
 } // namespace dewarper::detail

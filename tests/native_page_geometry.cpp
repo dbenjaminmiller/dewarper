@@ -1,6 +1,8 @@
+#include "../src/fit_math.hpp"
 #include "../src/geometry_math.hpp"
 #include "../src/page_visibility.hpp"
 #include "dewarper/page_geometry.hpp"
+#include "dewarper/staff_detection.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -21,6 +23,30 @@ void require(bool value, const std::string &message) {
 bool finite(cv::Point2d point) { return std::isfinite(point.x) && std::isfinite(point.y); }
 
 const cv::Size photograph(1500, 2000);
+
+void checkArcTable() {
+    for (const double bend : {0., -.001, .099, -.1, .35}) {
+        PageModel model(cv::Matx33d::eye(), {0., 0., 2.}, 2300., {760., 1010.}, .3, -.2, 1300.,
+                        bend);
+        const auto table = model.forwardTables();
+        const auto &u = table.u;
+        const auto center = std::find(u.begin(), u.end(), 0.);
+        require(center != u.end(), "arc table omitted the origin");
+        std::vector<double> distance(u.size());
+        double last = fit_math::hypot(1., model.slope(u.front()));
+        require(table.left_metric == last, "left edge slope changed");
+        for (size_t i = 1; i < u.size(); ++i) {
+            const double metric = fit_math::hypot(1., model.slope(u[i]));
+            distance[i] = std::fma((last + metric) * .5, u[i] - u[i - 1], distance[i - 1]);
+            last = metric;
+        }
+        require(table.right_metric == last, "right edge slope changed");
+        const double origin = distance[center - u.begin()];
+        for (size_t i = 0; i < u.size(); ++i)
+            require(table.s[i] == distance[i] - origin,
+                    "arc table disagrees with the surface slope");
+    }
+}
 
 PageModel roughPage(std::uint32_t seed, double roughness, bool offsets) {
     PageModel model(geometry_math::rotationFromVector({.08, -.05, .02}), {.02, -.01, 2.2}, 2300.,
@@ -72,6 +98,24 @@ void checkUnprojectedNotVisible() {
     require(!detail::visible(near, size), "a sheet that projects back to NaN counted as visible");
     PageModel seen(cv::Matx33d::eye(), {0., 0., 1.}, 100., {50., 50.}, 0., 0., 1.);
     require(detail::visible(seen, size), "a sheet seen face on did not count as visible");
+}
+
+void checkInsufficientGeometry() {
+    std::vector<StaffTrace> staves(3);
+    for (int row = 0; row < 3; ++row) {
+        for (int i = 0; i < 24; ++i) {
+            const double y = 200. + 190. * row;
+            staves[row].x.push_back(240. + 20. * i);
+            staves[row].y.push_back({y, y + 9., y + 18., y + 27., y + 36.});
+        }
+    }
+    try {
+        fitPage(staves, photograph);
+    } catch (const NoMusicDetected &error) {
+        require(error.detected_count == 3, "lost the number of candidate staves");
+        return;
+    }
+    throw std::runtime_error("unsupported fragments produced a music surface");
 }
 
 void checkBoundsNoted() {
@@ -259,8 +303,10 @@ void checkCurlAtStaffEnds() {
 
 int main() {
     try {
+        checkArcTable();
         checkRoughInversion();
         checkUnprojectedNotVisible();
+        checkInsufficientGeometry();
         checkBoundsNoted();
         checkShortAndIndentedSystems();
         checkSlightRelief();

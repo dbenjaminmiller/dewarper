@@ -435,12 +435,25 @@ bool bilevelPixels(const cv::Mat &source) {
     if (source.empty() || source.depth() != CV_8U ||
         (source.channels() != 1 && source.channels() != 3))
         return false;
-    cv::Mat black, white;
-    cv::inRange(source, cv::Scalar::all(0), cv::Scalar::all(0), black);
-    cv::inRange(source, cv::Scalar::all(255), cv::Scalar::all(255), white);
-    return static_cast<std::size_t>(cv::countNonZero(black)) +
-               static_cast<std::size_t>(cv::countNonZero(white)) ==
-           source.total();
+    if (source.channels() == 1) {
+        for (int y = 0; y < source.rows; ++y) {
+            const auto *row = source.ptr<std::uint8_t>(y);
+            for (int x = 0; x < source.cols; ++x)
+                if (row[x] != 0 && row[x] != 255)
+                    return false;
+        }
+        return true;
+    }
+    for (int y = 0; y < source.rows; ++y) {
+        const auto *row = source.ptr<cv::Vec3b>(y);
+        for (int x = 0; x < source.cols; ++x) {
+            const auto &p = row[x];
+            if (!((p[0] == 0 && p[1] == 0 && p[2] == 0) ||
+                  (p[0] == 255 && p[1] == 255 && p[2] == 255)))
+                return false;
+        }
+    }
+    return true;
 }
 
 std::shared_ptr<PixelStore> lazyPixelStore(const LazySource &source) {

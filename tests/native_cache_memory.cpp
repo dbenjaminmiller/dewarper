@@ -484,6 +484,11 @@ int main() {
         memory.trim(oldest->residency.get());
         require(oldest->residency->bytes() == 80 && !newest->residency->bytes(),
                 "the currently requested cache was evicted");
+        require(used->evictions == 1, "an empty cache was evicted twice");
+        used->residency->setBytes(80);
+        memory.trim(oldest->residency.get());
+        require(used->evictions == 2 && memory.retainedBytes() == 80,
+                "a refilled cache was missing from the next snapshot");
         used.reset();
         newest.reset();
         oldest.reset();

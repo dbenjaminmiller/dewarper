@@ -51,12 +51,15 @@ var<workgroup> line: array<u32, LINE>;
 
 fn float_pass(group: vec3<u32>, local: u32, columns: bool) {
     let length = select(P.width, P.height, columns);
+    let ksize = select(P.ksize_x, P.ksize_y, columns);
+    let anchor = select(P.anchor_x, P.anchor_y, columns);
+    let toff = select(P.off_x, P.off_y, columns);
     let start = group.x * TILE;
-    let first = i32(start) - i32(P.anchor_x);
+    let first = i32(start) - i32(anchor);
     let offset = (group.y / P.in_step) * P.words + group.y % P.in_step;
     var sum = vec4<f32>(0.0);
-    for (var base = 0u; base < P.ksize_x; base += LINE - TILE + 1u) {
-        let count = min(P.ksize_x - base, LINE - TILE + 1u);
+    for (var base = 0u; base < ksize; base += LINE - TILE + 1u) {
+        let count = min(ksize - base, LINE - TILE + 1u);
         for (var i = local; i < TILE + count - 1u; i += 64u) {
             let at = u32(border_index(first + i32(base + i), i32(length)));
             if (columns) {
@@ -69,7 +72,7 @@ fn float_pass(group: vec3<u32>, local: u32, columns: bool) {
         for (var k = 0u; k < count; k++) {
             let i = k + local;
             let values = vec4<u32>(line[i], line[i + 64u], line[i + 128u], line[i + 192u]);
-            sum = fma(bitcast<vec4<f32>>(values), vec4<f32>(bitcast<f32>(table[base + k])), sum);
+            sum = fma(bitcast<vec4<f32>>(values), vec4<f32>(bitcast<f32>(table[toff + base + k])), sum);
         }
         workgroupBarrier();
     }
@@ -98,7 +101,8 @@ fn four_values(i: u32) -> vec4<f32> {
 
 fn symmetric_columns(group: vec3<u32>, local: u32) {
     let start = group.x * TILE;
-    let mid = P.anchor_x;
+    let mid = P.anchor_y;
+    let toff = P.off_y;
     let span = LINE / 2u;
     let offset = group.y * P.height;
     var sum = vec4<f32>(0.0);
@@ -113,11 +117,11 @@ fn symmetric_columns(group: vec3<u32>, local: u32) {
         }
         workgroupBarrier();
         if (base == 0u) {
-            sum = four_values(local + span) * bitcast<f32>(table[mid]);
+            sum = four_values(local + span) * bitcast<f32>(table[toff + mid]);
         }
         for (var k = max(1u, base); k <= end; k++) {
             let pair = four_values(local + end - k) + four_values(local + span + k - base);
-            sum = fma(pair, vec4<f32>(bitcast<f32>(table[mid + k])), sum);
+            sum = fma(pair, vec4<f32>(bitcast<f32>(table[toff + mid + k])), sum);
         }
         workgroupBarrier();
     }
@@ -165,38 +169,64 @@ fn color_rows(@builtin(workgroup_id) group: vec3<u32>,
     for (var j = 0u; j < 2u; j++) {
         let i = (local + j * 64u) * 2u;
         if (base + i < P.width) {
-            let offset = y * P.off_y + (base + i) / 2u * 3u + channel;
+            let offset = ((base + i) / 2u * 3u + channel) * P.height + y;
             work[offset] = line[i] | (line[i + 1u] << 16u);
         }
     }
 }
 
 @compute @workgroup_size(64)
-fn color_columns(@builtin(global_invocation_id) id: vec3<u32>) {
-    let word = id.x;
-    let y = id.y;
-    if (word >= P.words) { return; }
-    let i = word * 4u + vec4<u32>(0u, 1u, 2u, 3u);
-    let x = i / vec4<u32>(3u);
-    let addr = min(x / vec4<u32>(2u) * 3u + i % vec4<u32>(3u), vec4<u32>(P.off_y - 1u));
-    let shift = (x & vec4<u32>(1u)) * 16u;
-    var sum = vec4<u32>(0u);
-    for (var k = 0u; k < P.ksize_x; k++) {
-        let row = u32(border_index(i32(y + k) - i32(P.anchor_x), i32(P.height)));
-        let off = row * P.off_y;
-        let lanes = vec4<u32>(work[off + addr.x], work[off + addr.y],
-                              work[off + addr.z], work[off + addr.w]);
-        sum += ((lanes >> shift) & vec4<u32>(65535u)) * table[k];
+fn color_columns(@builtin(workgroup_id) group: vec3<u32>,
+                 @builtin(local_invocation_index) local: u32) {
+    let word = group.y;
+    let start = group.x * 128u;
+    let first = i32(start) - i32(P.anchor_x);
+    let i4 = word * 4u + vec4<u32>(0u, 1u, 2u, 3u);
+    let x4 = i4 / vec4<u32>(3u);
+    let addr = min(x4 / vec4<u32>(2u) * 3u + i4 % vec4<u32>(3u), vec4<u32>(P.off_y - 1u));
+    let shift = (x4 & vec4<u32>(1u)) * 16u;
+    let span = 512u;
+    var s0 = vec4<u32>(0u);
+    var s1 = vec4<u32>(0u);
+    for (var base = 0u; base < P.ksize_x; base += span - 128u + 1u) {
+        let count = min(P.ksize_x - base, span - 128u + 1u);
+        for (var i = local; i < 128u + count - 1u; i += 64u) {
+            let row = u32(border_index(first + i32(base + i), i32(P.height)));
+            line[i] = work[addr.x * P.height + row];
+            line[span + i] = work[addr.y * P.height + row];
+            line[2u * span + i] = work[addr.z * P.height + row];
+            line[3u * span + i] = work[addr.w * P.height + row];
+        }
+        workgroupBarrier();
+        for (var k = 0u; k < count; k++) {
+            let w = table[base + k];
+            let p0 = local + k;
+            let p1 = p0 + 64u;
+            let l0 = vec4<u32>(line[p0], line[span + p0], line[2u * span + p0], line[3u * span + p0]);
+            let l1 = vec4<u32>(line[p1], line[span + p1], line[2u * span + p1], line[3u * span + p1]);
+            s0 += ((l0 >> shift) & vec4<u32>(65535u)) * w;
+            s1 += ((l1 >> shift) & vec4<u32>(65535u)) * w;
+        }
+        workgroupBarrier();
     }
-    let v = (sum + vec4<u32>(32768u)) >> vec4<u32>(16u);
-    dst[y * P.words + word] = v.x | (v.y << 8u) | (v.z << 16u) | (v.w << 24u);
+    let v0 = (s0 + vec4<u32>(32768u)) >> vec4<u32>(16u);
+    let v1 = (s1 + vec4<u32>(32768u)) >> vec4<u32>(16u);
+    let y0 = start + local;
+    if (y0 < P.height) {
+        dst[y0 * P.words + word] = v0.x | (v0.y << 8u) | (v0.z << 16u) | (v0.w << 24u);
+    }
+    let y1 = y0 + 64u;
+    if (y1 < P.height) {
+        dst[y1 * P.words + word] = v1.x | (v1.y << 8u) | (v1.z << 16u) | (v1.w << 24u);
+    }
 }
 
 @compute @workgroup_size(64)
 fn blur_rows(@builtin(workgroup_id) group: vec3<u32>,
              @builtin(local_invocation_index) local: u32) {
     let y = group.y;
-    let first = i32(group.x * TILE) - i32(P.anchor_x);
+    let base = group.x * TILE;
+    let first = i32(base) - i32(P.anchor_x);
     let count = TILE + P.ksize_x - 1u;
     for (var i = local; i < count; i += 64u) {
         let x = border_index(first + i32(i), i32(P.width));
@@ -207,38 +237,78 @@ fn blur_rows(@builtin(workgroup_id) group: vec3<u32>,
         line[i] = value;
     }
     workgroupBarrier();
+    var sums = vec4<u32>(0u);
+    for (var k = 0u; k < P.ksize_x; k++) {
+        let w = table[P.off_x + k];
+        let i = local + k;
+        sums += w * vec4<u32>(line[i], line[i + 64u], line[i + 128u], line[i + 192u]);
+    }
+    workgroupBarrier();
     for (var c = 0u; c < 4u; c++) {
-        let i = local + c * 64u;
-        let x = group.x * TILE + i;
-        var sum = 0u;
-        for (var k = 0u; k < P.ksize_x; k++) {
-            sum += table[P.off_x + k] * line[i + k];
-        }
-        if (x < P.width) {
-            work[y * P.words * 4u + x] = sum;
+        line[local + c * 64u] = sums[c];
+    }
+    workgroupBarrier();
+    for (var c = 0u; c < 2u; c++) {
+        let i = (local + c * 64u) * 2u;
+        let pair = (base + i) >> 1u;
+        if (pair < P.words * 2u) {
+            let lo = select(0u, line[i], base + i < P.width);
+            let hi = select(0u, line[i + 1u], base + i + 1u < P.width);
+            work[pair * P.height + y] = lo | (hi << 16u);
         }
     }
 }
 
 @compute @workgroup_size(64)
-fn blur_columns(@builtin(global_invocation_id) id: vec3<u32>) {
-    let word = id.x;
-    let y = id.y;
-    if (word >= P.words || y >= P.height) {
-        return;
-    }
-    var sum = vec4<u32>(0u);
-    for (var k = 0u; k < P.ksize_y; k++) {
-        let row = border_index(i32(y + k) - i32(P.anchor_y), i32(P.height));
-        if (row < 0) {
-            continue;
+fn blur_columns(@builtin(workgroup_id) group: vec3<u32>,
+                @builtin(local_invocation_index) local: u32) {
+    let word = group.y;
+    let start = group.x * TILE;
+    let first = i32(start) - i32(P.anchor_y);
+    let span = LINE / 2u;
+    let base0 = word * 2u * P.height;
+    let base1 = base0 + P.height;
+    var s0 = vec4<u32>(0u);
+    var s1 = vec4<u32>(0u);
+    var s2 = vec4<u32>(0u);
+    var s3 = vec4<u32>(0u);
+    for (var base = 0u; base < P.ksize_y; base += span - TILE + 1u) {
+        let count = min(P.ksize_y - base, span - TILE + 1u);
+        for (var i = local; i < TILE + count - 1u; i += 64u) {
+            let row = border_index(first + i32(base + i), i32(P.height));
+            var v0 = 0u;
+            var v1 = 0u;
+            if (row >= 0) {
+                v0 = work[base0 + u32(row)];
+                v1 = work[base1 + u32(row)];
+            }
+            line[i] = v0;
+            line[span + i] = v1;
         }
-        let at = (u32(row) * P.words + word) * 4u;
-        sum += table[P.off_y + k] *
-               vec4<u32>(work[at], work[at + 1u], work[at + 2u], work[at + 3u]);
+        workgroupBarrier();
+        for (var k = 0u; k < count; k++) {
+            let w = table[P.off_y + base + k];
+            let i = local + k;
+            let p0 = vec4<u32>(line[i], line[i + 64u], line[i + 128u], line[i + 192u]);
+            let p1 = vec4<u32>(line[span + i], line[span + i + 64u],
+                               line[span + i + 128u], line[span + i + 192u]);
+            s0 += w * (p0 & vec4<u32>(65535u));
+            s1 += w * (p0 >> vec4<u32>(16u));
+            s2 += w * (p1 & vec4<u32>(65535u));
+            s3 += w * (p1 >> vec4<u32>(16u));
+        }
+        workgroupBarrier();
     }
-    let out = min((sum + vec4<u32>(32768u)) >> vec4<u32>(16u), vec4<u32>(255u));
-    dst[y * P.words + word] = out.x | (out.y << 8u) | (out.z << 16u) | (out.w << 24u);
+    let r0 = min((s0 + vec4<u32>(32768u)) >> vec4<u32>(16u), vec4<u32>(255u));
+    let r1 = min((s1 + vec4<u32>(32768u)) >> vec4<u32>(16u), vec4<u32>(255u));
+    let r2 = min((s2 + vec4<u32>(32768u)) >> vec4<u32>(16u), vec4<u32>(255u));
+    let r3 = min((s3 + vec4<u32>(32768u)) >> vec4<u32>(16u), vec4<u32>(255u));
+    for (var j = 0u; j < 4u; j++) {
+        let y = start + local + j * 64u;
+        if (y < P.height) {
+            dst[y * P.words + word] = r0[j] | (r1[j] << 8u) | (r2[j] << 16u) | (r3[j] << 24u);
+        }
+    }
 }
 
 fn combine(a: u32, b: u32) -> u32 {
@@ -1344,4 +1414,68 @@ fn ink_gate(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     dst[id.x] = out;
+}
+
+fn reflect_at(p: i32, n: i32, delta: i32) -> u32 {
+    if (p >= 0 && p < n) {
+        return u32(p);
+    }
+    if (n <= 1) {
+        return 0u;
+    }
+    var q = p;
+    loop {
+        if (q < 0) {
+            q = -q - 1 + delta;
+        } else {
+            q = n - 1 - (q - n) - delta;
+        }
+        if (q >= 0 && q < n) {
+            break;
+        }
+    }
+    return u32(q);
+}
+
+@compute @workgroup_size(64)
+fn staff_profiles(@builtin(workgroup_id) group: vec3<u32>,
+                  @builtin(local_invocation_index) local: u32) {
+    let col_idx = group.y / P.runs;
+    let slope_idx = group.y % P.runs;
+    let center_x = i32(table[col_idx]);
+    let slope = bitcast<f32>(table[P.words + slope_idx]);
+    let half_w = i32(P.ksize_x);
+    let width = 2 * half_w + 1;
+    let inv_w = bitcast<f32>(P.pad0);
+    let y_start = i32(group.x * 64u) - 1;
+    let h = i32(P.height);
+    let w = i32(P.width);
+    for (var i = local; i < 66u; i += 64u) {
+        let y = i32(reflect_at(y_start + i32(i), h, 1));
+        var sum = 0.0;
+        for (var j = 0; j < width; j++) {
+            let dx = f32(j - half_w);
+            let col = reflect_at(center_x + j - half_w, w, 0);
+            let v = fma(slope, dx, f32(y));
+            let top = i32(floor(v));
+            let inside = top >= 0 && top + 1 < h;
+            let r0 = select(reflect_at(top, h, 0), u32(top), inside);
+            let r1 = select(reflect_at(top + 1, h, 0), u32(top + 1), inside);
+            let a = bitcast<f32>(src[r0 * P.width + col]);
+            let b = bitcast<f32>(src[r1 * P.width + col]);
+            sum += fma(v - f32(top), b - a, a);
+        }
+        line[i] = bitcast<u32>(sum * inv_w);
+    }
+    workgroupBarrier();
+    let out_y = group.x * 64u + local;
+    if (out_y < P.height) {
+        let w0 = bitcast<f32>(P.off_x);
+        let w1 = bitcast<f32>(P.off_y);
+        let above = bitcast<f32>(line[local]);
+        let mid = bitcast<f32>(line[local + 1u]);
+        let below = bitcast<f32>(line[local + 2u]);
+        let blurred = fma(above + below, w1, mid * w0);
+        dst[group.y * P.height + out_y] = bitcast<u32>(blurred);
+    }
 }

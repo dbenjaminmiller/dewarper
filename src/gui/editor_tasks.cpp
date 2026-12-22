@@ -1,6 +1,7 @@
 #include "editor_frame.hpp"
 #include "app_text.hpp"
 #include "app_widgets.hpp"
+#include "check_tree.hpp"
 #include "concurrent_images.hpp"
 #include "default_settings.hpp"
 #include "page_editing.hpp"
@@ -460,6 +461,35 @@ void postTaskEnd(const std::shared_ptr<dewarper::gui::WorkerChannel> &channel, T
     postPayload(channel, kTaskEnded, std::make_shared<TaskEnd>(std::move(end)));
 }
 
+void postThumbnail(const std::shared_ptr<dewarper::gui::WorkerChannel> &channel, std::uint64_t task,
+                   const SourceKey &source, const cv::Mat &shown) {
+    auto update = std::make_shared<ImportUpdate>();
+    update->kind = ImportUpdate::Kind::Thumbnail;
+    update->task = task;
+    update->source = source;
+    update->previews.push_back(sourcePreview(shown));
+    postImportUpdate(channel, std::move(update));
+}
+
+// Finding which way up a page is takes far longer than reading it.
+engine::InputImage readUpright(const SourceKey &source, std::optional<int> orientation,
+                               const engine::SourceInspection *inspection,
+                               const std::function<void()> &checkpoint,
+                               const std::function<void(const cv::Mat &)> &show) {
+    const bool find = !orientation && inspection && !inspection->orientation(source.second);
+    auto image = engine::readImage(source.first, source.second, find ? 0 : orientation, inspection,
+                                   checkpoint);
+    checkpoint();
+    show(image.bgr);
+    if (find) {
+        engine::turnUpright(image, source.second, inspection);
+        checkpoint();
+        if (image.automatic_quarter_turns != 0)
+            show(image.bgr);
+    }
+    return image;
+}
+
 std::function<void()> taskWork(std::shared_ptr<dewarper::gui::WorkerChannel> channel,
                                std::uint64_t id, std::function<void()> work, fs::path source = {}) {
     return [channel = std::move(channel), id, work = std::move(work), source = std::move(source)] {
@@ -541,16 +571,8 @@ void EditorFrame::startTask(std::uint64_t id) {
             engine::PipelineCallbacks callbacks;
             callbacks.interactive = interactive;
             callbacks.cancelled = [channel] { return channel->isCancelled(); };
-            auto update = std::make_shared<ImportUpdate>();
-            update->kind = ImportUpdate::Kind::Thumbnail;
-            update->task = id;
-            update->source = key;
-            update->previews.push_back(
-                sourcePreview(engine::readImage(key.first, key.second, orientation,
-                                                inspection.get(), stop_if_cancelled)
-                                  .bgr));
-            stop_if_cancelled();
-            postImportUpdate(channel, std::move(update));
+            readUpright(key, orientation, inspection.get(), stop_if_cancelled,
+                        [&](const cv::Mat &shown) { postThumbnail(channel, id, key, shown); });
         };
         break;
     }
@@ -579,16 +601,11 @@ void EditorFrame::startTask(std::uint64_t id) {
                 warn({warning, WarnedImage{key, std::nullopt}});
             };
             stop_if_cancelled();
-            auto decoded = engine::readImage(key.first, key.second, settings.analysis.orientation,
-                                             inspection.get(), stop_if_cancelled);
-            if (send_thumbnail) {
-                auto thumbnail = std::make_shared<ImportUpdate>();
-                thumbnail->kind = ImportUpdate::Kind::Thumbnail;
-                thumbnail->task = id;
-                thumbnail->source = key;
-                thumbnail->previews.push_back(sourcePreview(decoded.bgr));
-                postImportUpdate(channel, std::move(thumbnail));
-            }
+            auto decoded = readUpright(key, settings.analysis.orientation, inspection.get(),
+                                       stop_if_cancelled, [&](const cv::Mat &shown) {
+                                           if (send_thumbnail)
+                                               postThumbnail(channel, id, key, shown);
+                                       });
             stop_if_cancelled();
             auto update = std::make_shared<ImportUpdate>();
             update->kind = ImportUpdate::Kind::Corrected;
@@ -1280,22 +1297,35 @@ void EditorFrame::cancelPageCorrections() {
 }
 
 namespace {
-void addChecklist(wxWindow *parent, wxSizer *layout, wxCheckListBox *list, int gap,
-                  std::function<void()> changed) {
-    layout->Add(list, 1, wxEXPAND | wxLEFT | wxRIGHT, gap);
+int dialogMargin(wxWindow *dialog) {
+#ifdef __WXOSX__
+    return dewarper::gui::dipPixels(dialog, 20);
+#else
+    return dewarper::gui::dipPixels(dialog, 16);
+#endif
+}
+
+void addTickingButtons(wxWindow *parent, wxSizer *layout, std::function<void(bool)> tick_all) {
+    const int spacing = dewarper::gui::dipPixels(parent, 8);
     auto *row = new wxBoxSizer(wxHORIZONTAL);
     auto *select_all = new wxButton(parent, wxID_ANY, buttonLabel(_("Se&lect All")));
     auto *deselect_all = new wxButton(parent, wxID_ANY, buttonLabel(_("&Deselect All")));
-    row->Add(select_all, 0, wxRIGHT, gap / 2);
+    row->Add(select_all, 0, wxRIGHT, spacing);
     row->Add(deselect_all);
-    layout->Add(row, 0, wxLEFT | wxRIGHT | wxTOP, gap);
-    const auto tick_all = [list, changed](bool ticked) {
+    layout->AddSpacer(spacing);
+    layout->Add(row, 0, wxLEFT | wxRIGHT, dialogMargin(parent));
+    select_all->Bind(wxEVT_BUTTON, [tick_all](wxCommandEvent &) { tick_all(true); });
+    deselect_all->Bind(wxEVT_BUTTON, [tick_all](wxCommandEvent &) { tick_all(false); });
+}
+
+void addChecklist(wxWindow *parent, wxSizer *layout, wxCheckListBox *list,
+                  std::function<void()> changed) {
+    layout->Add(list, 1, wxEXPAND | wxLEFT | wxRIGHT, dialogMargin(parent));
+    addTickingButtons(parent, layout, [list, changed](bool ticked) {
         for (unsigned int index = 0; index < list->GetCount(); ++index)
             list->Check(index, ticked);
         changed();
-    };
-    select_all->Bind(wxEVT_BUTTON, [tick_all](wxCommandEvent &) { tick_all(true); });
-    deselect_all->Bind(wxEVT_BUTTON, [tick_all](wxCommandEvent &) { tick_all(false); });
+    });
     list->Bind(wxEVT_CHECKLISTBOX, [changed](wxCommandEvent &event) {
         changed();
         event.Skip();
@@ -1307,6 +1337,54 @@ bool anyChecked(const wxCheckListBox *list) {
         if (list->IsChecked(index))
             return true;
     return false;
+}
+
+using dewarper::gui::CheckGroups;
+
+struct OfferedSettings {
+    wxString label;
+    std::vector<std::pair<copy_setting::Setting, wxString>> settings;
+};
+
+std::vector<OfferedSettings> offeredSettings() {
+    using namespace copy_setting;
+    return {{_("Import"),
+             {{PageMode, _("Page configuration mode (whole image)")},
+              {CorrectionType, _("Correction type")},
+              {Music, _("Content type")},
+              {Crinkles, _("Crinkle correction")},
+              {AnalysisSize, _("Maximum analysis dimension")},
+              {Orientation, _("Orientation")}}},
+            {_("Crop"),
+             {{CropMode, _("Crop mode")},
+              {CropMargin, _("Crop margin")},
+              {CropBackground, _("Crop background")}}},
+            {_("Export"),
+             {{Rotation, _("Rotation")},
+              {OutputScale, _("Output scale")},
+              {HeightRatio, _("Height ratio")},
+              {OutputWidth, _("Output width")}}}};
+}
+
+std::shared_ptr<CheckGroups> settingsChecklist(const std::vector<OfferedSettings> &offered,
+                                               bool crop_mode) {
+    std::vector<CheckGroups::Group> groups;
+    for (const auto &[label, settings] : offered) {
+        auto &group = groups.emplace_back();
+        group.label = label;
+        for (const auto &[setting, name] : settings)
+            group.rows.push_back({name, crop_mode || setting != copy_setting::CropMode});
+    }
+    return std::make_shared<CheckGroups>(std::move(groups));
+}
+
+copy_setting::Fields tickedSettings(const std::vector<OfferedSettings> &offered,
+                                    const CheckGroups &checklist) {
+    copy_setting::Fields fields{};
+    for (std::size_t group = 0; group < offered.size(); ++group)
+        for (std::size_t row = 0; row < offered[group].settings.size(); ++row)
+            fields[offered[group].settings[row].first] = checklist.groups()[group].rows[row].ticked;
+    return fields;
 }
 } // namespace
 
@@ -1352,48 +1430,34 @@ void EditorFrame::applySettingsToImages() {
         return;
     }
     const bool custom_crop = source.copy->crop_mode == 3;
+    const auto offered = offeredSettings();
+    const auto settings = settingsChecklist(offered, !custom_crop);
     wxDialog dialog(this, wxID_ANY, _("Copy Settings to Other Pages"));
     const auto gap = [&dialog](int pixels) { return dewarper::gui::dipPixels(&dialog, pixels); };
+    const int margin = dialogMargin(&dialog);
     auto *layout = new wxBoxSizer(wxVERTICAL);
     auto *description = new wxStaticText(
         &dialog, wxID_ANY,
         _("Copy settings of the current page to other pages. Choose the &settings to copy:"));
     description->Wrap(gap(390));
-    layout->Add(description, 0, wxALL, gap(16));
-    using namespace copy_setting;
-    std::vector<std::pair<Setting, wxString>> offered{
-        {PageMode, _("Page configuration mode (whole image)")},
-        {CorrectionType, _("Correction type")},
-        {Music, _("Content type")},
-        {Crinkles, _("Crinkle correction")},
-        {AnalysisSize, _("Maximum analysis dimension")},
-        {Orientation, _("Orientation")},
-        {CropMode, _("Crop mode")},
-        {CropMargin, _("Crop margin")},
-        {CropBackground, _("Crop background")},
-        {Rotation, _("Rotation")},
-        {OutputScale, _("Output scale")},
-        {HeightRatio, _("Height ratio")},
-        {OutputWidth, _("Output width")}};
-    wxArrayString labels;
-    for (const auto &[setting, label] : offered)
-        labels.Add(label);
-    auto *settings = new wxCheckListBox(&dialog, wxID_ANY, wxDefaultPosition,
-                                        wxSize(gap(390), gap(240)), labels);
-    for (unsigned int index = 0; index < labels.size(); ++index)
-        settings->Check(index, !(custom_crop && offered[index].first == CropMode));
+    layout->Add(description, 0, wxLEFT | wxRIGHT | wxTOP, margin);
+    layout->AddSpacer(gap(8));
+    layout->Add(dewarper::gui::createCheckTree(&dialog, wxSize(gap(390), gap(400)), settings), 1,
+                wxEXPAND | wxLEFT | wxRIGHT, margin);
     wxButton *all = nullptr, *selected = nullptr;
-    addChecklist(&dialog, layout, settings, gap(16), [settings, &all, &selected] {
-        const bool any = anyChecked(settings);
+    settings->changed = [&settings, &all, &selected] {
+        const bool any = settings->anyTicked();
         all->Enable(any);
         selected->Enable(any);
-    });
+    };
+    addTickingButtons(&dialog, layout, [settings](bool ticked) { settings->tickAll(ticked); });
     const auto sidebar_selection = selectedSidebarPages();
     const bool use_sidebar_selection = sidebar_selection.size() > 1;
     auto *hint =
         new wxStaticText(&dialog, wxID_ANY, _("Changing settings resets manual corrections."));
     hint->Wrap(gap(390));
-    layout->Add(hint, 0, wxALL, gap(16));
+    layout->AddSpacer(gap(16));
+    layout->Add(hint, 0, wxLEFT | wxRIGHT, margin);
     auto *buttons = new wxStdDialogButtonSizer;
     all = new wxButton(&dialog, wxID_OK, buttonLabel(_("Copy to &All")));
     selected = new wxButton(
@@ -1402,25 +1466,20 @@ void EditorFrame::applySettingsToImages() {
     buttons->SetAffirmativeButton(all);
     buttons->SetNegativeButton(selected);
     buttons->SetCancelButton(new wxButton(&dialog, wxID_CANCEL));
-    plainDialogButtons(&dialog);
-    buttons->Realize();
+    arrangeDialogButtons(&dialog, buttons);
     all->SetDefault();
-    layout->Add(buttons, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, gap(16));
+    layout->Add(buttons, 0, wxEXPAND | wxALL, margin);
     dialog.SetSizerAndFit(layout);
     selected->Bind(wxEVT_BUTTON, [&dialog](wxCommandEvent &) { dialog.EndModal(wxID_NO); });
     if (const int action = showSheet(dialog); action == wxID_OK || action == wxID_NO)
-        chooseSettingsCopyTargets(source.copy, source.waiting, action == wxID_OK, [&] {
-            std::array<bool, copy_setting::Count> copied{};
-            for (unsigned int index = 0; index < offered.size(); ++index)
-                copied[offered[index].first] = settings->IsChecked(index);
-            return copied;
-        }());
+        chooseSettingsCopyTargets(source.copy, source.waiting, action == wxID_OK,
+                                  tickedSettings(offered, *settings));
 }
 
 void EditorFrame::chooseSettingsCopyTargets(std::shared_ptr<SettingsCopy> copy,
                                             const std::optional<SourceKey> &waiting_source,
                                             bool all, const copy_setting::Fields &copied) {
-    if (std::none_of(copied.begin(), copied.end(), [](bool value) { return value; }))
+    if (std::find(copied.begin(), copied.end(), true) == copied.end())
         return;
     copy->copied = copied;
     using Choice = dewarper::gui::SettingsCopyTarget;
@@ -1490,7 +1549,9 @@ void EditorFrame::chooseSettingsCopyTargets(std::shared_ptr<SettingsCopy> copy,
         auto *selection_layout = new wxBoxSizer(wxVERTICAL);
         auto *message = new wxStaticText(&selection, wxID_ANY,
                                          _("Choose the &pages to receive the selected settings:"));
-        selection_layout->Add(message, 0, wxALL, gap(16));
+        const int margin = dialogMargin(&selection);
+        selection_layout->Add(message, 0, wxLEFT | wxRIGHT | wxTOP, margin);
+        selection_layout->AddSpacer(gap(8));
         auto *pages = new wxCheckListBox(&selection, wxID_ANY, wxDefaultPosition,
                                          wxSize(gap(390), gap(280)), names);
         for (std::size_t index = 0; index < choices.size(); ++index)
@@ -1499,10 +1560,9 @@ void EditorFrame::chooseSettingsCopyTargets(std::shared_ptr<SettingsCopy> copy,
         auto *apply = new wxButton(&selection, wxID_OK, buttonLabel(_("&Copy")));
         selection_buttons->SetAffirmativeButton(apply);
         selection_buttons->SetCancelButton(new wxButton(&selection, wxID_CANCEL));
-        plainDialogButtons(&selection);
-        selection_buttons->Realize();
+        arrangeDialogButtons(&selection, selection_buttons);
         apply->SetDefault();
-        addChecklist(&selection, selection_layout, pages, gap(16),
+        addChecklist(&selection, selection_layout, pages,
                      [pages, apply] { apply->Enable(anyChecked(pages)); });
         apply->Enable(anyChecked(pages));
         const auto current = sidebar_position(
@@ -1526,8 +1586,8 @@ void EditorFrame::chooseSettingsCopyTargets(std::shared_ptr<SettingsCopy> copy,
         add_following(_("Select All &Following Pages"), next, 1);
         add_following(_("Select &Every Other Following Page"), next + 1, 2);
         selection_layout->AddSpacer(gap(8));
-        selection_layout->Add(following, 0, wxLEFT | wxRIGHT, gap(16));
-        selection_layout->Add(selection_buttons, 0, wxEXPAND | wxALL, gap(16));
+        selection_layout->Add(following, 0, wxLEFT | wxRIGHT, margin);
+        selection_layout->Add(selection_buttons, 0, wxEXPAND | wxALL, margin);
         selection.SetSizerAndFit(selection_layout);
         std::vector<bool> marked;
         for (const auto &choice : choices)

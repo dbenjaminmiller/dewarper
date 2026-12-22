@@ -2,6 +2,8 @@
 #include "dewarper/numerics.hpp"
 #include "fit_math.hpp"
 #include "geometry_math.hpp"
+#include "gpu_analysis.hpp"
+#include "parallel.hpp"
 #include "parallel_morphology.hpp"
 #include "statistics.hpp"
 #include <opencv2/calib3d.hpp>
@@ -550,11 +552,16 @@ Spread jackknife(const Problem &problem, const Fit &fit, Freedom free, double fo
     std::array<std::size_t, kBlocks * kBlocks> counts{};
     for (std::size_t i = 0; i < problem.points(); ++i)
         ++counts[problem.block(i)];
-    std::vector<Fit> fits;
-    for (int b = 0; b < kBlocks * kBlocks; ++b)
+    std::array<std::optional<Fit>, kBlocks * kBlocks> refits;
+    detail::parallelTasks(kBlocks * kBlocks, [&](int b) {
         if (counts[b] * 50 >= problem.points())
             if (auto refit = solve(problem, fit.pose, free, focal_reference, b); refit.usable)
-                fits.push_back(refit);
+                refits[b] = std::move(refit);
+    });
+    std::vector<Fit> fits;
+    for (auto &refit : refits)
+        if (refit)
+            fits.push_back(std::move(*refit));
     Spread spread;
     spread.samples = static_cast<int>(fits.size());
     if (fits.size() < 6) {
@@ -718,13 +725,20 @@ std::vector<std::vector<cv::Point2d>> detectRoundMarks(const cv::Mat &gray, doub
     if (gray.empty() || gray.type() != CV_8UC1 || !(spacing >= 6))
         return marks;
     const int side = int(2 * spacing) | 1;
-    cv::Mat background, darker, lighter, labels, stats, centres;
-    detail::cpuMorphology(gray, background, cv::MORPH_CLOSE,
-                          cv::getStructuringElement(cv::MORPH_RECT, {side, side}));
-    gray.convertTo(darker, CV_16U, 10);
-    background.convertTo(lighter, CV_16U, 7);
-    const cv::Mat ink = (darker < lighter) & (background - gray > 30);
-    const int count = cv::connectedComponentsWithStats(ink, labels, stats, centres, 8, CV_32S);
+    cv::Mat background, ink(gray.size(), CV_8U), labels, stats, centres;
+    detail::morphologyEx(gray, background, cv::MORPH_CLOSE,
+                         cv::getStructuringElement(cv::MORPH_RECT, {side, side}));
+    detail::parallelChunks(gray.rows, 32, [&](int begin, int end) {
+        for (int y = begin; y < end; ++y) {
+            const auto *g = gray.ptr<std::uint8_t>(y);
+            const auto *b = background.ptr<std::uint8_t>(y);
+            auto *out = ink.ptr<std::uint8_t>(y);
+            for (int x = 0; x < gray.cols; ++x)
+                out[x] = (10 * int(g[x]) < 7 * int(b[x]) && int(b[x]) - int(g[x]) > 30) ? 255 : 0;
+        }
+    });
+    background.release();
+    const int count = detail::connectedComponentsWithStats(ink, labels, stats, centres, 8);
     const double low = CV_PI * std::pow(.12 * spacing, 2), high = CV_PI * std::pow(.4 * spacing, 2);
     const int pad = int(spacing / 2) + 2;
     for (int label = 1; label < count && marks.size() < 400; ++label) {

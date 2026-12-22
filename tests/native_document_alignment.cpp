@@ -1,4 +1,6 @@
 #include "dewarper/document_alignment.hpp"
+#include "../src/page_support.hpp"
+#include "../src/document_observations.hpp"
 #include <oneapi/tbb/task_arena.h>
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
@@ -42,6 +44,44 @@ static void checkScale(const PageModel &base) {
         const auto b = fit.inverse(base.forward(cv::Point2d{x, .45}));
         if (std::abs(b.y - a.y - .9) > .015)
             throw std::runtime_error("noisy baselines changed the height of the page");
+    }
+}
+static void checkPrintedBorder() {
+    for (double scale : {1., 2.}) {
+        PageModel page(cv::Matx33d::eye(), {0, 0, 1}, 800. * scale, {500. * scale, 600. * scale}, 0,
+                       0, 800. * scale);
+        const cv::Size size{cvRound(1000 * scale), cvRound(1200 * scale)};
+        detail::Edges edges;
+        std::vector<Points> rows;
+        for (double y : {-.35, -.10, .15, .37}) {
+            Points row;
+            for (int i = 0; i <= 20; ++i)
+                row.push_back(page.forward({-.32 + .032 * i, y}));
+            rows.push_back(std::move(row));
+        }
+        const std::vector<int> axes(rows.size(), 1);
+        for (int i = 0; i <= 160; ++i) {
+            const double t = i / 160.;
+            edges["left"].push_back(page.forward({-.47, -.57 + 1.14 * t}));
+            edges["right"].push_back(page.forward({.47, -.57 + 1.14 * t}));
+            edges["top"].push_back(page.forward({-.47 + .94 * t, -.57}));
+            edges["bottom"].push_back(page.forward({-.47 + .94 * t, .57}));
+        }
+        if (detail::refinePrintedBorder(page, edges, rows, axes, size))
+            throw std::runtime_error("a straight frame changed the page");
+        for (int i = 0; i <= 160; ++i) {
+            const double bend = 8. * scale * std::pow(std::max(0., 1. - i / 38.), 2);
+            edges["top"][i].y += bend;
+            edges["right"][160 - i].x -= bend;
+        }
+        const auto fit = detail::refinePrintedBorder(page, edges, rows, axes, size);
+        if (!fit || residual(*fit, rows) > .25 * scale ||
+            residual(*fit, {edges["top"]}) >= .35 * residual(page, {edges["top"]}) ||
+            std::abs(fit->inverse(edges["right"].back()).x - .47) > .003)
+            throw std::runtime_error("a corner bent or shifted the interior text");
+        edges.erase("left");
+        if (detail::refinePrintedBorder(page, edges, rows, axes, size))
+            throw std::runtime_error("an open frame changed the page");
     }
 }
 static void checkFrame(const PageModel &base) {
@@ -697,6 +737,59 @@ static void checkCorners(PageModel base) {
     if (!checked || std::abs(checked->inverse(end).y - .5) > 1.35 / base.pixel_scale)
         throw std::runtime_error("the visible bent corner was not recovered");
 }
+static void checkStaffHeadings() {
+    for (const int scale : {1400, 2300, 3800}) {
+        PageModel base(cv::Matx33d::eye(), {0, 0, 1}, scale, {.72 * scale, .8 * scale}, 0., 0.,
+                       scale);
+        base.music_bounds = {-.45, -.5, .45, .55};
+        const cv::Size size(cvRound(1.44 * scale), cvRound(1.6 * scale));
+        const auto text = [&](double x, double y, double slope) {
+            NonMusicLine line;
+            line.level = false;
+            for (int j = -5; j <= 5; ++j)
+                line.points.push_back(base.forward(
+                    {x + .018 * j, y + slope * .018 * j + .15 * std::sin(3. * j) / scale}));
+            return line;
+        };
+        const auto title = text(0., -.68, 0.);
+        const auto left = text(-.49, -.68, .013), right = text(.33, -.61, -.012);
+        const auto foot = text(.1, .69, .016);
+        const auto candidate = refineStaffHeadings(base, {left, title, right, foot}, size);
+        if (!candidate)
+            throw std::runtime_error("The side headings were excluded from a music page");
+        for (const auto &line : {left, title, right, foot}) {
+            auto p = candidate->inverse(line.points);
+            if (std::abs(p.front().y - p.back().y) * scale > .65)
+                throw std::runtime_error("A printed heading still slopes outside the music");
+        }
+        for (int i = -12; i <= 12; ++i)
+            for (double y : {-.5, 0., .55}) {
+                const cv::Point2d point{.037 * i, y};
+                if (cv::norm(candidate->inverse(base.forward(point)) - point) * scale > .06)
+                    throw std::runtime_error("A header moved the staves");
+            }
+        NonMusicLine heading;
+        for (int j = -10; j <= 10; ++j)
+            heading.points.push_back(base.forward({.036 * j, -.68}));
+        const auto a = text(-.19, -.63, .012), b = text(.19, -.63, -.012);
+        if (!refineStaffHeadings(base, {a, b}, size))
+            throw std::runtime_error("Two consistent side headings were ignored");
+        if (refineStaffHeadings(base, {heading, a, b}, size))
+            throw std::runtime_error("A straight title bowed above two side headings");
+        auto scattered = left;
+        for (size_t j = 0; j < scattered.points.size(); ++j)
+            scattered.points[j].y += j % 2 ? 6. : -6.;
+        auto vertical = left;
+        vertical.vertical = true;
+        auto rule = left;
+        rule.kind = NonMusicLine::Kind::rule;
+        if (refineStaffHeadings(
+                base, {title, vertical, rule, scattered, text(.1, .12, .016), text(0., -.6, .09)},
+                size))
+            throw std::runtime_error("An angled note or a line within the music changed the page");
+    }
+}
+
 static void checkTitleRows(PageModel base) {
     base.pixel_scale = 2200.;
     std::vector<Points> rows;
@@ -728,11 +821,95 @@ static void checkTitleRows(PageModel base) {
         throw std::runtime_error("the title and body were not independently aligned");
 }
 
+static void checkMixedDirections() {
+    const cv::Scalar surround(45, 132, 192), stock(114, 136, 154);
+    cv::Mat cover(1500, 1100, CV_8UC3, surround);
+    cv::rectangle(cover, {120, 160}, {980, 1340}, stock, cv::FILLED);
+    const double c = std::cos(.065), s = std::sin(.065);
+    PageModel tilted(cv::Matx33d(c, -s, 0., s, c, 0., 0., 0., 1.), {0., 0., 1.}, 1500.,
+                     {550., 750.}, 0., 0., 1500.);
+    DocumentEvidence evidence;
+    evidence.reference_boundary = "paper edges";
+    for (int i = 0; i < 8; ++i) {
+        const double slope = i < 3 ? 0. : -.085;
+        Points row;
+        for (int x = 245; x <= 845; x += 50) {
+            const double y = 310. + i * 130. + (x - 550.) * slope;
+            row.emplace_back(x, y);
+            if (x == 245 || x == 845) {
+                Points stem;
+                for (int k = 0; k < 9; ++k)
+                    stem.emplace_back(x + k * 6. * slope, y - k * 6.);
+                evidence.reference_lines.push_back({"glyph_stem_" + std::to_string(x), 0, stem});
+            }
+        }
+        evidence.text_baselines.push_back(row);
+    }
+    DocumentFit fit{tilted, evidence};
+    detail::fitMixedDirections(fit, cover, {});
+    if (fit.second.page_edges.size() != 4 || fit.second.text_baselines.size() != 3 ||
+        std::abs(fit.first.rotation(0, 1)) > .005)
+        throw std::runtime_error("inclined printing tilted a flat cover");
+    fit = {tilted, evidence};
+    for (auto &guide : fit.second.reference_lines)
+        for (auto &p : guide.points)
+            p.x = guide.points.front().x;
+    detail::fitMixedDirections(fit, cover, {});
+    if (!fit.second.page_edges.empty())
+        throw std::runtime_error("inclined rows without matching stems replaced the print fit");
+    fit = {tilted, evidence};
+    cover.rowRange(0, 200).setTo(stock);
+    detail::fitMixedDirections(fit, cover, {});
+    if (!fit.second.page_edges.empty())
+        throw std::runtime_error("a partial color outline overrode text geometry");
+}
+
+static void checkSparsePrint() {
+    const double c = std::cos(.065), s = std::sin(.065);
+    PageModel tilted(cv::Matx33d(c, -s, 0., s, c, 0., 0., 0., 1.), {0., 0., 1.}, 1800.,
+                     {700., 900.}, 0., 0., 1400.);
+    DocumentEvidence evidence;
+    evidence.reference_boundary = "paper edges";
+    for (int x = 50; x < 1350; x += 10)
+        evidence.physical_page_edges["top"].emplace_back(x, 120.);
+    evidence.page_edges = evidence.physical_page_edges;
+    cv::Mat page(1800, 1400, CV_8UC3, cv::Scalar(160, 190, 220));
+    for (int y : {400, 440, 480}) {
+        Points row;
+        for (int x = 400; x <= 600; x += 20) {
+            row.emplace_back(x, y + (x - 400.) * .065);
+            cv::putText(page, "X", row.back(), cv::FONT_HERSHEY_SIMPLEX, .7, {140, 40, 50}, 2);
+        }
+        evidence.text_baselines.push_back(row);
+    }
+    DocumentFit fit{tilted, evidence};
+    detail::fitMixedDirections(fit, page, {});
+    if (fit.first.diagnostics.contains("inclined_cluster_rows"))
+        throw std::runtime_error("a single edge changed the tilt without printed evidence");
+    cv::putText(page, "Printed in Great Britain", {350, 700}, cv::FONT_HERSHEY_SIMPLEX, 1.3,
+                cv::Scalar::all(25), 3);
+    detail::fitMixedDirections(fit, page, {});
+    if (!fit.first.diagnostics.contains("inclined_cluster_rows") ||
+        std::abs(fit.first.rotation(0, 1)) > .005)
+        throw std::runtime_error("a small tilted stamp overruled the imprint and paper edge");
+    for (auto &p : evidence.physical_page_edges["top"])
+        p.y += .065 * p.x;
+    evidence.page_edges = evidence.physical_page_edges;
+    fit = {tilted, evidence};
+    detail::fitMixedDirections(fit, page, {});
+    if (fit.first.diagnostics.contains("inclined_cluster_rows"))
+        throw std::runtime_error("an isolated heading overruled aligned text and paper");
+}
+
 int main() {
+    checkSparsePrint();
+    checkMixedDirections();
     PageModel base(cv::Matx33d::eye(), {0, 0, 1}, 800, {500, 600}, 0, 0, 800);
     checkScale(base);
     checkTitleRows(base);
+    checkStaffHeadings();
     checkFrame(base);
+    checkPrintedBorder();
     checkPanel(base);
     checkOrnamentSpacing(base);
     checkCorners(base);

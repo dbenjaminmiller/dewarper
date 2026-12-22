@@ -22,6 +22,8 @@ wxString buttonLabel(const wxString &label);
 
 void plainDialogButtons(wxWindow *dialog);
 
+void arrangeDialogButtons(wxDialog *dialog, wxStdDialogButtonSizer *buttons);
+
 bool revealFiles(const std::vector<fs::path> &paths);
 
 wxTopLevelWindow *activeWindow();

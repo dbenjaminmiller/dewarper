@@ -3,6 +3,18 @@
   <channel>
     <title>Dewarper</title>
     <item>
+      <title>Dewarper 1.1.4</title>
+      <pubDate>Tue, 22 Dec 2026 09:46:31 GMT</pubDate>
+      <sparkle:version>1.1.4</sparkle:version>
+      <sparkle:shortVersionString>1.1.4</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>10.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/dbenjaminmiller/dewarper/releases/tag/v1.1.4</sparkle:fullReleaseNotesLink>
+      <description>&lt;ul&gt;&lt;li&gt;Improved dewarping and cropping algorithms.&lt;/li&gt;&lt;li&gt;Improved GPU acceleration.&lt;/li&gt;&lt;/ul&gt;
+</description>
+      <enclosure type="application/octet-stream" url="https://github.com/dbenjaminmiller/dewarper/releases/download/v1.1.4/dewarper-1.1.4-windows-amd64-setup.exe" sparkle:os="windows-x64" sparkle:installerArguments="/UPDATE" sparkle:edSignature="fCyR7Sz+xweb0KrRCyeDc3Dpc+7/JW17y3fblA+NS4KILFUZlj5deSqMRlN8uwCG1weennzDHOTdRAvSVaB9Bg==" length="39295520" />
+      <enclosure type="application/octet-stream" url="https://github.com/dbenjaminmiller/dewarper/releases/download/v1.1.4/dewarper-1.1.4-windows-arm64-setup.exe" sparkle:os="windows-arm64" sparkle:installerArguments="/UPDATE" sparkle:edSignature="tSyp4tP+Gn5de/VYJy0c7MaMF0hoK6idKrGY9lRL36jLPVAUXkI2mD00VvPrL0BYcBRdCf9dapcXWZ5zV2X7Dg==" length="33768515" />
+    </item>
+    <item>
       <title>Dewarper 1.1.3</title>
       <pubDate>Fri, 18 Dec 2026 19:44:35 GMT</pubDate>
       <sparkle:version>1.1.3</sparkle:version>

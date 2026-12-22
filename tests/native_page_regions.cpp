@@ -123,6 +123,23 @@ int main() {
         const auto flat = dewarper::detectBoundPageRegions(flatSpreadWithWeakFold());
         require(flat.size() == 2 && std::abs(flat[0].width - 500) < 15,
                 "nearly flat blank/title spread with a weak fold was missed");
+        for (int gap : {0, 45, 9}) {
+            auto sheet = flatSpreadWithWeakFold();
+            for (int y = 150; y < 540; y += 74)
+                for (int line = 0; line < 5; ++line) {
+                    const int row = y + line * 8;
+                    cv::line(sheet, {140, row}, {500 - gap, row}, 20);
+                    cv::line(sheet, {500 + gap, row}, {860, row}, 20);
+                }
+            for (double scale : {1., 2.}) {
+                cv::Mat resized;
+                cv::resize(sheet, resized, {}, scale, scale, cv::INTER_LINEAR);
+                const auto leaves = dewarper::detectBoundPageRegions(resized);
+                require(gap ? leaves.size() == 2 : leaves.empty(),
+                        gap ? "aligned staves hid a real fold"
+                            : "a weak fold divided continuous staves");
+            }
+        }
         for (bool flipped : {false, true}) {
             cv::Mat clipped = boundSpread(true, false)(cv::Rect(0, 0, 800, 680)).clone();
             if (flipped)

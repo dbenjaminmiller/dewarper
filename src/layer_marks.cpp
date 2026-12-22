@@ -46,17 +46,17 @@ cv::Mat paperAverage(const cv::Mat &light, const cv::Mat &smoothed, const cv::Ma
     const int fine_blur = static_cast<int>(std::lround(5 * resolution)) | 1;
     cv::blur(fine, fine, {fine_blur, fine_blur});
     cv::Mat coarse_luminance = luminanceOf(coarse);
-    cv::Mat weight(light.size(), CV_32F), dark(light.size(), CV_8U);
+    cv::Mat usable(light.size(), CV_8U), dark(light.size(), CV_8U);
     parallelChunks(light.rows, 64, [&](int begin, int end) {
         for (int y = begin; y < end; ++y) {
             const auto *l = luminance.ptr<float>(y), *f = fine.ptr<float>(y),
                        *c = coarse_luminance.ptr<float>(y);
             const auto *inside = page.ptr<std::uint8_t>(y);
-            auto *w = weight.ptr<float>(y);
+            auto *w = usable.ptr<std::uint8_t>(y);
             auto *k = dark.ptr<std::uint8_t>(y);
             for (int x = 0; x < light.cols; ++x) {
                 const float darkness = 1.f - l[x] / std::max(1e-4f, std::min(f[x], c[x]));
-                w[x] = inside[x] && darkness < .12f ? 1.f : 0.f;
+                w[x] = inside[x] && darkness < .12f;
                 k[x] = darkness > .4f ? 255 : 0;
             }
         }
@@ -64,56 +64,75 @@ cv::Mat paperAverage(const cv::Mat &light, const cv::Mat &smoothed, const cv::Ma
     luminance.release();
     coarse_luminance.release();
     detail::dilate(dark, dark, disc(3 * resolution));
-    weight.setTo(0.f, dark);
+    usable.setTo(0, dark);
     dark.release();
     const double radius = 8 * resolution;
-    const auto average = [&](const cv::Mat &region, cv::Mat &sum, cv::Mat &weights) {
-        weights = cv::Mat::zeros(light.size(), CV_32F);
-        weight.copyTo(weights, region);
-        sum = smoothed.clone();
-        parallelChunks(light.rows, 64, [&](int begin, int end) {
-            for (int y = begin; y < end; ++y) {
-                const auto *w = weights.ptr<float>(y);
-                auto *p = sum.ptr<cv::Vec3f>(y);
-                for (int x = 0; x < light.cols; ++x)
-                    p[x] *= w[x];
+    const auto limit = [](cv::Vec3f &value, float maximum) {
+        const float lum =
+            value[0] * kLuminance[0] + value[1] * kLuminance[1] + value[2] * kLuminance[2];
+        if (lum > maximum && lum > 0)
+            value *= maximum / lum;
+    };
+    const int padding = static_cast<int>(std::ceil(8 * radius)) + 2;
+    cv::Rect area = cv::boundingRect(usable);
+    area = (area + cv::Size(2 * padding, 2 * padding) - cv::Point(padding, padding)) &
+           cv::Rect({}, light.size());
+    cv::Mat sum(area.size(), CV_32FC3), weights(area.size(), CV_32F);
+    const auto average = [&](bool interior) {
+        parallelChunks(area.height, 64, [&](int begin, int end) {
+            for (int i = begin; i < end; ++i) {
+                const int y = area.y + i;
+                const auto *valid = usable.ptr<std::uint8_t>(y) + area.x,
+                           *within = interiors.ptr<std::uint8_t>(y) + area.x;
+                const auto *src = smoothed.ptr<cv::Vec3f>(y) + area.x;
+                auto *w = weights.ptr<float>(i);
+                auto *p = sum.ptr<cv::Vec3f>(i);
+                for (int x = 0; x < area.width; ++x) {
+                    w[x] = valid[x] && (within[x] != 0) == interior ? 1.f : 0.f;
+                    p[x] = src[x] * w[x];
+                }
             }
         });
-        cv::GaussianBlur(sum, sum, {0, 0}, radius);
-        cv::GaussianBlur(weights, weights, {0, 0}, radius);
-    };
-    cv::Mat inner_sum, inner_weight, outer_sum, outer_weight;
-    average(interiors, inner_sum, inner_weight);
-    average(~interiors, outer_sum, outer_weight);
-    cv::Mat paper(light.size(), CV_32FC3);
-    parallelChunks(light.rows, 64, [&](int begin, int end) {
-        for (int y = begin; y < end; ++y) {
-            const auto *within = interiors.ptr<std::uint8_t>(y);
-            const auto *f = fine.ptr<float>(y);
-            const auto *iw = inner_weight.ptr<float>(y), *ow = outer_weight.ptr<float>(y);
-            const auto *is = inner_sum.ptr<cv::Vec3f>(y), *os = outer_sum.ptr<cv::Vec3f>(y),
-                       *c = coarse.ptr<cv::Vec3f>(y);
-            auto *out = paper.ptr<cv::Vec3f>(y);
-            for (int x = 0; x < light.cols; ++x) {
-                const bool inner = within[x] && iw[x] > .05f;
-                out[x] = inner ? is[x] / iw[x] : ow[x] > .05f ? os[x] / ow[x] : c[x];
-                const float lum = out[x][0] * kLuminance[0] + out[x][1] * kLuminance[1] +
-                                  out[x][2] * kLuminance[2];
-                if (lum > f[x] && lum > 0)
-                    out[x] *= f[x] / lum;
+        detail::gaussianBlur(sum, sum, {0, 0}, radius);
+        detail::gaussianBlur(weights, weights, {0, 0}, radius);
+        parallelChunks(light.rows, 64, [&](int begin, int end) {
+            for (int y = begin; y < end; ++y) {
+                const auto *within = interiors.ptr<std::uint8_t>(y);
+                const auto *f = fine.ptr<float>(y);
+                auto *out = coarse.ptr<cv::Vec3f>(y);
+                if (y >= area.y && y < area.y + area.height) {
+                    const auto *w = weights.ptr<float>(y - area.y);
+                    const auto *p = sum.ptr<cv::Vec3f>(y - area.y);
+                    for (int i = 0; i < area.width; ++i) {
+                        const int x = area.x + i;
+                        if (w[i] > .05f && (!interior || within[x])) {
+                            out[x] = p[i] / w[i];
+                            if (interior)
+                                limit(out[x], f[x]);
+                        }
+                    }
+                }
+                if (!interior)
+                    for (int x = 0; x < light.cols; ++x)
+                        limit(out[x], f[x]);
             }
-        }
-    });
-    return paper;
+        });
+    };
+    average(false);
+    if (cv::countNonZero(interiors))
+        average(true);
+    return coarse;
 }
 
-double blurSigma(const cv::Mat &darkness, double resolution) {
-    cv::Mat gx, gy, gradient;
-    cv::Sobel(darkness, gx, CV_32F, 1, 0, 3, 1. / 8);
-    cv::Sobel(darkness, gy, CV_32F, 0, 1, 3, 1. / 8);
-    cv::magnitude(gx, gy, gradient);
-    gx.release();
-    gy.release();
+cv::Mat edgeStrength(const cv::Mat &raw) {
+    cv::Mat gx, gy;
+    cv::Sobel(raw, gx, CV_32F, 1, 0, 3, 1. / 8);
+    cv::Sobel(raw, gy, CV_32F, 0, 1, 3, 1. / 8);
+    cv::magnitude(gx, gy, gx);
+    return gx;
+}
+
+double blurSigma(const cv::Mat &darkness, const cv::Mat &gradient, double resolution) {
     cv::Mat high, low, peak;
     const int reach = 2 * std::max(3, static_cast<int>(std::lround(3 * resolution))) + 1;
     const cv::Mat square = cv::Mat::ones(reach, reach, CV_8U);
@@ -177,10 +196,10 @@ cv::Mat textureNoise(const cv::Mat &signed_darkness, double resolution) {
 }
 
 cv::Mat enclosed(const cv::Mat &loose, const cv::Mat &printed) {
-    cv::Mat labels, rim, inner;
-    const int count = cv::connectedComponents(loose, labels, 8, CV_32S);
+    cv::Mat labels, stats, centroids, rim, inner;
+    const int count = detail::connectedComponentsWithStats(loose, labels, stats, centroids, 8);
     detail::dilate(printed, rim, cv::Mat::ones(3, 3, CV_8U));
-    cv::erode(loose, inner, cv::Mat::ones(3, 3, CV_8U));
+    detail::erode(loose, inner, cv::Mat::ones(3, 3, CV_8U));
     std::vector<int> edge(count, 0), held(count, 0);
     for (int y = 0; y < loose.rows; ++y) {
         const auto *label = labels.ptr<int>(y);
@@ -195,18 +214,20 @@ cv::Mat enclosed(const cv::Mat &loose, const cv::Mat &printed) {
     for (int label = 1; label < count; ++label)
         keep[label] = held[label] >= .6 * edge[label] ? 255 : 0;
     cv::Mat out(loose.size(), CV_8U);
-    for (int y = 0; y < loose.rows; ++y) {
-        const auto *label = labels.ptr<int>(y);
-        auto *o = out.ptr<std::uint8_t>(y);
-        for (int x = 0; x < loose.cols; ++x)
-            o[x] = keep[label[x]];
-    }
+    parallelChunks(loose.rows, 64, [&](int begin, int end) {
+        for (int y = begin; y < end; ++y) {
+            const auto *label = labels.ptr<int>(y);
+            auto *o = out.ptr<std::uint8_t>(y);
+            for (int x = 0; x < loose.cols; ++x)
+                o[x] = keep[label[x]];
+        }
+    });
     return out;
 }
 
 cv::Mat reconstruct(const cv::Mat &mask, const cv::Mat &seeds) {
-    cv::Mat labels;
-    const int count = cv::connectedComponents(mask, labels, 8, CV_32S);
+    cv::Mat labels, stats, centroids;
+    const int count = detail::connectedComponentsWithStats(mask, labels, stats, centroids, 8);
     std::vector<std::uint8_t> keep(count, 0);
     for (int y = 0; y < mask.rows; ++y) {
         const auto *label = labels.ptr<int>(y);
@@ -284,9 +305,10 @@ cv::Mat staffInteriors(const PageResult &fit, cv::Size size) {
 void keepPrintUnderInk(cv::Mat &unlike, const cv::Mat &marks, const cv::Mat &grey_density,
                        const cv::Mat &colour_density, double print_under, double resolution) {
     const cv::Size size = unlike.size();
-    cv::Mat labels;
+    cv::Mat labels, stats, centroids;
     detail::morphologyEx(unlike, labels, cv::MORPH_CLOSE, disc(2 * resolution));
-    const int count = cv::connectedComponents(labels & marks, labels, 8, CV_32S);
+    const int count =
+        detail::connectedComponentsWithStats(labels & marks, labels, stats, centroids, 8);
     std::vector<int> start(count + 1, 0);
     const auto samples = [&](const auto &take) {
         for (int y = 0; y < size.height; ++y) {
@@ -314,14 +336,16 @@ void keepPrintUnderInk(cv::Mat &unlike, const cv::Mat &marks, const cv::Mat &gre
             share[label] = *fifth;
         }
     const float under = static_cast<float>(print_under);
-    for (int y = 0; y < size.height; ++y) {
-        const auto *label = labels.ptr<int>(y);
-        const auto *gd = grey_density.ptr<float>(y), *od = colour_density.ptr<float>(y);
-        auto *u = unlike.ptr<std::uint8_t>(y);
-        for (int x = 0; x < size.width; ++x)
-            if (u[x] && gd[x] - share[label[x]] * od[x] >= under)
-                u[x] = 0;
-    }
+    parallelChunks(size.height, 64, [&](int begin, int end) {
+        for (int y = begin; y < end; ++y) {
+            const auto *label = labels.ptr<int>(y);
+            const auto *gd = grey_density.ptr<float>(y), *od = colour_density.ptr<float>(y);
+            auto *u = unlike.ptr<std::uint8_t>(y);
+            for (int x = 0; x < size.width; ++x)
+                if (u[x] && gd[x] - share[label[x]] * od[x] >= under)
+                    u[x] = 0;
+        }
+    });
 }
 
 std::vector<int> frameRuns(const cv::Mat &labels, int count) {
@@ -428,8 +452,9 @@ cv::Mat graphiteMarks(const cv::Mat &marks, const cv::Mat &unlike, const cv::Mat
     detail::dilate(vivid, tinted, disc(10 * resolution));
     detail::dilate(lines, beside_lines, disc(3 * resolution));
     detail::dilate(inky, beside_ink, disc(3 * resolution));
-    cv::Mat labels;
-    const int count = cv::connectedComponents(marks & ~unlike & ~apart, labels, 8, CV_32S);
+    cv::Mat labels, stats, centroids;
+    const int count =
+        detail::connectedComponentsWithStats(marks & ~unlike & ~apart, labels, stats, centroids, 8);
     std::vector<std::vector<double>> offsets(count);
     std::vector<double> spreads(count, 0.), depths(count, 0.);
     std::vector<int> areas(count, 0), deep(count, 0), wide(count, 0), near_ink(count, 0),
@@ -524,7 +549,7 @@ class MarkCheckpoint {
     const PipelineCallbacks &callbacks_;
 };
 struct MarkSurface {
-    cv::Mat light, paper, darkness, raw, noise;
+    cv::Mat light, paper, darkness, edge, noise;
     double sigma;
 };
 MarkSurface measureMarkSurface(const cv::Mat &bgr, const cv::Mat &page, const PageResult &fit,
@@ -534,7 +559,7 @@ MarkSurface measureMarkSurface(const cv::Mat &bgr, const cv::Mat &page, const Pa
     const double smoothing = .8 * resolution;
     check();
     cv::Mat smoothed;
-    cv::GaussianBlur(light, smoothed, {0, 0}, smoothing);
+    detail::gaussianBlur(light, smoothed, {0, 0}, smoothing);
     check();
     cv::Mat paper;
     const int step = static_cast<int>(resolution);
@@ -554,36 +579,35 @@ MarkSurface measureMarkSurface(const cv::Mat &bgr, const cv::Mat &page, const Pa
     }
     cv::Mat paper_luminance = luminanceOf(paper);
 
-    const auto darknessOf = [&](const cv::Mat &luminance, bool clamp) {
-        check();
-        cv::Mat out(size, CV_32F);
-        parallelChunks(size.height, 64, [&](int begin, int end) {
-            for (int y = begin; y < end; ++y) {
-                const auto *l = luminance.ptr<float>(y), *p = paper_luminance.ptr<float>(y);
-                auto *o = out.ptr<float>(y);
-                for (int x = 0; x < size.width; ++x) {
-                    const float value = 1.f - l[x] / std::max(1e-4f, p[x]);
-                    o[x] = clamp ? std::clamp(value, 0.f, 1.f) : value;
-                }
-            }
-        });
-        return out;
-    };
-    cv::Mat signed_darkness = darknessOf(luminanceOf(smoothed), false);
+    check();
+    cv::Mat signed_darkness = luminanceOf(smoothed);
     smoothed.release();
-    cv::Mat darkness;
-    cv::max(signed_darkness, 0., darkness);
-    cv::min(darkness, 1., darkness);
-    cv::Mat raw = darknessOf(luminanceOf(light), true);
+    check();
+    cv::Mat raw = luminanceOf(light), darkness(size, CV_32F);
+    parallelChunks(size.height, 64, [&](int begin, int end) {
+        for (int y = begin; y < end; ++y) {
+            const auto *p = paper_luminance.ptr<float>(y);
+            auto *v = signed_darkness.ptr<float>(y), *d = darkness.ptr<float>(y),
+                 *r = raw.ptr<float>(y);
+            for (int x = 0; x < size.width; ++x) {
+                const float paper_value = std::max(1e-4f, p[x]);
+                v[x] = 1.f - v[x] / paper_value;
+                d[x] = std::clamp(v[x], 0.f, 1.f);
+                r[x] = std::clamp(1.f - r[x] / paper_value, 0.f, 1.f);
+            }
+        }
+    });
     paper_luminance.release();
     check();
-    const double sigma = std::hypot(blurSigma(raw, resolution), smoothing);
+    cv::Mat edge = edgeStrength(raw);
+    const double sigma = std::hypot(blurSigma(raw, edge, resolution), smoothing);
+    raw.release();
 
     check();
     cv::Mat noise = textureNoise(signed_darkness, resolution);
     signed_darkness.release();
     return {std::move(light), std::move(paper), std::move(darkness),
-            std::move(raw),   std::move(noise), sigma};
+            std::move(edge),  std::move(noise), sigma};
 }
 struct PaperDiscoloration {
     int block;
@@ -648,12 +672,12 @@ PaperDiscoloration measurePaperDiscoloration(const cv::Mat &light, const cv::Mat
 struct MarkColor {
     cv::Mat darkness, blue, green, gray_density, color_density;
 };
-MarkColor measureMarkColor(cv::Mat &light, const cv::Mat &paper, double resolution,
-                           const MarkCheckpoint &check) {
+MarkColor measureMarkColor(cv::Mat &light, const cv::Mat &paper, const cv::Mat &marks,
+                           double resolution, const MarkCheckpoint &check) {
     const cv::Size size = light.size();
     check();
     cv::Mat colour;
-    cv::GaussianBlur(light, colour, {0, 0}, 1.6 * resolution);
+    detail::gaussianBlur(light, colour, {0, 0}, 1.6 * resolution);
     light.release();
     cv::Mat colour_darkness(size, CV_32F), hue_blue(size, CV_32F), hue_green(size, CV_32F);
     cv::Mat grey_density(size, CV_32F), colour_density(size, CV_32F);
@@ -662,15 +686,14 @@ MarkColor measureMarkColor(cv::Mat &light, const cv::Mat &paper, double resoluti
     parallelChunks(size.height, 64, [&](int begin, int end) {
         for (int y = begin; y < end; ++y) {
             const auto *c = colour.ptr<cv::Vec3f>(y), *p = paper.ptr<cv::Vec3f>(y);
+            const auto *m = marks.ptr<std::uint8_t>(y);
             auto *cd = colour_darkness.ptr<float>(y);
             auto *hb = hue_blue.ptr<float>(y), *hg = hue_green.ptr<float>(y);
             auto *gd = grey_density.ptr<float>(y), *od = colour_density.ptr<float>(y);
             for (int x = 0; x < size.width; ++x) {
-                cv::Vec3f share, density;
-                for (int k = 0; k < 3; ++k) {
+                cv::Vec3f share;
+                for (int k = 0; k < 3; ++k)
                     share[k] = std::clamp(c[x][k] / std::max(1e-4f, p[x][k]), 0.f, 1.5f);
-                    density[k] = -std::log(std::clamp(share[k], 1e-3f, 1.f));
-                }
                 const float lum = (share[0] * kLuminance[0] + share[1] * kLuminance[1] +
                                    share[2] * kLuminance[2]) /
                                   weight_sum;
@@ -678,6 +701,11 @@ MarkColor measureMarkColor(cv::Mat &light, const cv::Mat &paper, double resoluti
                 const float per = 1.f / std::max(cd[x], .05f);
                 hb[x] = (share[0] - share[2]) * per;
                 hg[x] = (share[1] - share[2]) * per;
+                if (!m[x])
+                    continue;
+                cv::Vec3f density;
+                for (int k = 0; k < 3; ++k)
+                    density[k] = -std::log(std::clamp(share[k], 1e-3f, 1.f));
                 gd[x] = (density[0] + density[1] + density[2]) / 3;
                 od[x] = std::sqrt((density[0] - gd[x]) * (density[0] - gd[x]) +
                                   (density[1] - gd[x]) * (density[1] - gd[x]) +
@@ -728,7 +756,7 @@ struct Stroke {
 };
 
 double quantile(const std::vector<float> &values, double fraction) {
-    return clampedRankQuantileOrNaN(std::vector<double>(values.begin(), values.end()), fraction);
+    return clampedRankQuantileOrNaN(std::vector<float>(values), fraction);
 }
 
 double strokeWidth(const Stroke &stroke) {
@@ -1002,19 +1030,21 @@ cv::Mat assembleMarkMasks(cv::Mat &labels, const std::vector<std::uint8_t> &verd
     check();
     cv::Mat handwriting(size, CV_8U);
     confidence = printed.clone();
-    for (int y = 0; y < size.height; ++y) {
-        check(y);
-        const auto *label = labels.ptr<int>(y);
-        auto *h = handwriting.ptr<std::uint8_t>(y), *p = printed.ptr<std::uint8_t>(y),
-             *c = confidence.ptr<std::uint8_t>(y);
-        for (int x = 0; x < size.width; ++x) {
-            h[x] = verdict[label[x]] == kHandwriting ? 255 : 0;
-            if (verdict[label[x]] == kPrint)
-                p[x] = 255;
-            if (verdict[label[x]] != kPage)
-                c[x] = sure[label[x]];
+    parallelChunks(size.height, 64, [&](int begin, int end) {
+        for (int y = begin; y < end; ++y) {
+            const auto *label = labels.ptr<int>(y);
+            auto *h = handwriting.ptr<std::uint8_t>(y), *p = printed.ptr<std::uint8_t>(y),
+                 *c = confidence.ptr<std::uint8_t>(y);
+            for (int x = 0; x < size.width; ++x) {
+                const auto v = verdict[label[x]];
+                h[x] = v == kHandwriting ? 255 : 0;
+                if (v == kPrint)
+                    p[x] = 255;
+                if (v != kPage)
+                    c[x] = sure[label[x]];
+            }
         }
-    }
+    });
     labels.release();
     check();
     cv::Mat across;
@@ -1032,25 +1062,59 @@ PageMarks findMarks(const cv::Mat &darkness, const cv::Mat &noise, const cv::Mat
                     const MarkCheckpoint &check) {
     const cv::Size size = darkness.size();
     cv::Mat weak(size, CV_8U), strong(size, CV_8U);
-    std::vector<double> page_noise;
-    for (int y = 0; y < size.height; ++y) {
-        check(y);
-        const auto *d = darkness.ptr<float>(y), *n = noise.ptr<float>(y);
-        const auto *inside = page.ptr<std::uint8_t>(y);
-        auto *w = weak.ptr<std::uint8_t>(y), *s = strong.ptr<std::uint8_t>(y);
-        for (int x = 0; x < size.width; ++x) {
-            w[x] = inside[x] && d[x] > std::max(.05f, 3 * n[x]) ? 255 : 0;
-            s[x] = inside[x] && d[x] > std::max(.10f, 5 * n[x]) ? 255 : 0;
-            if (inside[x] && (x + y) % 7 == 0)
-                page_noise.push_back(n[x]);
+    constexpr int kChunk = 64;
+    const int chunks = (size.height + kChunk - 1) / kChunk;
+    std::vector<std::vector<float>> chunk_noise(chunks);
+    parallelTasks(chunks, [&](int idx) {
+        const int begin = idx * kChunk, end = std::min(size.height, begin + kChunk);
+        auto &local = chunk_noise[idx];
+        for (int y = begin; y < end; ++y) {
+            const auto *d = darkness.ptr<float>(y), *n = noise.ptr<float>(y);
+            const auto *inside = page.ptr<std::uint8_t>(y);
+            auto *w = weak.ptr<std::uint8_t>(y), *s = strong.ptr<std::uint8_t>(y);
+            for (int x = 0; x < size.width; ++x) {
+                w[x] = inside[x] && d[x] > std::max(.05f, 3 * n[x]) ? 255 : 0;
+                s[x] = inside[x] && d[x] > std::max(.10f, 5 * n[x]) ? 255 : 0;
+                if (inside[x] && (x + y) % 7 == 0)
+                    local.push_back(n[x]);
+            }
         }
-    }
+    });
+    std::size_t total_noise = 0;
+    for (const auto &v : chunk_noise)
+        total_noise += v.size();
+    std::vector<float> page_noise;
+    page_noise.reserve(total_noise);
+    for (const auto &v : chunk_noise)
+        page_noise.insert(page_noise.end(), v.begin(), v.end());
     check();
     cv::Mat marks = reconstruct(weak, strong);
     weak.release();
     const double typical_noise =
         page_noise.empty() ? .02 : clampedRankQuantileOrNaN(std::move(page_noise), .5);
     return {std::move(marks), std::move(strong), typical_noise};
+}
+
+double inkDarkness(const cv::Mat &darkness, const cv::Mat &marks) {
+    std::vector<std::size_t> offsets(marks.rows + 1);
+    for (int y = 0; y < marks.rows; ++y)
+        offsets[y + 1] = offsets[y] + cv::countNonZero(marks.row(y));
+    if (!offsets.back())
+        return 1.;
+    std::vector<float> values(offsets.back());
+    parallelChunks(marks.rows, 64, [&](int begin, int end) {
+        for (int y = begin; y < end; ++y) {
+            if (offsets[y] == offsets[y + 1])
+                continue;
+            const auto *d = darkness.ptr<float>(y);
+            const auto *m = marks.ptr<std::uint8_t>(y);
+            auto at = offsets[y];
+            for (int x = 0; x < marks.cols; ++x)
+                if (m[x])
+                    values[at++] = d[x];
+        }
+    });
+    return std::max(.5, clampedRankQuantileOrNaN(std::move(values), .995));
 }
 
 enum : std::uint8_t { kAlong = 1, kNear = 2, kFramed = 4 };
@@ -1089,7 +1153,7 @@ cv::Mat edgeBranchMarks(cv::Mat &marks, const cv::Mat &strong, const cv::Mat &ou
     const cv::Size size = marks.size();
     cv::Mat edge_branch_marks;
     cv::Mat labels, stats, centroids;
-    const int count = cv::connectedComponentsWithStats(marks, labels, stats, centroids, 8);
+    const int count = detail::connectedComponentsWithStats(marks, labels, stats, centroids, 8);
     std::vector<Outline> outlines(count);
     for (int y = 0; y < size.height; ++y) {
         check(y);
@@ -1121,7 +1185,8 @@ cv::Mat edgeBranchMarks(cv::Mat &marks, const cv::Mat &strong, const cv::Mat &ou
         }
     });
     if (cv::countNonZero(interior)) {
-        const int seed_count = cv::connectedComponentsWithStats(seeds, labels, stats, centroids, 8);
+        const int seed_count =
+            detail::connectedComponentsWithStats(seeds, labels, stats, centroids, 8);
         std::vector<Outline> seed_outlines(seed_count);
         for (int y = 0; y < size.height; ++y) {
             check(y);
@@ -1166,27 +1231,29 @@ StrokeShape strokeShape(const cv::Mat &marks, const cv::Mat &darkness, double re
     check();
     cv::Mat nearby_darkest, half(size, CV_8U);
     detail::dilate(darkness, nearby_darkest, disc(2 * resolution));
-    for (int y = 0; y < size.height; ++y) {
-        check(y);
-        const auto *d = darkness.ptr<float>(y), *n = nearby_darkest.ptr<float>(y);
-        const auto *m = marks.ptr<std::uint8_t>(y);
-        auto *h = half.ptr<std::uint8_t>(y);
-        for (int x = 0; x < size.width; ++x)
-            h[x] = m[x] && d[x] >= .5f * n[x] ? 255 : 0;
-    }
+    parallelChunks(size.height, 64, [&](int begin, int end) {
+        for (int y = begin; y < end; ++y) {
+            const auto *d = darkness.ptr<float>(y), *n = nearby_darkest.ptr<float>(y);
+            const auto *m = marks.ptr<std::uint8_t>(y);
+            auto *h = half.ptr<std::uint8_t>(y);
+            for (int x = 0; x < size.width; ++x)
+                h[x] = m[x] && d[x] >= .5f * n[x] ? 255 : 0;
+        }
+    });
     nearby_darkest.release();
     check();
     cv::Mat half_width, widest;
     cv::distanceTransform(half, half_width, cv::DIST_L2, 5);
     detail::dilate(half_width, widest, cv::Mat::ones(3, 3, CV_8U));
     cv::Mat ridge(size, CV_8U);
-    for (int y = 0; y < size.height; ++y) {
-        check(y);
-        const auto *w = half_width.ptr<float>(y), *m = widest.ptr<float>(y);
-        auto *r = ridge.ptr<std::uint8_t>(y);
-        for (int x = 0; x < size.width; ++x)
-            r[x] = w[x] > 0 && w[x] >= m[x] - 1e-6f ? 255 : 0;
-    }
+    parallelChunks(size.height, 64, [&](int begin, int end) {
+        for (int y = begin; y < end; ++y) {
+            const auto *w = half_width.ptr<float>(y), *m = widest.ptr<float>(y);
+            auto *r = ridge.ptr<std::uint8_t>(y);
+            for (int x = 0; x < size.width; ++x)
+                r[x] = w[x] > 0 && w[x] >= m[x] - 1e-6f ? 255 : 0;
+        }
+    });
     return {std::move(half), std::move(half_width), std::move(ridge)};
 }
 
@@ -1232,20 +1299,27 @@ ForeignColour foreignColour(cv::Mat &cores, const cv::Mat &marks, const MarkColo
     const double spread = std::max(.02, 1.4826 * clampedRankQuantileOrNaN(offsets, .5));
     const double limit = (4 + 4 * caution) * spread;
     const double pixel_limit = (8 + 4 * caution) * spread;
-    for (int y = 0; y < size.height; ++y) {
-        check(y);
-        const auto *c = cores.ptr<std::uint8_t>(y), *m = marks.ptr<std::uint8_t>(y);
-        const auto *cd = colour_darkness.ptr<float>(y);
-        const auto *hb = hue_blue.ptr<float>(y), *hg = hue_green.ptr<float>(y);
-        auto *f = foreign_cores.ptr<std::uint8_t>(y), *u = unlike.ptr<std::uint8_t>(y),
-             *v = vivid.ptr<std::uint8_t>(y);
-        for (int x = 0; x < size.width; ++x) {
-            const double offset = hueOffset(hb[x] - blue, hg[x] - green, tint_blue, tint_green);
-            f[x] = c[x] && offset > limit ? 255 : 0;
-            u[x] = m[x] && cd[x] >= .1f && offset > pixel_limit ? 255 : 0;
-            v[x] = u[x] && cd[x] >= .2f && offset > 2 * pixel_limit ? 255 : 0;
-        }
-    }
+    parallelChunks(size.height, 64,
+                   [&, &colour_darkness = colour_darkness, &hue_blue = hue_blue,
+                    &hue_green = hue_green](int begin, int end) {
+                       for (int y = begin; y < end; ++y) {
+                           const auto *c = cores.ptr<std::uint8_t>(y),
+                                      *m = marks.ptr<std::uint8_t>(y);
+                           const auto *cd = colour_darkness.ptr<float>(y);
+                           const auto *hb = hue_blue.ptr<float>(y), *hg = hue_green.ptr<float>(y);
+                           auto *f = foreign_cores.ptr<std::uint8_t>(y),
+                                *u = unlike.ptr<std::uint8_t>(y), *v = vivid.ptr<std::uint8_t>(y);
+                           for (int x = 0; x < size.width; ++x) {
+                               if (!m[x])
+                                   continue;
+                               const double offset =
+                                   hueOffset(hb[x] - blue, hg[x] - green, tint_blue, tint_green);
+                               f[x] = c[x] && offset > limit ? 255 : 0;
+                               u[x] = m[x] && cd[x] >= .1f && offset > pixel_limit ? 255 : 0;
+                               v[x] = u[x] && cd[x] >= .2f && offset > 2 * pixel_limit ? 255 : 0;
+                           }
+                       }
+                   });
     std::vector<double> print_density;
     for (int y = 0; y < size.height; ++y) {
         check(y);
@@ -1261,8 +1335,8 @@ ForeignColour foreignColour(cv::Mat &cores, const cv::Mat &marks, const MarkColo
                                                   : clampedRankQuantileOrNaN(print_density, .5)),
                       resolution);
     cores &= ~unlike;
-    cv::Mat labels;
-    const int count = cv::connectedComponents(cores, labels, 8, CV_32S);
+    cv::Mat labels, stats, centroids;
+    const int count = detail::connectedComponentsWithStats(cores, labels, stats, centroids, 8);
     std::vector<int> total(count, 0), odd(count, 0);
     for (int y = 0; y < size.height; ++y) {
         check(y);
@@ -1274,14 +1348,15 @@ ForeignColour foreignColour(cv::Mat &cores, const cv::Mat &marks, const MarkColo
                 odd[label[x]] += f[x] ? 1 : 0;
             }
     }
-    for (int y = 0; y < size.height; ++y) {
-        check(y);
-        const auto *label = labels.ptr<int>(y);
-        auto *c = cores.ptr<std::uint8_t>(y);
-        for (int x = 0; x < size.width; ++x)
-            if (label[x] && odd[label[x]] * 2 > total[label[x]])
-                c[x] = 0;
-    }
+    parallelChunks(size.height, 64, [&](int begin, int end) {
+        for (int y = begin; y < end; ++y) {
+            const auto *label = labels.ptr<int>(y);
+            auto *c = cores.ptr<std::uint8_t>(y);
+            for (int x = 0; x < size.width; ++x)
+                if (label[x] && odd[label[x]] * 2 > total[label[x]])
+                    c[x] = 0;
+        }
+    });
     foreign.ink_hue = {{"blue", blue}, {"green", green}, {"spread", spread}};
     return foreign;
 }
@@ -1372,43 +1447,34 @@ PrintRanks printRanks(const StrokeShape &shape, const cv::Mat &certain, const cv
     return ranks;
 }
 
-cv::Mat edgeStrength(const cv::Mat &raw) {
-    cv::Mat gx, gy, edge;
-    cv::Sobel(raw, gx, CV_32F, 1, 0, 3, 1. / 8);
-    cv::Sobel(raw, gy, CV_32F, 0, 1, 3, 1. / 8);
-    cv::magnitude(gx, gy, edge);
-    return edge;
-}
-
 cv::Mat ridgeCrispness(const StrokeShape &shape, const cv::Mat &edge, const cv::Mat &darkness,
                        double unit, const MarkCheckpoint &check) {
     const cv::Size size = edge.size();
-    std::array<cv::Mat, kWidths> reach;
-    std::array<bool, kWidths> used{};
+    std::array<std::vector<cv::Point>, kWidths> ridges;
     for (int y = 0; y < size.height; ++y) {
         const auto *r = shape.ridge.ptr<std::uint8_t>(y);
         const auto *w = shape.half_width.ptr<float>(y);
         for (int x = 0; x < size.width; ++x)
             if (r[x])
-                used[widthBin(w[x], unit)] = true;
+                ridges[widthBin(w[x], unit)].emplace_back(x, y);
     }
-    for (int k = 0; k < kWidths; ++k)
-        if (used[k]) {
-            check();
-            const int side = 2 * static_cast<int>(std::ceil((k + .5) * unit + 1)) + 1;
-            detail::dilate(edge, reach[k], cv::Mat::ones(side, side, CV_8U));
+    cv::Mat crisp = cv::Mat::zeros(size, CV_32F), reach = edge;
+    int prev_radius = 0;
+    for (int k = 0; k < kWidths; ++k) {
+        if (ridges[k].empty())
+            continue;
+        check();
+        const int radius = static_cast<int>(std::ceil((k + .5) * unit + 1));
+        if (radius > prev_radius) {
+            const int step_side = 2 * (radius - prev_radius) + 1;
+            cv::Mat next;
+            detail::dilate(reach, next, cv::Mat::ones(step_side, step_side, CV_8U));
+            reach = std::move(next);
+            prev_radius = radius;
         }
-    cv::Mat crisp = cv::Mat::zeros(size, CV_32F);
-    parallelChunks(size.height, 64, [&](int begin, int end) {
-        for (int y = begin; y < end; ++y) {
-            const auto *r = shape.ridge.ptr<std::uint8_t>(y);
-            const auto *w = shape.half_width.ptr<float>(y), *d = darkness.ptr<float>(y);
-            auto *c = crisp.ptr<float>(y);
-            for (int x = 0; x < size.width; ++x)
-                if (r[x])
-                    c[x] = reach[widthBin(w[x], unit)].at<float>(y, x) / std::max(d[x], .05f);
-        }
-    });
+        for (const auto &at : ridges[k])
+            crisp.at<float>(at) = reach.at<float>(at) / std::max(darkness.at<float>(at), .05f);
+    }
     return crisp;
 }
 
@@ -1563,18 +1629,19 @@ StrokeLabels strokeLabels(cv::Mat &marks, cv::Mat &unlike, cv::Mat &graphite,
         neutral_count - 1 +
         cv::connectedComponents(coloured | (joined & printed), coloured_labels, 8, CV_32S);
     const int count = grey_start - 1 + cv::connectedComponents(grey, grey_labels, 8, CV_32S);
-    for (int y = 0; y < size.height; ++y) {
-        check(y);
-        auto *label = labels.ptr<int>(y);
-        const auto *c = coloured.ptr<std::uint8_t>(y), *g = grey.ptr<std::uint8_t>(y);
-        const auto *joined_label = coloured_labels.ptr<int>(y),
-                   *grey_label = grey_labels.ptr<int>(y);
-        for (int x = 0; x < size.width; ++x)
-            if (c[x])
-                label[x] = neutral_count - 1 + joined_label[x];
-            else if (g[x])
-                label[x] = grey_start - 1 + grey_label[x];
-    }
+    parallelChunks(size.height, 64, [&](int begin, int end) {
+        for (int y = begin; y < end; ++y) {
+            auto *label = labels.ptr<int>(y);
+            const auto *c = coloured.ptr<std::uint8_t>(y), *g = grey.ptr<std::uint8_t>(y);
+            const auto *joined_label = coloured_labels.ptr<int>(y),
+                       *grey_label = grey_labels.ptr<int>(y);
+            for (int x = 0; x < size.width; ++x)
+                if (c[x])
+                    label[x] = neutral_count - 1 + joined_label[x];
+                else if (g[x])
+                    label[x] = grey_start - 1 + grey_label[x];
+        }
+    });
     return {std::move(labels), neutral_count, grey_start, count};
 }
 
@@ -1703,7 +1770,7 @@ cv::Mat edgeBranchPrint(const cv::Mat &edge_branch_marks, const cv::Mat &darknes
                        }
                    });
     cv::Mat labels, stats, centres;
-    cv::connectedComponentsWithStats(cores, labels, stats, centres, 8);
+    detail::connectedComponentsWithStats(cores, labels, stats, centres, 8);
     check();
     parallelChunks(size.height, 64, [&](int begin, int end) {
         for (int y = begin; y < end; ++y) {
@@ -1728,13 +1795,16 @@ MarkLayers separateMarks(const cv::Mat &bgr, const cv::Mat &page, const PageResu
     const cv::Size size = bgr.size();
     const double resolution = std::max(size.width, size.height) / 3000.;
     auto surface = measureMarkSurface(bgr, page, fit, resolution, check);
-    auto &[light, paper, darkness, raw, noise, sigma] = surface;
+    auto &[light, paper, darkness, edge, noise, sigma] = surface;
     auto [marks, strong, typical_noise] = findMarks(darkness, noise, page, check);
     noise.release();
 
     auto discoloration = measurePaperDiscoloration(light, marks, page, resolution, check);
-    auto color = measureMarkColor(light, paper, resolution, check);
+    auto color = measureMarkColor(light, paper, marks, resolution, check);
     auto &[colour_darkness, hue_blue, hue_green, grey_density, colour_density] = color;
+    const cv::Scalar paper_colour = cv::mean(paper, page);
+    cv::Mat encoded_paper = appearance ? encodedColour(paper) : cv::Mat();
+    paper.release();
     const cv::Rect bounds = cv::boundingRect(page);
     const double page_size = std::min(bounds.width, bounds.height);
     const double band = std::max(6 * resolution, .01 * page_size), wide_band = .03 * page_size;
@@ -1744,31 +1814,12 @@ MarkLayers separateMarks(const cv::Mat &bgr, const cv::Mat &page, const PageResu
         edgeBranchMarks(marks, strong, outline_code, page_size, resolution, check);
     strong.release();
     check();
-    std::vector<std::vector<double>> rows(static_cast<std::size_t>(size.height));
-    parallelChunks(size.height, 64, [&, &darkness = darkness, &marks = marks](int begin, int end) {
-        for (int y = begin; y < end; ++y) {
-            const auto *d = darkness.ptr<float>(y);
-            const auto *m = marks.ptr<std::uint8_t>(y);
-            auto &row = rows[static_cast<std::size_t>(y)];
-            for (int x = 0; x < size.width; ++x)
-                if (m[x])
-                    row.push_back(d[x]);
-        }
-    });
-    std::vector<double> mark_darkness;
-    for (const auto &row : rows)
-        mark_darkness.insert(mark_darkness.end(), row.begin(), row.end());
-    std::vector<std::vector<double>>().swap(rows);
-    const double ink = std::max(
-        .5, mark_darkness.empty() ? 1. : clampedRankQuantileOrNaN(std::move(mark_darkness), .995));
+    const double ink = inkDarkness(darkness, marks);
     auto shape = strokeShape(marks, darkness, resolution, check);
 
     const double core_share = .72 + .24 * (.5 - caution);
     const float core_darkness = static_cast<float>(std::max(core_share * ink, .45));
     cv::Mat cores = marks & (darkness >= core_darkness);
-    const cv::Scalar paper_colour = cv::mean(paper, page);
-    if (!appearance)
-        paper.release();
     double tint_blue = std::log(std::max(1e-4, paper_colour[0]) / std::max(1e-4, paper_colour[2])),
            tint_green = std::log(std::max(1e-4, paper_colour[1]) / std::max(1e-4, paper_colour[2]));
     if (std::hypot(tint_blue, tint_green) < .05 || tint_blue > -.03 ||
@@ -1784,7 +1835,7 @@ MarkLayers separateMarks(const cv::Mat &bgr, const cv::Mat &page, const PageResu
     colour_density.release();
     {
         cv::Mat labels, stats, centroids;
-        cv::connectedComponentsWithStats(cores, labels, stats, centroids, 8);
+        detail::connectedComponentsWithStats(cores, labels, stats, centroids, 8);
         const int large = static_cast<int>(std::lround(25 * resolution * resolution));
         cv::Mat big = cv::Mat::zeros(size, CV_8U);
         check();
@@ -1815,8 +1866,7 @@ MarkLayers separateMarks(const cv::Mat &bgr, const cv::Mat &page, const PageResu
     graphite &= ~ruled;
     cores &= ~graphite;
     const double unit = std::max(1., resolution);
-    cv::Mat edge = edgeStrength(raw);
-    const cv::Mat crisp = ridgeCrispness(shape, edge, darkness, unit, check);
+    cv::Mat crisp = ridgeCrispness(shape, edge, darkness, unit, check);
     cv::Mat print_pixels;
     {
         cv::Mat solid = cores & (shape.half_width >= static_cast<float>(2 * unit));
@@ -1879,6 +1929,7 @@ MarkLayers separateMarks(const cv::Mat &bgr, const cv::Mat &page, const PageResu
         printed |= enclosed(marks & ~unlike & ~graphite & ~printed, printed);
     }
     const auto print_levels = printReference(shape, printed, darkness, crisp, unit, check).peak;
+    crisp.release();
     double pen = 3 * resolution;
     {
         std::vector<double> widths;
@@ -1926,7 +1977,6 @@ MarkLayers separateMarks(const cv::Mat &bgr, const cv::Mat &page, const PageResu
     cv::distanceTransform(not_printed, to_print, cv::DIST_L2, 5);
     not_printed.release();
     check();
-    raw.release();
     cv::Mat contrast;
     detail::morphologyEx(darkness, contrast, cv::MORPH_OPEN, disc(6 * resolution));
     contrast = darkness - contrast;
@@ -2013,8 +2063,7 @@ MarkLayers separateMarks(const cv::Mat &bgr, const cv::Mat &page, const PageResu
     for (const auto &stamp : stamps)
         confidence(stamp.box).setTo(cv::saturate_cast<std::uint8_t>(255 * stamp.confidence),
                                     stamp_ink(stamp.box));
-    return {printed,          handwriting, appearance ? encodedColour(paper) : cv::Mat(),
-            ambiguous_print,  stamp_ink,   std::move(confidence),
-            std::move(stamps)};
+    return {printed,   handwriting,           std::move(encoded_paper), ambiguous_print,
+            stamp_ink, std::move(confidence), std::move(stamps)};
 }
 } // namespace dewarper::detail

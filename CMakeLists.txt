@@ -124,7 +124,7 @@ include(cmake/DawnOnnxRuntime.cmake)
 include(cmake/Models.cmake)
 include(cmake/Updater.cmake)
 option(DEWARPER_GPU "Accelerate rendering on the GPU through WebGPU (requires Dawn)" ON)
-option(DEWARPER_ML "Run the automatic crops' models (requires DEWARPER_ML_RUNTIME)" ON)
+option(DEWARPER_ML "Run the automatic crops' models (requires DEWARPER_ML_RUNTIME)" OFF)
 set(DEWARPER_ML_RUNTIME "onnxruntime" CACHE STRING
   "The models' runtime: onnxruntime (the programs'), or opencv (OpenCV 5's dnn, for development)")
 set_property(CACHE DEWARPER_ML_RUNTIME PROPERTY STRINGS onnxruntime opencv)
@@ -156,8 +156,7 @@ if(DEWARPER_GPU)
   if(DEWARPER_DAWN_ONNXRUNTIME_SHARED)
     message(STATUS "GPU acceleration: Dawn in ${DEWARPER_DAWN_ONNXRUNTIME_PREFIX} (dylibs)")
   else()
-    message(STATUS "GPU acceleration: Dawn in ${DEWARPER_DAWN_ONNXRUNTIME_PREFIX} "
-      "(ONNX Runtime ${DEWARPER_DAWN_ONNXRUNTIME_ISOLATION})")
+    message(STATUS "GPU acceleration: Dawn in ${DEWARPER_DAWN_ONNXRUNTIME_PREFIX}")
   endif()
 else()
   message(STATUS "GPU acceleration: off (DEWARPER_GPU); the programs render on the CPU alone")
@@ -166,7 +165,8 @@ set(DEWARPER_MODEL_FILES)
 if(DEWARPER_ML_ONNXRUNTIME)
   dewarper_check_models("${DEWARPER_MODELS_DIR}")
   dewarper_write_embedded_models("${CMAKE_CURRENT_BINARY_DIR}/models_embedded.cpp")
-  message(STATUS "Models: ONNX Runtime (embedded: ${DEWARPER_EMBED_MODELS})")
+  message(STATUS "Models: ONNX Runtime ${DEWARPER_DAWN_ONNXRUNTIME_ISOLATION} "
+    "(embedded: ${DEWARPER_EMBED_MODELS})")
 elseif(DEWARPER_ML)
   message(STATUS "Models: OpenCV's dnn, for development")
 else()
@@ -180,7 +180,9 @@ endif()
 add_library(dewarper_core ${DEWARPER_CORE_LIBRARY_TYPE}
   src/staff_detection.cpp
   src/document_detection.cpp
+  src/document_fit.cpp
   src/document_alignment.cpp
+  src/staff_alignment.cpp
   src/document_rules.cpp
   src/document_stems.cpp
   src/document_margins.cpp
@@ -190,7 +192,9 @@ add_library(dewarper_core ${DEWARPER_CORE_LIBRARY_TYPE}
   src/page_fold_edits.cpp
   src/page_boundary.cpp
   src/paper_detection.cpp
+  src/paper_marks.cpp
   src/layer_separation.cpp
+  src/layer_sides.cpp
   src/leaf_outline.cpp
   src/page_geometry.cpp
   src/flat_page.cpp
@@ -201,6 +205,8 @@ add_library(dewarper_core ${DEWARPER_CORE_LIBRARY_TYPE}
   src/orientation.cpp
   src/model_data.cpp
   src/pipeline.cpp
+  src/pipeline_output.cpp
+  src/pipeline_layer_crop.cpp
   src/document_pixels.cpp
   src/render_cache.cpp src/cache_digest.cpp src/layer_crop.cpp src/layer_marks.cpp
   src/staff_redraw.cpp src/layer_stamps.cpp
@@ -437,6 +443,7 @@ int main() { return 0; }
     src/gui/translations.cpp)
   target_sources(Dewarper PRIVATE src/gui/about_window.cpp src/gui/app_menus.cpp
     src/gui/app_previews.cpp src/gui/app_project.cpp src/gui/app_text.cpp src/gui/app_widgets.cpp
+    src/gui/check_tree.cpp
     src/gui/editor_corrections.cpp src/gui/editor_crop.cpp src/gui/editor_export.cpp
     src/gui/editor_frame.cpp src/gui/editor_images.cpp src/gui/editor_menus.cpp
     src/gui/editor_previews.cpp src/gui/editor_project.cpp src/gui/editor_settings.cpp
@@ -449,7 +456,7 @@ int main() { return 0; }
   if(APPLE)
     enable_language(OBJCXX)
     target_sources(Dewarper PRIVATE src/gui/macos_window.mm src/gui/number_field_macos.mm
-      src/gui/accessible_items_macos.mm)
+      src/gui/accessible_items_macos.mm src/gui/check_tree_macos.mm)
     set_target_properties(Dewarper PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
     target_link_libraries(Dewarper PRIVATE "-framework UserNotifications"
       "-framework UniformTypeIdentifiers")
@@ -534,6 +541,7 @@ int main() { return 0; }
 endif()
 
 include(CTest)
+
 if(BUILD_TESTING AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
   function(dewarper_add_check target source)
     cmake_parse_arguments(check "SCRATCH" "TEST" "" ${ARGN})
@@ -679,6 +687,12 @@ if(BUILD_TESTING AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
     DEWARPER_COVERED_PRINT_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/covered-page-print.png")
   dewarper_add_check(dewarper-tiff-writer-check tests/native_tiff_writer.cpp TEST tiff-writer
     SCRATCH)
+  dewarper_add_check(dewarper-bilevel-tiff-check tests/native_bilevel_tiff.cpp TEST bilevel-tiff
+    SCRATCH)
+  dewarper_add_check(dewarper-capture-metadata-check tests/native_capture_metadata.cpp
+    TEST capture-metadata SCRATCH)
+  dewarper_add_check(dewarper-page-render-check tests/native_page_render.cpp TEST page-render
+    SCRATCH)
   if(DEWARPER_GPU)
     dewarper_add_check(dewarper-gpu-mapping-check tests/native_gpu_mapping.cpp TEST gpu-mapping)
     target_include_directories(dewarper-gpu-mapping-check SYSTEM PRIVATE
@@ -743,7 +757,7 @@ if(BUILD_TESTING AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
     add_test(NAME batch-cli
       COMMAND "${DEWARPER_TEST_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_batch_cli.py")
     set_tests_properties(batch-cli PROPERTIES
-      ENVIRONMENT "DEWARPER_EXECUTABLE=$<TARGET_FILE:autodewarp>;DEWARPER_LANGUAGE=en_US")
+      ENVIRONMENT "DEWARPER_EXECUTABLE=$<TARGET_FILE:autodewarp>;DEWARPER_LANGUAGE=en_US;DEWARPER_ML=$<BOOL:${DEWARPER_ML}>")
     add_test(NAME document-columns
       COMMAND "${DEWARPER_TEST_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_document_columns.py"
         --binary $<TARGET_FILE:dewarper-document-probe>

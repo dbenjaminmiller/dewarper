@@ -156,6 +156,33 @@ int main(int argc, char **argv) {
         for (const auto size : {cv::Size(300000, 64), cv::Size(64, 300000)})
             require(detectQuarterTurn(cv::Mat(size, CV_8UC1, cv::Scalar(235))) == 0,
                     "a featureless thin scan supplied orientation evidence");
+        cv::Mat divider(1500, 1000, CV_8U, cv::Scalar(228));
+        cv::putText(divider, "PRELUDE", {351, 755}, cv::FONT_HERSHEY_SIMPLEX, 2., 26, 4,
+                    cv::LINE_AA);
+        require(!detectQuarterTurn(divider), "upright divider turned");
+        cv::rotate(divider, divider, cv::ROTATE_180);
+        require(detectQuarterTurn(divider) == 2, "inverted centered heading overlooked");
+        cv::Mat part(1500, 1200, CV_8U, cv::Scalar(255));
+        cv::putText(part, "Violoncello", {165, 325}, cv::FONT_HERSHEY_SIMPLEX, 1.6, 0, 3,
+                    cv::LINE_AA);
+        require(!detectQuarterTurn(part), "upright part title turned");
+        cv::rotate(part, part, cv::ROTATE_180);
+        require(detectQuarterTurn(part) == 2, "inverted part title overlooked");
+        cv::Mat mark(1500, 1000, CV_8U, cv::Scalar(228));
+        cv::putText(mark, "LIBRARY", {35, 105}, cv::FONT_HERSHEY_SIMPLEX, 2., 26, 4, cv::LINE_AA);
+        cv::rotate(mark, mark, cv::ROTATE_180);
+        require(!detectQuarterTurn(mark), "a marginal stamp turned the page");
+        cv::Mat cover(1350, 1050, CV_8UC3, cv::Scalar(161, 203, 244));
+        const cv::Scalar print(35, 95, 238);
+        cv::putText(cover, "A Book of Songs", {90, 320}, cv::FONT_HERSHEY_TRIPLEX, 2.8, print, 4);
+        cv::putText(cover, "For the voice and piano", {95, 470}, cv::FONT_HERSHEY_TRIPLEX, 1.6,
+                    print, 3);
+        cv::putText(cover, "Printed in New York", {240, 1080}, cv::FONT_HERSHEY_TRIPLEX, 1.2, print,
+                    2);
+        cv::rotate(cover, cover, cv::ROTATE_90_COUNTERCLOCKWISE);
+        cv::putText(cover, "box", {85, 930}, cv::FONT_HERSHEY_SCRIPT_SIMPLEX, 1.6,
+                    cv::Scalar::all(105), 2);
+        require(detectQuarterTurn(cover) == -1, "a marginal note displaced the printed title");
         for (const auto &page : {textPage(), textPage(true), musicPage()}) {
             require(detectQuarterTurn(page) == 0, "upright printed page was rotated");
             for (int turn : {-1, 1, 2}) {
@@ -205,6 +232,31 @@ int main(int argc, char **argv) {
             applyQuarterTurn(blank, turn);
             require(!detectQuarterTurn(blank), "a blank ruled sheet supplied a direction");
         }
+        for (int turn : {-1, 1}) {
+            cv::Mat spread(1800, 3600, CV_8UC1, cv::Scalar(240));
+            for (int i = 0; i < 12; ++i) {
+                const int y = 180 + i * 120;
+                for (int j = -2; j <= 2; ++j)
+                    cv::line(spread, {2020, y + j * 10}, {3360, y + j * 10}, 32, 2);
+            }
+            auto margin = spread.clone();
+            cv::Mat label(180, 1600, CV_8UC1, cv::Scalar(240));
+            cv::putText(label, "MUSIC PUBLISHERS", {80, 115}, cv::FONT_HERSHEY_SIMPLEX, 3., 20, 5,
+                        cv::LINE_AA);
+            applyQuarterTurn(label, turn);
+            label.copyTo(margin(cv::Rect(1690, 100, 180, 1600)));
+            require(!detectQuarterTurn(margin), "a sideways imprint overruled one ruled leaf");
+            auto blank = spread.clone();
+            applyQuarterTurn(blank, turn);
+            require(!detectQuarterTurn(blank), "blank facing leaves supplied a direction");
+            for (int i = 0; i < 12; ++i) {
+                const int y = 180 + i * 120;
+                cv::ellipse(spread, {2009, y}, {10, 17}, 0, 65, 290, 32, 3, cv::LINE_AA);
+                cv::line(spread, {2020, y - 20}, {2020, y + 20}, 32, 3);
+            }
+            applyQuarterTurn(spread, turn);
+            require(detectQuarterTurn(spread) == -turn, "external staff openings were missed");
+        }
         auto bass = lowParts(true);
         require(detectQuarterTurn(bass) == 0, "upright bass parts were inverted");
         applyQuarterTurn(bass, 2);
@@ -212,6 +264,13 @@ int main(int argc, char **argv) {
         require(detectQuarterTurn(lowParts(false)) == 0, "repeat dots were treated as clefs");
         cv::Mat dense;
         const auto fragment = bareScore(ScoreLettering::None);
+        for (int turn : {-1, 1}) {
+            cv::Mat spread(1550, 2320, CV_8UC3, cv::Scalar::all(245));
+            fragment.copyTo(spread(cv::Rect(1300, 160, fragment.cols, fragment.rows)));
+            applyQuarterTurn(spread, turn);
+            require(detectQuarterTurn(spread) == -turn,
+                    "a blank facing leaf obscured repeated clefs");
+        }
         cv::vconcat(fragment, fragment, dense);
         require(detectQuarterTurn(dense) == 0, "repeated upright systems were reversed");
         applyQuarterTurn(dense, 2);
@@ -231,6 +290,16 @@ int main(int argc, char **argv) {
             applyQuarterTurn(short_page, turn);
             require(detectQuarterTurn(short_page) == -turn,
                     "six repeated clefs on a short final page failed to orient the music");
+        }
+        for (int turn : {-1, 1}) {
+            for (int height : {538, 740}) {
+                cv::Mat short_page(2160, 1220, CV_8UC3, cv::Scalar::all(245));
+                const cv::Rect print(100, 100, fragment.cols, height);
+                fragment.rowRange(0, height).copyTo(short_page(print));
+                applyQuarterTurn(short_page, turn);
+                require(detectQuarterTurn(short_page) == -turn,
+                        "Four or five agreeing systems failed to orient a short last page");
+            }
         }
         auto unused = unfinishedScore(0);
         applyQuarterTurn(unused, 2);
@@ -252,6 +321,16 @@ int main(int argc, char **argv) {
         require(!detectQuarterTurn(bracketed), "paired staves were turned upside down");
         applyQuarterTurn(bracketed, 2);
         require(detectQuarterTurn(bracketed) == 2, "repeated system brackets were ignored");
+        cv::Mat full;
+        cv::vconcat(bracketed, bracketed, full);
+        for (int y = 0; y < full.rows; ++y) {
+            const double gain = .52 + .45 * y / full.rows;
+            full.row(y).convertTo(full.row(y), -1, gain);
+        }
+        require(detectQuarterTurn(full) == 2,
+                "inverted brackets disappeared under uneven lighting");
+        applyQuarterTurn(full, 2);
+        require(!detectQuarterTurn(full), "uneven lighting reversed an upright score");
         auto final_bars = fragment.clone();
         const cv::Scalar ink(25, 25, 25);
         for (int system = 0; system < 4; ++system)
@@ -334,6 +413,17 @@ int main(int argc, char **argv) {
         require(decoded.automatic_quarter_turns == 1 && decoded.metadata.x_dpi == 300. &&
                     decoded.metadata.y_dpi == 150.,
                 "decoded orientation or resolution axes were not corrected");
+        const auto inspection = inspectImageSource(source, false);
+        auto turned_later = readImage(source, 0, 0, inspection.get());
+        require(!inspection->orientation(0), "a given orientation was kept as a found one");
+        turnUpright(turned_later, 0, inspection.get());
+        require(turned_later.automatic_quarter_turns == 1 && turned_later.metadata.x_dpi == 300. &&
+                    cv::norm(turned_later.bgr, decoded.bgr, cv::NORM_INF) == 0,
+                "an image turned upright after it was read differs from one read upright");
+        inspection->keepOrientation(0, {-1, TextScript::Hangul});
+        const auto recalled = readImage(source, 0, std::nullopt, inspection.get());
+        require(recalled.automatic_quarter_turns == -1 && recalled.script == TextScript::Hangul,
+                "an orientation already found was looked for again");
         AnalysisOptions options;
         options.music = false;
         options.crinkled = false;
@@ -366,9 +456,29 @@ int main(int argc, char **argv) {
         require(legacy.image.automatic_quarter_turns == 0 &&
                     legacy.image.bgr.size() == sideways.size(),
                 "legacy saved project source coordinates were rotated");
+        cv::Mat folio(90, 260, CV_8U, cv::Scalar(255));
+        cv::putText(folio, "247", {40, 68}, cv::FONT_HERSHEY_SIMPLEX, 2., cv::Scalar(0), 5,
+                    cv::LINE_AA);
+        for (const auto layout : {TextLayout::Line, TextLayout::Word}) {
+            const auto words = recognizeWords(folio, layout, "0123456789");
+            std::string read;
+            for (const auto &word : words)
+                read += "[" + word.text + " " + std::to_string(word.confidence) + "]";
+            require(words.size() == 1 && words.front().text == "247" &&
+                        words.front().confidence > 0 && words.front().box.x >= 30 &&
+                        words.front().box.br().x <= 230,
+                    "a printed folio was read as " + read);
+        }
+        cv::Mat single(90, 90, CV_8U, cv::Scalar(255));
+        cv::putText(single, "2", {25, 68}, cv::FONT_HERSHEY_SIMPLEX, 2., cv::Scalar(0), 5,
+                    cv::LINE_AA);
+        const auto digit = recognizeWords(single, TextLayout::Character, "0123456789");
+        require(digit.size() == 1 && digit.front().text == "2", "a single digit was not read");
+        require(recognizeWords(cv::Mat(60, 60, CV_8U, cv::Scalar(255)), TextLayout::Word).empty(),
+                "a blank patch was read as text");
         std::filesystem::remove_all(folder);
-        std::cout << "Quarter-turn, blank, landscape, released-recognizer and saved-coordinate "
-                     "checks passed.\n";
+        std::cout << "Quarter-turn, blank, landscape, released-recognizer, saved-coordinate and "
+                     "word checks passed.\n";
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
         return 1;

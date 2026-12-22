@@ -12,6 +12,10 @@ std::optional<PageModel> refineRuledExamples(const PageModel &base, const cv::Ma
 std::optional<PageModel> refinePanelRules(const PageModel &base, const cv::Mat &gray,
                                           const std::vector<std::vector<cv::Point2d>> &rows,
                                           const std::vector<int> &axes);
+struct NonMusicLine;
+std::optional<PageModel> refineStaffHeadings(const PageModel &base,
+                                             const std::vector<NonMusicLine> &lines,
+                                             cv::Size image_size);
 void refineStaffAspect(PageModel &model, const std::vector<StaffTrace> &staves);
 std::optional<PageModel> refineClosingBars(const PageModel &base,
                                            const std::vector<StaffTrace> &staves,

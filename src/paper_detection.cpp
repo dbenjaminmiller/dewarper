@@ -19,6 +19,7 @@
 #include <cstring>
 #include <limits>
 #include <iterator>
+#include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -28,6 +29,11 @@ namespace dewarper {
 namespace {
 using Points = std::vector<cv::Point2d>;
 using json = nlohmann::json;
+using detail::filledPolygonMask;
+using detail::grayscale;
+using detail::nearestPixel;
+using detail::roundedPolygon;
+using detail::sampleContours;
 
 constexpr std::array<const char *, 4> side_names{"left", "top", "right", "bottom"};
 
@@ -42,6 +48,9 @@ struct PaperSideNotFound : PaperAreaNotFound {
         : PaperAreaNotFound(message), side(side) {}
     int side;
 };
+} // namespace
+
+namespace detail {
 cv::Point nearestPixel(cv::Point2d p, cv::Size size) {
     return {std::clamp(cvRound(p.x), 0, size.width - 1),
             std::clamp(cvRound(p.y), 0, size.height - 1)};
@@ -59,12 +68,18 @@ cv::Mat filledPolygonMask(cv::Size size, const std::vector<cv::Point> &polygon) 
         cv::fillPoly(mask, std::vector<std::vector<cv::Point>>{polygon}, 255);
     return mask;
 }
+} // namespace detail
+
+namespace {
 void clearRowBeyond(cv::Mat &mask, int row, int column, bool right_side) {
     if (right_side)
         mask.row(row).colRange(column, mask.cols).setTo(0);
     else
         mask.row(row).colRange(0, column).setTo(0);
 }
+} // namespace
+
+namespace detail {
 cv::Mat grayscale(const cv::Mat &image) {
     if (image.empty() || image.depth() != CV_8U || (image.channels() != 1 && image.channels() != 3))
         throw std::invalid_argument("paper detection requires an 8-bit gray or BGR image");
@@ -75,7 +90,9 @@ cv::Mat grayscale(const cv::Mat &image) {
         gray = image;
     return gray;
 }
+} // namespace detail
 
+namespace {
 Points targetSeeds(const PageModel *model, cv::Size size) {
     Points points;
     if (!model)
@@ -423,6 +440,10 @@ BoundaryCurve fitBoundaryCurve(const Points &observations, double tolerance, int
         random_state = 1664525u * random_state + 1013904223u;
         return int(random_state % observations.size());
     };
+    std::vector<int> inliers;
+    inliers.reserve(rays.size());
+    std::vector<double> positions;
+    positions.reserve(rays.size());
     for (int trial = 0; trial < 900; ++trial) {
         std::array<int, 3> picked{random_index(), random_index(), random_index()};
         std::sort(picked.begin(), picked.end());
@@ -431,19 +452,21 @@ BoundaryCurve fitBoundaryCurve(const Points &observations, double tolerance, int
             observations[picked[2]].x - observations[picked[1]].x <
                 (running_max - running_min) * .08)
             continue;
-        cv::Mat system(3, 3, CV_64F), rhs(3, 1, CV_64F), solution;
-        for (int i = 0; i < 3; ++i) {
-            design.row(picked[i]).copyTo(system.row(i));
-            rhs.at<double>(i) = response.at<double>(picked[i]);
-        }
-        if (!cv::solve(system, rhs, solution, cv::DECOMP_SVD))
+        const double t0 = design.at<double>(picked[0], 1), t1 = design.at<double>(picked[1], 1),
+                     t2 = design.at<double>(picked[2], 1);
+        const double y0 = response.at<double>(picked[0]), y1 = response.at<double>(picked[1]),
+                     y2 = response.at<double>(picked[2]);
+        const double d01 = (y1 - y0) / (t1 - t0), d12 = (y2 - y1) / (t2 - t1);
+        const double c2 = (d12 - d01) / (t2 - t0);
+        const double c1 = d01 - c2 * (t0 + t1);
+        const double c0 = y0 - t0 * (c1 + c2 * t0);
+        if (!std::isfinite(c0) || !std::isfinite(c1) || !std::isfinite(c2))
             continue;
-        std::vector<int> inliers;
+        inliers.clear();
         double error = 0.;
         for (auto ray : rays) {
-            double predicted = 0.;
-            for (int j = 0; j < 3; ++j)
-                predicted += design.at<double>(ray.first, j) * solution.at<double>(j);
+            const double t = design.at<double>(ray.first, 1);
+            const double predicted = c0 + t * (c1 + c2 * t);
             int nearest = -1;
             double distance = tolerance;
             for (int i = ray.first; i < ray.second; ++i) {
@@ -467,12 +490,12 @@ BoundaryCurve fitBoundaryCurve(const Points &observations, double tolerance, int
         if (inward && !inliers.empty()) {
             span_key = bucket(span, span_quantum);
             error_key = bucket(error, error_quantum);
-            std::vector<double> positions;
-            positions.reserve(inliers.size());
+            positions.clear();
             for (const auto index : inliers)
                 positions.push_back(observations[index].y);
-            std::sort(positions.begin(), positions.end());
-            inward_key = bucket(inward * positions[(positions.size() - 1) / 2], coordinate_quantum);
+            const std::size_t mid = (positions.size() - 1) / 2;
+            std::nth_element(positions.begin(), positions.begin() + mid, positions.end());
+            inward_key = bucket(inward * positions[mid], coordinate_quantum);
             better = inliers.size() > best_inliers.size() ||
                      (inliers.size() == best_inliers.size() &&
                       (span_key > best_span_key ||
@@ -481,7 +504,7 @@ BoundaryCurve fitBoundaryCurve(const Points &observations, double tolerance, int
                          (error_key == best_error_key && inward_key > best_inward_key)))));
         }
         if (better) {
-            best_inliers = std::move(inliers);
+            best_inliers = inliers;
             best_span = span;
             best_error = error;
             best_span_key = span_key;
@@ -1523,14 +1546,25 @@ Binding observeBinding(const cv::Mat &gray, const PageModel &target, int directi
     constexpr int columns = 241, rows = 128;
     const double u0 = std::min(near, far), u1 = std::max(near, far);
     cv::Mat mapx(rows, columns, CV_32F), mapy(rows, columns, CV_32F), band, smooth;
-    cv::GaussianBlur(gray, smooth, {0, 0}, std::max(.8, std::min(gray.rows, gray.cols) * .0005));
-    for (int y = 0; y < rows; ++y)
+    detail::gaussianBlur(gray, smooth, {0, 0},
+                         std::max(.8, std::min(gray.rows, gray.cols) * .0005));
+    std::vector<cv::Point2d> query;
+    query.reserve(static_cast<std::size_t>(rows) * columns);
+    for (int y = 0; y < rows; ++y) {
+        const double v = bounds[1] + height * (.04 + .92 * y / (rows - 1.));
+        for (int x = 0; x < columns; ++x)
+            query.emplace_back(u0 + (u1 - u0) * x / (columns - 1.), v);
+    }
+    const auto mapped = target.forward(query);
+    for (int y = 0; y < rows; ++y) {
+        auto *mx = mapx.ptr<float>(y);
+        auto *my = mapy.ptr<float>(y);
         for (int x = 0; x < columns; ++x) {
-            auto p = target.forward({u0 + (u1 - u0) * x / (columns - 1.),
-                                     bounds[1] + height * (.04 + .92 * y / (rows - 1.))});
-            mapx.at<float>(y, x) = p.x;
-            mapy.at<float>(y, x) = p.y;
+            const auto &p = mapped[static_cast<std::size_t>(y) * columns + x];
+            mx[x] = static_cast<float>(p.x);
+            my[x] = static_cast<float>(p.y);
         }
+    }
     cv::remap(smooth, band, mapx, mapy, cv::INTER_LINEAR, cv::BORDER_CONSTANT, 255);
     int radius = std::clamp(cvRound(width * (step_edge ? .005 : .025) / (u1 - u0) * (columns - 1)),
                             step_edge ? 1 : 3, 45);
@@ -2023,6 +2057,89 @@ cv::Mat retainObservedCorners(const cv::Mat &image, const cv::Mat &gray, const P
         clearBeyondBinding(paper, bindingFromDiagnostics(binding));
     return selectComponent(paper, seeds);
 }
+cv::Mat darkSheet(const cv::Mat &image, const cv::Mat &paper) {
+    if (image.type() != CV_8UC3 || std::min(image.rows, image.cols) < 200)
+        return {};
+    const int w = image.cols, h = image.rows;
+    const cv::Rect box = cv::boundingRect(paper);
+    const bool horizontal = box.height < .24 * h && box.width > .65 * w;
+    const bool vertical_strip = box.width < .24 * w && box.height > .65 * h;
+    const cv::Rect center(w / 4, h / 4, w / 2, h / 2);
+    if ((!horizontal && !vertical_strip) || !(box & center).empty())
+        return {};
+    cv::Mat small, hsv;
+    const double scale = std::min(1., 640. / std::max(w, h));
+    cv::resize(image, small, {}, scale, scale, cv::INTER_AREA);
+    cv::blur(small, small, {5, 5});
+    cv::cvtColor(small, hsv, cv::COLOR_BGR2HSV);
+    const cv::Rect core(small.cols / 4, small.rows / 4, small.cols / 2, small.rows / 2);
+    cv::Scalar tone, variation;
+    cv::meanStdDev(hsv(core), tone, variation);
+    if (tone[2] < 35 || tone[2] > 135 || variation[2] > .23 * tone[2] || variation[1] > 21)
+        return {};
+    cv::Mat outer;
+    cv::resize(paper, outer, small.size(), 0, 0, cv::INTER_NEAREST);
+    const cv::Scalar rim = cv::mean(hsv, outer);
+    if (rim[1] < tone[1] + 40 || rim[2] < tone[2] + 22)
+        return {};
+    cv::Mat mask;
+    cv::inRange(
+        hsv, cv::Scalar(),
+        cv::Scalar(180, tone[1] + .47 * (rim[1] - tone[1]), tone[2] + .64 * (rim[2] - tone[2])),
+        mask);
+    if (cv::countNonZero(mask(core)) < .94 * core.area())
+        return {};
+    bool cross_edge = false;
+    for (int side = 0; side < 4; ++side) {
+        const bool vertical = side % 2 == 0;
+        const int length = vertical ? small.rows : small.cols;
+        const int depth = vertical ? small.cols : small.rows;
+        const auto point = [&](int i, int j) {
+            const int x = side < 2 ? j : depth - 1 - j;
+            return vertical ? cv::Point(x, i) : cv::Point(i, x);
+        };
+        std::vector<double> steps;
+        const int band = std::max(2, depth / 160);
+        for (int i = length / 6; i < length - length / 6; ++i) {
+            double peak = .24 * tone[2];
+            int at = 0;
+            for (int j = band; j < depth / 4; ++j) {
+                const auto outside = hsv.at<cv::Vec3b>(point(i, j - band));
+                const auto inside = hsv.at<cv::Vec3b>(point(i, j + band));
+                const double change = outside[2] - inside[2];
+                if (change > peak && outside[1] > tone[1] + 10) {
+                    peak = change;
+                    at = j;
+                }
+            }
+            if (at)
+                steps.push_back(at);
+        }
+        if (steps.size() < .4 * length)
+            continue;
+        const double middle = detail::sortedInterpolatedQuantileOrZero(steps, .5);
+        const int count = std::count_if(steps.begin(), steps.end(), [&](double position) {
+            return std::abs(position - middle) < .025 * depth;
+        });
+        if (count < .36 * length)
+            continue;
+        if (vertical == horizontal)
+            cross_edge = true;
+        cv::rectangle(mask, point(0, 0), point(length - 1, cvRound(middle)), 0, cv::FILLED);
+    }
+    if (!cross_edge)
+        return {};
+    mask = selectComponent(mask, {});
+    const double area = cv::countNonZero(mask);
+    if (area < .5 * mask.total() || area > .96 * mask.total() ||
+        area < .8 * cv::boundingRect(mask).area() ||
+        cv::countNonZero(mask & outer) > .06 * cv::countNonZero(outer))
+        return {};
+    cv::Mat sheet;
+    cv::resize(mask, sheet, image.size(), 0, 0, cv::INTER_NEAREST);
+    return sheet;
+}
+
 PaperOutline detectPaperOutline(const cv::Mat &image, const PageModel *target,
                                 const std::vector<PageModel> &others,
                                 const FitCheckpoint &checkpoint = {}) {
@@ -2031,6 +2148,9 @@ PaperOutline detectPaperOutline(const cv::Mat &image, const PageModel *target,
     const auto gray = grayscale(image);
     const auto seeds = targetSeeds(target, gray.size());
     cv::Mat paper = selectComponent(foregroundMask(image, gray, seeds, !target), seeds);
+    const auto sheet = target ? cv::Mat() : darkSheet(image, paper);
+    if (!sheet.empty())
+        paper = sheet;
     json bindings = json::array(), rejected_edges = json::array();
     double uncertainty = std::max(2., std::min(gray.rows, gray.cols) * .002);
     if (target) {
@@ -2092,6 +2212,8 @@ PaperOutline detectPaperOutline(const cv::Mat &image, const PageModel *target,
                         {"color_evidence", image.channels() == 3},
                         {"confidence", confidence},
                         {"uncertainty_px", uncertainty}};
+    if (!sheet.empty())
+        diagnostics["dark_sheet"] = true;
     if (!rejected_edges.empty())
         diagnostics["rejected_nearer_leaf_edges"] = std::move(rejected_edges);
     return {std::move(boundary),         confidence,      uncertainty, std::move(diagnostics),
@@ -2184,375 +2306,6 @@ PaperOutline silhouetteFallback(const cv::Mat &image, const PageModel *target,
              {"uncertainty_px", 1.}},
             Points{},
             std::move(measured)};
-}
-
-using detail::componentBox;
-cv::Point2d componentCentroid(const cv::Mat &centers, int label) {
-    return {centers.at<double>(label, 0), centers.at<double>(label, 1)};
-}
-
-struct InkEvidence {
-    cv::Mat normalized;
-    cv::Mat ink;
-    std::vector<double> paper_samples;
-    double paper_brightness = 0.;
-    bool light_ink = false;
-    double noise = 0., ink_threshold = 0., fine_threshold = 0.;
-};
-InkEvidence extractInk(const cv::Mat &gray, const cv::Mat &allowed, const cv::Rect &paper_bounds) {
-    InkEvidence result;
-    auto &paper_samples = result.paper_samples;
-    int sampling_step = std::max(1, std::min(gray.rows, gray.cols) / 128);
-    const auto samplePaper = [&] {
-        paper_samples.clear();
-        for (int y = 0; y < gray.rows; y += sampling_step)
-            for (int x = 0; x < gray.cols; x += sampling_step)
-                if (allowed.at<uchar>(y, x))
-                    paper_samples.push_back(gray.at<uchar>(y, x));
-    };
-    samplePaper();
-    if (paper_samples.size() < 64 && sampling_step > 1) {
-        sampling_step = 1;
-        samplePaper();
-    }
-    const double paper_brightness = detail::sortedInterpolatedQuantileOrZero(paper_samples, .65);
-    result.paper_brightness = paper_brightness;
-    const int diameter =
-        std::max(5, cvRound(std::min(paper_bounds.width, paper_bounds.height) / 100.)) | 1;
-    const bool light_ink =
-        paper_brightness < 110. &&
-        detail::sortedInterpolatedQuantileOrZero(paper_samples, .998) > paper_brightness + 60.;
-    result.light_ink = light_ink;
-    cv::Mat normalized, background, contrast, ink, blurred, edge_contrast;
-    if (light_ink)
-        cv::bitwise_not(gray, normalized);
-    else
-        normalized = gray;
-    detail::morphologyEx(normalized, background, cv::MORPH_CLOSE,
-                         cv::getStructuringElement(cv::MORPH_RECT, {diameter, diameter}));
-    cv::subtract(background, normalized, contrast);
-    cv::GaussianBlur(normalized, blurred, {0, 0},
-                     std::max(1., std::min(paper_bounds.width, paper_bounds.height) / 800.));
-    cv::subtract(blurred, normalized, edge_contrast);
-    cv::Mat noise_smooth, noise_difference, fine_ink;
-    cv::GaussianBlur(normalized, noise_smooth, {0, 0}, .8);
-    cv::absdiff(normalized, noise_smooth, noise_difference);
-    std::vector<double> noise_samples, background_lift_samples;
-    for (int y = 0; y < gray.rows; y += sampling_step)
-        for (int x = 0; x < gray.cols; x += sampling_step)
-            if (allowed.at<uchar>(y, x)) {
-                noise_samples.push_back(noise_difference.at<uchar>(y, x));
-                background_lift_samples.push_back(contrast.at<uchar>(y, x));
-            }
-    const double noise = detail::sortedInterpolatedQuantileOrZero(noise_samples, .5) / .6745;
-    const double ink_threshold =
-        std::max(7., detail::sortedInterpolatedQuantileOrZero(background_lift_samples, .5) +
-                         std::max(5., noise * 6.));
-    const double fine_threshold = std::max(3., noise * 4.);
-    cv::threshold(contrast, ink, ink_threshold, 255, cv::THRESH_BINARY);
-    cv::threshold(edge_contrast, fine_ink, fine_threshold, 255, cv::THRESH_BINARY);
-    cv::bitwise_or(ink, fine_ink, ink);
-    cv::bitwise_and(ink, allowed, ink);
-    result.normalized = normalized;
-    result.ink = ink;
-    result.noise = noise;
-    result.ink_threshold = ink_threshold;
-    result.fine_threshold = fine_threshold;
-    return result;
-}
-int excludeEdgeOcclusions(const cv::Mat &image, const cv::Mat &allowed, const cv::Mat &distance,
-                          const cv::Rect &paper_bounds, cv::Mat &ink) {
-    int excluded_occlusions = 0;
-    const cv::Mat occlusions =
-        warmOcclusions(image, allowed, distance, paper_bounds, &excluded_occlusions);
-    if (excluded_occlusions)
-        ink.setTo(0, occlusions);
-    return excluded_occlusions;
-}
-std::vector<cv::Rect> peripheralTraces(const cv::Mat &ink, const cv::Rect &paper_bounds,
-                                       double resolution) {
-    std::vector<cv::Rect> traces;
-    for (const bool vertical : {false, true}) {
-        cv::Mat joined, edge_labels, edge_stats, edge_centers;
-        const int length = std::max(7, cvRound(100 * resolution)) | 1;
-        const int thickness = std::max(3, cvRound(5 * resolution)) | 1;
-        detail::morphologyEx(
-            ink, joined, cv::MORPH_CLOSE,
-            cv::Mat::ones(vertical ? length : thickness, vertical ? thickness : length, CV_8U));
-        const int edge_count =
-            cv::connectedComponentsWithStats(joined, edge_labels, edge_stats, edge_centers);
-        for (int label = 1; label < edge_count; ++label) {
-            const cv::Rect box = componentBox(edge_stats, label);
-            const double across = vertical ? box.width : box.height;
-            const double along = vertical ? box.height : box.width;
-            const double page_along = vertical ? paper_bounds.height : paper_bounds.width;
-            const double position =
-                vertical ? (box.x + box.width / 2. - paper_bounds.x) / paper_bounds.width
-                         : (box.y + box.height / 2. - paper_bounds.y) / paper_bounds.height;
-            const double filled = edge_stats.at<int>(label, cv::CC_STAT_AREA) / double(box.area());
-            if (along > page_along * .20 && across < along * .18 && filled < .25 &&
-                (position < .18 || position > .82))
-                traces.push_back(box);
-        }
-    }
-    return traces;
-}
-int rejectIsolatedSpecks(int count, const cv::Mat &statistics, const cv::Mat &centers,
-                         const cv::Mat &normalized, double resolution, double stock_brightness,
-                         std::vector<bool> &accepted) {
-    int rejected = 0;
-    const double neighbor_radius = resolution * 35.;
-    detail::DetectionSpatialIndex neighbors_by_position(neighbor_radius);
-    for (int label = 1; label < count; ++label)
-        if (accepted[label])
-            neighbors_by_position.add(label, componentCentroid(centers, label));
-    for (int label = 1; label < count; ++label) {
-        if (!accepted[label])
-            continue;
-        const int area = statistics.at<int>(label, cv::CC_STAT_AREA);
-        const cv::Rect box = componentBox(statistics, label);
-        if (area >= resolution * resolution * 9. ||
-            std::max(box.width, box.height) >= resolution * 8.)
-            continue;
-        const cv::Point2d center = componentCentroid(centers, label);
-        bool nearby_letter = false;
-        int neighbors = 0;
-        const cv::Rect2d neighborhood(center.x - neighbor_radius, center.y - neighbor_radius,
-                                      neighbor_radius * 2., neighbor_radius * 2.);
-        for (const auto other_index : neighbors_by_position.candidates(neighborhood)) {
-            const int other = static_cast<int>(other_index);
-            if (other == label || !accepted[other])
-                continue;
-            if (cv::norm(center - componentCentroid(centers, other)) <= neighbor_radius) {
-                ++neighbors;
-                nearby_letter = nearby_letter || statistics.at<int>(other, cv::CC_STAT_AREA) >=
-                                                     resolution * resolution * 6.;
-            }
-        }
-        if (nearby_letter || neighbors >= 2)
-            continue;
-        double darkest = 255.;
-        cv::minMaxLoc(normalized(box), &darkest, nullptr);
-        if (darkest > stock_brightness * .25) {
-            accepted[label] = false;
-            ++rejected;
-        }
-    }
-    return rejected;
-}
-int rejectMarginMarks(int count, const cv::Mat &statistics, const cv::Mat &centers,
-                      const cv::Mat &labels, const cv::Mat &normalized, const cv::Mat &distance,
-                      const cv::Rect &paper_bounds, double resolution, double stock_brightness,
-                      double touch_limit, std::vector<bool> &accepted) {
-    const double band =
-        std::max(resolution * 20., .08 * std::min(paper_bounds.width, paper_bounds.height));
-    const double substantial = resolution * resolution * 9.;
-    std::vector<double> darkness;
-    for (int label = 1; label < count; ++label) {
-        if (!accepted[label] || statistics.at<int>(label, cv::CC_STAT_AREA) < substantial)
-            continue;
-        double darkest = 255.;
-        cv::minMaxLoc(normalized(componentBox(statistics, label)), &darkest, nullptr);
-        darkness.push_back(darkest);
-    }
-    const double faint_limit =
-        darkness.size() >= 8
-            ? stock_brightness -
-                  .5 * (stock_brightness - detail::sortedInterpolatedQuantileOrZero(darkness, .5))
-            : stock_brightness * .85;
-    const double neighbor_radius = resolution * 35.;
-    detail::DetectionSpatialIndex neighbors_by_position(neighbor_radius);
-    for (int label = 1; label < count; ++label)
-        if (accepted[label] && statistics.at<int>(label, cv::CC_STAT_AREA) >= substantial)
-            neighbors_by_position.add(label, componentCentroid(centers, label));
-    int rejected = 0;
-    for (int label = 1; label < count; ++label) {
-        if (!accepted[label])
-            continue;
-        const cv::Point2d center = componentCentroid(centers, label);
-        if (distance.at<float>(nearestPixel(center, distance.size())) > band)
-            continue;
-        const cv::Rect box = componentBox(statistics, label);
-        const int area = statistics.at<int>(label, cv::CC_STAT_AREA);
-        double darkest = 255.;
-        cv::minMaxLoc(normalized(box), &darkest, nullptr);
-        const bool faint = darkest > faint_limit || area < substantial;
-        const bool vertical_side =
-            std::min(center.x - paper_bounds.x, paper_bounds.br().x - center.x) <
-            std::min(center.y - paper_bounds.y, paper_bounds.br().y - center.y);
-        const double along = vertical_side ? box.height : box.width,
-                     across = std::max(1, vertical_side ? box.width : box.height);
-        const bool line_like =
-            std::max(box.width, box.height) > 5. * std::max(1, std::min(box.width, box.height)) ||
-            along > 3.5 * across;
-        const bool thin =
-            area <= .3 * box.area() && std::max(box.width, box.height) >= 8. * resolution;
-        float nearest = std::numeric_limits<float>::infinity();
-        if (touch_limit >= 0.)
-            for (int y = box.y; y < box.y + box.height; ++y)
-                for (int x = box.x; x < box.x + box.width; ++x)
-                    if (labels.at<int>(y, x) == label)
-                        nearest = std::min(nearest, distance.at<float>(y, x));
-        const bool touching = nearest <= touch_limit && area < resolution * resolution * 400.;
-        if (!faint && !line_like && !touching && !thin)
-            continue;
-        int neighbors = 0;
-        const cv::Rect2d neighborhood(center.x - neighbor_radius, center.y - neighbor_radius,
-                                      neighbor_radius * 2., neighbor_radius * 2.);
-        for (const auto other_index : neighbors_by_position.candidates(neighborhood)) {
-            const int other = static_cast<int>(other_index);
-            if (other != label && accepted[other] &&
-                cv::norm(center - componentCentroid(centers, other)) <= neighbor_radius)
-                ++neighbors;
-        }
-        if (!line_like && neighbors >= 2)
-            continue;
-        accepted[label] = false;
-        ++rejected;
-    }
-    return rejected;
-}
-cv::Mat printLikeMarks(const cv::Mat &ink, const cv::Mat &normalized, double stock_brightness,
-                       double resolution, int *count) {
-    cv::Mat result = cv::Mat::zeros(ink.size(), CV_8U);
-    *count = 0;
-    cv::Mat labels, statistics, centers;
-    const int components = cv::connectedComponentsWithStats(ink, labels, statistics, centers, 8);
-    const double glyph = resolution * resolution * 9.;
-    const double dark_limit = stock_brightness * .6;
-    std::vector<bool> candidate(components, false);
-    const double neighbor_radius = resolution * 35.;
-    detail::DetectionSpatialIndex neighbors_by_position(neighbor_radius);
-    for (int label = 1; label < components; ++label) {
-        if (statistics.at<int>(label, cv::CC_STAT_AREA) < glyph)
-            continue;
-        const cv::Rect box = componentBox(statistics, label);
-        cv::Mat component;
-        cv::compare(labels(box), label, component, cv::CMP_EQ);
-        double darkest = 255.;
-        cv::minMaxLoc(normalized(box), &darkest, nullptr, nullptr, nullptr, component);
-        if (darkest > dark_limit)
-            continue;
-        candidate[label] = true;
-        neighbors_by_position.add(label, componentCentroid(centers, label));
-    }
-    for (int label = 1; label < components; ++label) {
-        if (!candidate[label])
-            continue;
-        const cv::Point2d center = componentCentroid(centers, label);
-        int neighbors = 0;
-        const cv::Rect2d neighborhood(center.x - neighbor_radius, center.y - neighbor_radius,
-                                      neighbor_radius * 2., neighbor_radius * 2.);
-        for (const auto other_index : neighbors_by_position.candidates(neighborhood)) {
-            const int other = static_cast<int>(other_index);
-            if (other != label &&
-                cv::norm(center - componentCentroid(centers, other)) <= neighbor_radius)
-                ++neighbors;
-        }
-        if (neighbors < 3)
-            continue;
-        const cv::Rect box = componentBox(statistics, label);
-        cv::Mat component;
-        cv::compare(labels(box), label, component, cv::CMP_EQ);
-        result(box).setTo(255, component);
-        ++*count;
-    }
-    return result;
-}
-int rejectEdgeFleckLines(int count, const cv::Mat &centers, const cv::Rect &paper_bounds,
-                         double resolution, std::vector<bool> &accepted) {
-    int rejected = 0;
-    for (int side = 0; side < 4; ++side) {
-        const bool vertical = side % 2 == 0;
-        const bool lower = side < 2;
-        const double edge_origin = vertical ? paper_bounds.x : paper_bounds.y;
-        const double across_span = vertical ? paper_bounds.width : paper_bounds.height;
-        const double along_span = vertical ? paper_bounds.height : paper_bounds.width;
-        std::vector<cv::Point2f> edge_marks;
-        std::vector<int> edge_labels;
-        for (int label = 1; label < count; ++label) {
-            if (!accepted[label])
-                continue;
-            const auto center = cv::Point2f(float(centers.at<double>(label, 0)),
-                                            float(centers.at<double>(label, 1)));
-            const double position = ((vertical ? center.x : center.y) - edge_origin) / across_span;
-            if (lower ? position < .18 : position > .82) {
-                edge_marks.push_back(center);
-                edge_labels.push_back(label);
-            }
-        }
-        if (edge_marks.size() < 8)
-            continue;
-        cv::Vec4f line;
-        cv::fitLine(edge_marks, line, cv::DIST_HUBER, 0., .01, .01);
-        if (std::abs(vertical ? line[0] : line[1]) > .18)
-            continue;
-        std::vector<double> distances, positions;
-        for (auto center : edge_marks) {
-            distances.push_back(
-                std::abs((center.x - line[2]) * line[1] - (center.y - line[3]) * line[0]));
-            positions.push_back(vertical ? center.y : center.x);
-        }
-        std::vector<double> coherent_positions;
-        for (std::size_t i = 0; i < distances.size(); ++i)
-            if (distances[i] <= resolution * 15.)
-                coherent_positions.push_back(positions[i]);
-        if (coherent_positions.size() < edge_marks.size() * .70 ||
-            detail::sortedInterpolatedQuantileOrZero(coherent_positions, .95) -
-                    detail::sortedInterpolatedQuantileOrZero(coherent_positions, .05) <
-                along_span * .25 ||
-            detail::sortedInterpolatedQuantileOrZero(distances, .5) > resolution * 5.)
-            continue;
-        for (std::size_t i = 0; i < edge_labels.size(); ++i)
-            if (distances[i] <= resolution * 15.) {
-                accepted[edge_labels[i]] = false;
-                ++rejected;
-            }
-    }
-    return rejected;
-}
-bool onlyBlankArtifacts(int count, const cv::Mat &statistics, const std::vector<bool> &accepted,
-                        const cv::Mat &distance, const PaperOutline &paper,
-                        const cv::Rect &paper_bounds, double resolution) {
-    std::vector<cv::Point2d> interior_marks;
-    bool substantial_mark = false;
-    const double edge_guard = std::max(paper.uncertainty_px * 4.,
-                                       std::min(paper_bounds.width, paper_bounds.height) * .08);
-    for (int label = 1; label < count; ++label) {
-        if (!accepted[label])
-            continue;
-        const cv::Rect box = componentBox(statistics, label);
-        const cv::Point center(box.x + box.width / 2, box.y + box.height / 2);
-        if (distance.at<float>(center) <= edge_guard)
-            continue;
-        const int area = statistics.at<int>(label, cv::CC_STAT_AREA);
-        if (area >= resolution * resolution * 2.)
-            interior_marks.emplace_back(center);
-        substantial_mark =
-            substantial_mark || (std::max(box.width, box.height) >= resolution * 30. &&
-                                 area >= resolution * resolution * 150.);
-    }
-    bool compact_cluster = false;
-    for (auto center : interior_marks) {
-        int nearby = 0;
-        for (auto other : interior_marks)
-            nearby += cv::norm(center - other) < resolution * 35.;
-        compact_cluster = compact_cluster || nearby >= 4;
-    }
-    return !substantial_mark && !compact_cluster;
-}
-Points sampleContours(const cv::Mat &mask) {
-    std::vector<std::vector<cv::Point>> contours;
-    cv::findContours(mask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
-    Points samples;
-    for (const auto &contour : contours)
-        for (std::size_t i = 0; i < contour.size(); ++i) {
-            const cv::Point2d first = contour[i], second = contour[(i + 1) % contour.size()];
-            const int steps = std::max(1, int(std::ceil(cv::norm(second - first) / 4.)));
-            for (int step = 0; step < steps; ++step)
-                samples.push_back(first + (second - first) * (double(step) / steps));
-        }
-    return samples;
 }
 
 std::optional<PaperOutline> sheetBelow(const cv::Mat &image, const PaperOutline &found) {
@@ -2662,805 +2415,879 @@ PaperOutline detectPhysicalPage(const cv::Mat &image) {
         return silhouetteFallback(image, nullptr, {}, error.what());
     }
 }
-
-PrintedContent detectPrintedContent(const cv::Mat &image, const PaperOutline &paper,
-                                    bool blank_page_hint) {
-    const auto gray = grayscale(image);
-    const auto polygon = roundedPolygon(paper.boundary);
-    if (polygon.size() < 3)
-        throw PaperAreaNotFound("content cropping requires a target-paper area");
-    cv::Mat allowed = filledPolygonMask(gray.size(), polygon);
-    const auto measured_polygon = roundedPolygon(paper.content_boundary);
-    if (measured_polygon.size() >= 3) {
-        const cv::Mat measured = filledPolygonMask(gray.size(), measured_polygon);
-        cv::bitwise_and(allowed, measured, allowed);
-    }
-    const auto paper_bounds = cv::boundingRect(polygon) & cv::Rect({}, gray.size());
-    if (paper_bounds.empty())
-        throw PaperAreaNotFound("the target paper lies outside the image");
-
-    auto evidence = extractInk(gray, allowed, paper_bounds);
-    const cv::Mat &normalized = evidence.normalized;
-    cv::Mat &ink = evidence.ink;
-    const bool light_ink = evidence.light_ink;
-    const double stock_brightness =
-        light_ink ? 255. - evidence.paper_brightness : evidence.paper_brightness;
-
-    const cv::Mat distance = detail::edgeDistance(allowed);
-    int excluded_occlusions = 0;
-    if (image.channels() == 3)
-        excluded_occlusions = excludeEdgeOcclusions(image, allowed, distance, paper_bounds, ink);
-
-    cv::Mat labels, statistics, centers;
-    const int count = cv::connectedComponentsWithStats(ink, labels, statistics, centers);
-    const double resolution =
-        std::max(1., std::min(paper_bounds.width, paper_bounds.height) / 1600.);
-    const bool bilevel = !evidence.paper_samples.empty() &&
-                         std::all_of(evidence.paper_samples.begin(), evidence.paper_samples.end(),
-                                     [](double value) { return value == 0. || value == 255.; });
-    const int minimum_area = bilevel ? 1 : std::max(2, cvRound(resolution * resolution));
-    std::vector<cv::Rect> peripheral_traces;
-    if (blank_page_hint)
-        peripheral_traces = peripheralTraces(ink, paper_bounds, resolution);
-    const double edge_band = std::max(
-        {2., resolution * 2., paper.uncertainty_px * 3.,
-         std::min(paper_bounds.width, paper_bounds.height) * (blank_page_hint ? .035 : .025)});
-    std::vector<bool> accepted(count, false);
-    int marks = 0, rejected_edges = 0, rejected_holes = 0;
-    for (int label = 1; label < count; ++label) {
-        const int area = statistics.at<int>(label, cv::CC_STAT_AREA);
-        const cv::Rect box = componentBox(statistics, label);
-        if (area < minimum_area)
-            continue;
-        int boundary_pixels = 0, component_pixels = 0;
-        for (int y = box.y; y < box.y + box.height; ++y)
-            for (int x = box.x; x < box.x + box.width; ++x)
-                if (labels.at<int>(y, x) == label) {
-                    ++component_pixels;
-                    boundary_pixels += distance.at<float>(y, x) <= edge_band;
-                }
-        const bool long_edge =
-            box.height > paper_bounds.height * .15 || box.width > paper_bounds.width * .15;
-        const cv::Point center(box.x + box.width / 2, box.y + box.height / 2);
-        const bool peripheral_fragment =
-            std::any_of(peripheral_traces.begin(), peripheral_traces.end(), [&](const auto &trace) {
-                return trace.contains(center) && box.width <= trace.width &&
-                       box.height <= trace.height;
-            });
-        const double relative_x = (center.x - paper_bounds.x) / double(paper_bounds.width);
-        const double relative_y = (center.y - paper_bounds.y) / double(paper_bounds.height);
-        const bool sparse_curve = area < box.area() * .25;
-        const bool peripheral_crease =
-            blank_page_hint && sparse_curve &&
-            (((relative_x < .18 || relative_x > .82) && box.height > paper_bounds.height * .20 &&
-              box.width < box.height * .18) ||
-             ((relative_y < .18 || relative_y > .82) && box.width > paper_bounds.width * .20 &&
-              box.height < box.width * .18));
-        const bool near_physical_edge = boundary_pixels > component_pixels * .60;
-        const bool tiny_edge_fragment =
-            area < resolution * resolution * (blank_page_hint ? 50. : 25.) &&
-            std::max(box.width, box.height) < resolution * 20.;
-        const bool narrow_edge_fragment =
-            std::max(box.width, box.height) > resolution * 20. &&
-            std::min(box.width, box.height) <
-                std::max(box.width, box.height) * (blank_page_hint ? .40 : .12);
-        double darkest = 255.;
-        cv::minMaxLoc(normalized(box), &darkest, nullptr);
-        const bool weak_edge_fibre = box.width > box.height * 2. && box.height < resolution * 10. &&
-                                     area < resolution * resolution * 70. &&
-                                     darkest > stock_brightness * .55;
-        const bool fragmented_photo_edge =
-            !bilevel && !paper.diagnostics.value("frame_filled", false) && near_physical_edge &&
-            (tiny_edge_fragment || narrow_edge_fragment || weak_edge_fibre);
-        if ((long_edge && near_physical_edge) || peripheral_fragment || peripheral_crease ||
-            fragmented_photo_edge) {
-            ++rejected_edges;
-            continue;
-        }
-        const double aspect = double(box.width) / box.height;
-        const double solidity = double(area) / box.area();
-        const double center_x = box.x + box.width / 2.;
-        const bool outer_margin = center_x < paper_bounds.x + paper_bounds.width * .065 ||
-                                  center_x > paper_bounds.x + paper_bounds.width * .935;
-        const bool punch_hole = outer_margin && aspect > .65 && aspect < 1.5 && solidity > .64 &&
-                                box.width >= paper_bounds.width * .009 &&
-                                box.width <= paper_bounds.width * .045;
-        if (punch_hole) {
-            ++rejected_holes;
-            continue;
-        }
-        accepted[label] = true;
-        ++marks;
-    }
-    int rejected_margin_marks = 0;
-    if (!bilevel) {
-        marks -= rejectIsolatedSpecks(count, statistics, centers, normalized, resolution,
-                                      stock_brightness, accepted);
-        rejected_margin_marks =
-            rejectMarginMarks(count, statistics, centers, labels, normalized, distance,
-                              paper_bounds, resolution, stock_brightness,
-                              paper.diagnostics.value("frame_filled", false)
-                                  ? -1.
-                                  : std::max(2., paper.uncertainty_px * 1.5),
-                              accepted);
-        marks -= rejected_margin_marks;
-    }
-    bool blank_artifacts_only = false;
-    if (blank_page_hint) {
-        const int fleck_lines =
-            rejectEdgeFleckLines(count, centers, paper_bounds, resolution, accepted);
-        marks -= fleck_lines;
-        rejected_edges += fleck_lines;
-        blank_artifacts_only = onlyBlankArtifacts(count, statistics, accepted, distance, paper,
-                                                  paper_bounds, resolution);
-        if (blank_artifacts_only) {
-            std::fill(accepted.begin(), accepted.end(), false);
-            marks = 0;
-        }
-    }
-    detail::parallelChunks(ink.rows, 64, [&](int begin, int end) {
-        for (int y = begin; y < end; ++y)
-            for (int x = 0; x < ink.cols; ++x)
-                ink.at<uchar>(y, x) = accepted[labels.at<int>(y, x)] ? 255 : 0;
-    });
-    int foreign_objects = 0, shiny_objects = 0, edge_objects = 0;
-    bool traces_only = false;
-    cv::Rect content_mark;
-    std::optional<detail::MarkComponents> components;
-    if (!bilevel && marks) {
-        const double paper_bright =
-            light_ink ? 255. - detail::sortedInterpolatedQuantileOrZero(evidence.paper_samples, .1)
-                      : detail::sortedInterpolatedQuantileOrZero(evidence.paper_samples, .9);
-        components = detail::markComponents(ink);
-        cv::Mat objects = detail::shinyMarks(normalized, ink, stock_brightness, paper_bright,
-                                             cvRound(resolution * resolution * 100.), &*components);
-        if (cv::countNonZero(objects)) {
-            cv::Mat object_labels;
-            shiny_objects = cv::connectedComponents(objects, object_labels, 8) - 1;
-        }
-        if (!paper.diagnostics.value("frame_filled", false))
-            objects |= detail::edgeObjects(ink, allowed, edge_band, &edge_objects, &*components,
-                                           &distance);
-        if (cv::countNonZero(objects)) {
-            cv::Mat object_labels;
-            foreign_objects = cv::connectedComponents(objects, object_labels, 8) - 1;
-            ink.setTo(0, objects);
-            components = detail::markComponents(ink);
-        }
-        traces_only = detail::tracesOnly(normalized, ink, allowed, stock_brightness, edge_band,
-                                         &content_mark, &*components, &distance);
-        if (traces_only) {
-            ink.setTo(0);
-            components.reset();
-        }
-    }
-    json component_bounds = json::array();
-    if (!components)
-        components = detail::markComponents(ink);
-    const int kept = components->count;
-    const cv::Mat &kept_statistics = components->statistics;
-    marks = kept - 1;
-    for (int label = 1; label < kept; ++label) {
-        const cv::Rect box = componentBox(kept_statistics, label);
-        component_bounds.push_back({box.x, box.y, box.width, box.height,
-                                    kept_statistics.at<int>(label, cv::CC_STAT_AREA)});
-    }
-    PrintedContent result;
-    result.boundary = sampleContours(ink);
-    const cv::Mat rules = longRules(ink, std::max(20, cvRound(.2 * paper_bounds.width)));
-    if (cv::countNonZero(rules)) {
-        cv::Mat notation;
-        cv::bitwise_and(ink, ~rules, notation);
-        result.notation_boundary = sampleContours(notation);
-    }
-    int print_like_marks = 0;
-    if (marks && !bilevel)
-        result.print_boundary = sampleContours(
-            printLikeMarks(ink, normalized, stock_brightness, resolution, &print_like_marks));
-    else if (marks)
-        result.print_boundary = result.boundary;
-    result.diagnostics = {
-        {"method", "local ink contrast within target physical paper"},
-        {"ink_polarity", light_ink ? "light" : "dark"},
-        {"components", marks},
-        {"blank", result.boundary.empty()},
-        {"noise_sigma", evidence.noise},
-        {"ink_threshold", evidence.ink_threshold},
-        {"fine_threshold", evidence.fine_threshold},
-        {"rejected_paper_edges", rejected_edges},
-        {"rejected_punch_holes", rejected_holes},
-        {"rejected_margin_marks", rejected_margin_marks},
-        {"foreign_objects", foreign_objects},
-        {"foreign_object_kinds", {{"shiny", shiny_objects}, {"at_edge", edge_objects}}},
-        {"traces_only", traces_only},
-        {"content_mark", content_mark.empty() ? json()
-                                              : json{content_mark.x, content_mark.y,
-                                                     content_mark.width, content_mark.height}},
-        {"print_like_marks", bilevel ? marks : print_like_marks},
-        {"long_rules", result.notation_boundary.size() > 0},
-        {"excluded_edge_occlusions", excluded_occlusions},
-        {"minimum_component_pixels", minimum_area},
-        {"blank_assessment_hint", blank_page_hint},
-        {"blank_artifacts_only", blank_artifacts_only},
-        {"component_bounds", component_bounds},
-        {"paper_detection", paper.diagnostics}};
-    return result;
-}
-
-cv::Mat warmOcclusions(const cv::Mat &image, const cv::Mat &allowed, const cv::Mat &distance,
-                       const cv::Rect &paper_bounds, int *count) {
-    cv::Mat occlusions(image.size(), CV_8U, cv::Scalar(0));
-    if (count)
-        *count = 0;
-    if (image.channels() != 3 || allowed.size() != image.size() ||
-        distance.size() != image.size() || paper_bounds.empty())
-        return occlusions;
-    std::atomic<bool> coloured{false};
-    detail::parallelChunks(image.rows, 64, [&](int begin, int end) {
-        for (int y = begin; y < end && !coloured.load(std::memory_order_relaxed); ++y) {
-            const auto *pixels = image.ptr<cv::Vec3b>(y);
-            const auto *inside = allowed.ptr<std::uint8_t>(y);
-            for (int x = 0; x < image.cols; ++x)
-                if (inside[x] && (pixels[x][0] != pixels[x][1] || pixels[x][1] != pixels[x][2])) {
-                    coloured.store(true, std::memory_order_relaxed);
-                    break;
-                }
-        }
-    });
-    if (!coloured)
-        return occlusions;
-    std::array<std::vector<uchar>, 3> paper_channels;
-    {
-        const auto luma = [](const cv::Vec3b &color) {
-            return (color[2] * 299 + color[1] * 587 + color[0] * 114) / 1000;
-        };
-        std::vector<uchar> luminance;
-        for (int y = 0; y < image.rows; y += 4)
-            for (int x = 0; x < image.cols; x += 4)
-                if (allowed.at<uchar>(y, x))
-                    luminance.push_back(static_cast<uchar>(luma(image.at<cv::Vec3b>(y, x))));
-        if (luminance.empty())
-            return occlusions;
-        std::nth_element(luminance.begin(), luminance.begin() + luminance.size() / 2,
-                         luminance.end());
-        const uchar median_luminance = luminance[luminance.size() / 2];
-        for (int y = 0; y < image.rows; y += 4)
-            for (int x = 0; x < image.cols; x += 4)
-                if (allowed.at<uchar>(y, x)) {
-                    const auto color = image.at<cv::Vec3b>(y, x);
-                    if (luma(color) >= median_luminance)
-                        for (int channel = 0; channel < 3; ++channel)
-                            paper_channels[channel].push_back(color[channel]);
-                }
-    }
-    cv::Vec3d paper;
-    for (int channel = 0; channel < 3; ++channel) {
-        auto &values = paper_channels[channel];
-        if (values.empty())
-            return occlusions;
-        std::nth_element(values.begin(), values.begin() + values.size() / 2, values.end());
-        paper[channel] = values[values.size() / 2];
-    }
-    const double paper_value = std::max({paper[0], paper[1], paper[2], 1.});
-    const double paper_saturation =
-        (paper_value - std::min({paper[0], paper[1], paper[2]})) / paper_value;
-    const double minimum_saturation = std::max(.18, paper_saturation + .10);
-    cv::Mat warm_material(image.size(), CV_8U, cv::Scalar(0));
-    detail::parallelChunks(image.rows, 64, [&](int begin, int end) {
-        for (int y = begin; y < end; ++y)
-            for (int x = 0; x < image.cols; ++x) {
-                if (!allowed.at<uchar>(y, x))
-                    continue;
-                const auto color = image.at<cv::Vec3b>(y, x);
-                const int blue = color[0], green = color[1], red = color[2];
-                if (red < green || red < blue || red < .3 * paper_value)
-                    continue;
-                const int chroma = red - std::min(green, blue);
-                if (chroma < minimum_saturation * red)
-                    continue;
-                if (green - blue > .58 * chroma || blue - green > .25 * chroma)
-                    continue;
-                warm_material.at<uchar>(y, x) = 255;
-            }
-    });
-    if (!cv::countNonZero(warm_material))
-        return occlusions;
-    const int opening =
-        std::max(5, cvRound(std::min(paper_bounds.width, paper_bounds.height) * .009)) | 1;
-    detail::morphologyEx(warm_material, warm_material, cv::MORPH_OPEN,
-                         cv::getStructuringElement(cv::MORPH_RECT, {opening, opening}));
-    std::vector<std::vector<cv::Point>> regions;
-    cv::findContours(warm_material, regions, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
-    int excluded = 0;
-    for (const auto &region : regions) {
-        const double area = cv::contourArea(region);
-        const auto bounds = cv::boundingRect(region);
-        if (area < paper_bounds.area() * .0015 || area > paper_bounds.area() * .15 ||
-            bounds.width > paper_bounds.width * .55 || bounds.height > paper_bounds.height * .55)
-            continue;
-        const bool touches_edge = std::any_of(region.begin(), region.end(), [&](auto p) {
-            return p.x <= 1 || p.y <= 1 || p.x >= image.cols - 2 || p.y >= image.rows - 2 ||
-                   distance.at<float>(p) < opening;
-        });
-        if (!touches_edge)
-            continue;
-        cv::drawContours(occlusions, std::vector<std::vector<cv::Point>>{region}, -1, 255,
-                         cv::FILLED);
-        ++excluded;
-    }
-    if (excluded)
-        detail::dilate(occlusions, occlusions,
-                       cv::getStructuringElement(cv::MORPH_RECT, {opening, opening}));
-    if (count)
-        *count = excluded;
-    return occlusions;
-}
-
-cv::Mat longRules(const cv::Mat &ink, int length) {
-    const int k = std::max(3, length) | 1;
-    cv::Mat rules;
-    std::atomic<bool> other_values{false};
-    if (!ink.empty() && ink.type() == CV_8UC1) {
-        rules = cv::Mat::zeros(ink.size(), CV_8UC1);
-        detail::parallelChunks(ink.rows, 32, [&](int begin, int end) {
-            for (int y = begin; y < end; ++y) {
-                const auto *row = ink.ptr<std::uint8_t>(y);
-                auto *kept = rules.ptr<std::uint8_t>(y);
-                for (int x = 0; x < ink.cols;) {
-                    if (!row[x]) {
-                        ++x;
-                        continue;
-                    }
-                    int stop = x;
-                    for (; stop < ink.cols && row[stop]; ++stop)
-                        if (row[stop] != 255)
-                            other_values.store(true, std::memory_order_relaxed);
-                    const int run = stop - x;
-                    if (run >= k || ((x == 0 || stop == ink.cols) && run >= (k + 1) / 2) ||
-                        run == ink.cols)
-                        std::memcpy(kept + x, row + x, run);
-                    x = stop;
-                }
-            }
-        });
-    }
-    if (rules.empty() || other_values)
-        cv::morphologyEx(ink, rules, cv::MORPH_OPEN, cv::Mat::ones(1, k, CV_8U));
-    if (cv::countNonZero(rules))
-        cv::dilate(rules, rules, cv::Mat::ones(3, 3, CV_8U));
-    return rules;
-}
-
-detail::MarkComponents detail::markComponents(const cv::Mat &marks) {
-    MarkComponents result;
-    result.count = cv::connectedComponentsWithStats(marks, result.labels, result.statistics,
-                                                    result.centers, 8);
-    return result;
-}
-cv::Mat detail::edgeDistance(const cv::Mat &allowed) {
-    cv::Mat distance;
-    cv::distanceTransform(allowed, distance, cv::DIST_L2, 3);
-    return distance;
-}
-
+namespace detail {
 namespace {
-double paperAbout(const cv::Mat &gray, const cv::Mat &marks, const cv::Mat &labels, int label,
-                  const cv::Rect &mark, int from, int to) {
-    const cv::Rect box =
-        cv::Rect(mark.x - to, mark.y - to, mark.width + 2 * to, mark.height + 2 * to) &
-        cv::Rect({}, gray.size());
-    cv::Mat component, near, far;
-    cv::compare(labels(box), label, component, cv::CMP_EQ);
-    cv::dilate(component, near, cv::Mat::ones(2 * from + 1, 2 * from + 1, CV_8U));
-    cv::dilate(component, far, cv::Mat::ones(2 * to + 1, 2 * to + 1, CV_8U));
-    far &= ~near;
-    far &= ~marks(box);
-    std::vector<uchar> samples;
-    for (int y = 0; y < box.height; ++y)
-        for (int x = 0; x < box.width; ++x)
-            if (far.at<uchar>(y, x))
-                samples.push_back(gray(box).at<uchar>(y, x));
-    if (samples.size() < 16)
-        return 0.;
-    const std::size_t upper = samples.size() * 3 / 4;
-    std::nth_element(samples.begin(), samples.begin() + upper, samples.end());
-    return samples[upper];
+struct CoverRow {
+    cv::Rect2d box;
+    int letters;
+};
+std::vector<CoverRow> coverRows(const cv::Mat &mask, const cv::Mat &gray, const PageModel &model,
+                                const cv::Rect &label) {
+    cv::Mat components, stats, centers;
+    const int n = cv::connectedComponentsWithStats(mask, components, stats, centers);
+    const double unit = std::min(mask.rows, mask.cols);
+    std::vector<cv::Rect2d> glyphs;
+    for (int i = 1; i < n; ++i) {
+        const auto box = componentBox(stats, i);
+        const int area = stats.at<int>(i, cv::CC_STAT_AREA);
+        if (box.height < .014 * unit || box.height > .065 * unit || box.width < .18 * box.height ||
+            box.width > 1.8 * box.height || area < .13 * box.area() || area > .9 * box.area() ||
+            !(box & label).empty())
+            continue;
+        const int pad = box.height / 3;
+        auto surroundings = (box + cv::Size(2 * pad, 2 * pad) - cv::Point(pad, pad)) &
+                            cv::Rect(0, 0, mask.cols, mask.rows);
+        if (cv::mean(gray(surroundings))[0] > 155.)
+            continue;
+        const auto corners = model.inverse(
+            perimeter({double(box.x), double(box.y), double(box.br().x), double(box.br().y)}, 1));
+        cv::Point2d lo = corners.front(), hi = lo;
+        for (const auto &p : corners) {
+            if (!finite(p))
+                return {};
+            lo.x = std::min(lo.x, p.x);
+            lo.y = std::min(lo.y, p.y);
+            hi.x = std::max(hi.x, p.x);
+            hi.y = std::max(hi.y, p.y);
+        }
+        if (lo.x < hi.x && lo.y < hi.y)
+            glyphs.emplace_back(lo, hi);
+    }
+    if (glyphs.size() < 9 || glyphs.size() > 300)
+        return {};
+    std::sort(glyphs.begin(), glyphs.end(), [](const auto &a, const auto &b) { return a.x < b.x; });
+    std::vector<CoverRow> rows;
+    for (const auto &g : glyphs) {
+        auto line = g;
+        int letters = 1;
+        for (const auto &q : glyphs) {
+            if (q.x < line.br().x - .1 * g.height || q.x > line.br().x + 3.5 * g.height ||
+                std::abs(q.height - g.height) > .35 * g.height ||
+                std::abs(q.br().y - g.br().y) > .24 * g.height)
+                continue;
+            line |= q;
+            ++letters;
+        }
+        if (letters < 4 || line.width < 3. * g.height)
+            continue;
+        auto found = std::find_if(rows.begin(), rows.end(),
+                                  [&](auto &r) { return !(r.box & line).empty(); });
+        if (found == rows.end())
+            rows.push_back({line, letters});
+        else if (letters > found->letters)
+            *found = {line, letters};
+    }
+    return rows;
+}
+
+double coverEdge(const cv::Mat &image, const PageModel &model, cv::Rect2d marks, int side,
+                 double unit) {
+    const bool vertical = side % 2 == 0;
+    const double sign = side < 2 ? -1. : 1.;
+    const auto corner = side < 2 ? marks.tl() : marks.br();
+    const double edge = vertical ? corner.x : corner.y;
+    const int size = std::max(3, cvRound(std::min(image.rows, image.cols) * .003));
+    const auto sample = [&](double x, double y) {
+        const auto point = model.forward({x, y});
+        if (!(point.x >= size && point.y >= size && point.x <= image.cols - size - 1 &&
+              point.y <= image.rows - size - 1))
+            return cv::Vec4d();
+        const cv::Rect box(cvRound(point.x) - size, cvRound(point.y) - size, 2 * size + 1,
+                           2 * size + 1);
+        cv::Scalar mean, dev;
+        cv::meanStdDev(image(box), mean, dev);
+        return cv::Vec4d(mean[0], mean[1], mean[2], dev[1]);
+    };
+    double best = .65, position = 0.;
+    for (int k = 3; k <= 92; ++k) {
+        const double distance = .004 * k;
+        std::vector<double> scores;
+        scores.reserve(28);
+        for (int j = 0; j < 28; ++j) {
+            const double f = (j + .5) / 28.;
+            const auto along = marks.tl() + cv::Point2d(marks.width * f, marks.height * f);
+            const auto cross = [&](double t) {
+                const double x = edge + sign * t * unit;
+                return vertical ? sample(x, along.y) : sample(along.x, x);
+            };
+            const auto a = cross(distance - .012), b = cross(distance + .012);
+            if (a[3] == 0. || b[3] == 0.)
+                continue;
+            const auto diff = a - b;
+            const double change = std::abs(diff[0]) + std::abs(diff[1]) + std::abs(diff[2]);
+            const double texture = std::clamp((a[3] - b[3]) / (a[3] + b[3]), -.5, .5);
+            scores.push_back(std::min(2., change / 65.) + 2. * texture);
+        }
+        if (scores.size() < 21)
+            continue;
+        const double score = std::min(1.85, upperMedianOrZero(std::move(scores))) - distance;
+        if (score > best) {
+            best = score;
+            position = distance;
+            if (best >= 1.85 - distance)
+                break;
+        }
+    }
+    return edge + sign * unit * std::max(.006, position - .032);
 }
 } // namespace
-cv::Mat shinyMarks(const cv::Mat &gray, const cv::Mat &marks, double paper_brightness,
-                   double paper_bright, int minimum_area) {
-    return detail::shinyMarks(gray, marks, paper_brightness, paper_bright, minimum_area, nullptr);
-}
-cv::Mat detail::shinyMarks(const cv::Mat &gray, const cv::Mat &marks, double paper_brightness,
-                           double paper_bright, int minimum_area,
-                           const MarkComponents *components) {
-    cv::Mat result = cv::Mat::zeros(marks.size(), CV_8U);
-    if (gray.empty() || gray.size() != marks.size() || !cv::countNonZero(marks))
-        return result;
-    const double threshold =
-        std::max(paper_bright + 8., paper_brightness + .4 * (255. - paper_brightness));
-    if (threshold >= 250.)
-        return result;
-    cv::Mat bright;
-    cv::compare(gray, threshold, bright, cv::CMP_GT);
-    MarkComponents measured;
-    if (!components)
-        components = &(measured = markComponents(marks));
-    const cv::Mat &labels = components->labels, &statistics = components->statistics;
-    const int count = components->count;
-    const int reach = 3;
-    for (int label = 1; label < count; ++label) {
-        const int area = statistics.at<int>(label, cv::CC_STAT_AREA);
-        if (area < minimum_area)
-            continue;
-        cv::Rect box = componentBox(statistics, label);
-        box.x = std::max(0, box.x - reach);
-        box.y = std::max(0, box.y - reach);
-        box.width = std::min(marks.cols - box.x, box.width + 2 * reach);
-        box.height = std::min(marks.rows - box.y, box.height + 2 * reach);
-        cv::Mat component;
-        cv::compare(labels(box), label, component, cv::CMP_EQ);
-        cv::Mat around;
-        cv::dilate(component, around, cv::Mat::ones(2 * reach + 1, 2 * reach + 1, CV_8U));
-        around &= ~component;
-        if (cv::countNonZero(around & bright(box)) < .1 * area)
-            continue;
-        const double lift = paperAbout(gray, marks, labels, label, componentBox(statistics, label),
-                                       2 * reach, 6 * reach) -
-                            paper_brightness;
-        if (lift > 0. && cv::countNonZero(around & (gray(box) > threshold + lift)) < .1 * area)
-            continue;
-        result(box).setTo(255, component);
-    }
-    return result;
-}
 
-cv::Mat edgeObjects(const cv::Mat &marks, const cv::Mat &allowed, double edge_band, int *count) {
-    return detail::edgeObjects(marks, allowed, edge_band, count, nullptr, nullptr);
-}
-cv::Mat detail::edgeObjects(const cv::Mat &marks, const cv::Mat &allowed, double edge_band,
-                            int *count, const MarkComponents *labelled,
-                            const cv::Mat *edge_distance) {
-    cv::Mat result = cv::Mat::zeros(marks.size(), CV_8U);
-    if (count)
-        *count = 0;
-    if (marks.empty() || allowed.size() != marks.size() || !cv::countNonZero(marks))
-        return result;
-    MarkComponents measured;
-    if (!labelled)
-        labelled = &(measured = markComponents(marks));
-    const cv::Mat &labels = labelled->labels, &statistics = labelled->statistics,
-                  &centers = labelled->centers;
-    const int components = labelled->count;
-    if (components <= 1)
-        return result;
-    const cv::Mat distance = edge_distance ? *edge_distance : edgeDistance(allowed);
-    const cv::Rect bounds = cv::boundingRect(allowed);
-    const double resolution = std::max(1., std::min(bounds.width, bounds.height) / 1600.);
-    const double glyph = resolution * resolution * 25.;
-    const double long_mark = .15 * std::max(bounds.width, bounds.height);
-    const auto thinForItsBox = [&](const cv::Rect &box, int area) {
-        return area <= .3 * box.area() && std::max(box.width, box.height) >= 8. * resolution;
-    };
-    const double neighbor_radius = resolution * 50.;
-    detail::DetectionSpatialIndex neighbors_by_position(neighbor_radius);
-    std::vector<bool> company(components, false);
-    for (int label = 1; label < components; ++label) {
-        const int area = statistics.at<int>(label, cv::CC_STAT_AREA);
-        if (area >= glyph && !thinForItsBox(componentBox(statistics, label), area)) {
-            neighbors_by_position.add(label, componentCentroid(centers, label));
-            company[label] = true;
-        }
-    }
-    int objects = 0;
-    cv::Mat beside_long = cv::Mat::zeros(marks.size(), CV_8U);
-    for (int label = 1; label < components; ++label) {
-        const cv::Rect box = componentBox(statistics, label);
-        const int area = statistics.at<int>(label, cv::CC_STAT_AREA);
-        if (std::max(box.width, box.height) < long_mark)
-            continue;
-        int hugging = 0;
-        for (int y = box.y; y < box.y + box.height; ++y)
-            for (int x = box.x; x < box.x + box.width; ++x)
-                if (labels.at<int>(y, x) == label && distance.at<float>(y, x) <= edge_band)
-                    ++hugging;
-        cv::Mat component;
-        cv::compare(labels(box), label, component, cv::CMP_EQ);
-        if (hugging < .6 * area) {
-            beside_long(box).setTo(255, component);
-            continue;
-        }
-        result(box).setTo(255, component);
-        ++objects;
-    }
-    if (cv::countNonZero(beside_long))
-        cv::dilate(beside_long, beside_long,
-                   cv::Mat::ones(1, 2 * cvRound(neighbor_radius) + 1, CV_8U));
-    for (int label = 1; label < components; ++label) {
-        const cv::Rect box = componentBox(statistics, label);
-        const int area = statistics.at<int>(label, cv::CC_STAT_AREA);
-        if (std::max(box.width, box.height) >= long_mark)
-            continue;
-        const cv::Point2d center = componentCentroid(centers, label);
-        if (distance.at<float>(nearestPixel(center, distance.size())) > 3. * edge_band)
-            continue;
-        const double fill = area / std::max(1., box.area() * 1.);
-        const bool thin = thinForItsBox(box, area);
-        const bool solid = fill >= .6 && area >= resolution * resolution * 100.;
-        const bool small = area < glyph;
-        float nearest = std::numeric_limits<float>::infinity();
-        for (int y = box.y; y < box.y + box.height; ++y)
-            for (int x = box.x; x < box.x + box.width; ++x)
-                if (labels.at<int>(y, x) == label)
-                    nearest = std::min(nearest, distance.at<float>(y, x));
-        const bool touching = nearest <= 2.f && area < resolution * resolution * 400.;
-        if (!thin && !solid && !small && !touching)
-            continue;
-        if (thin) {
-            cv::Mat component;
-            cv::compare(labels(box), label, component, cv::CMP_EQ);
-            std::vector<std::vector<cv::Point>> contours;
-            std::vector<cv::Vec4i> hierarchy;
-            cv::findContours(component, contours, hierarchy, cv::RETR_CCOMP,
-                             cv::CHAIN_APPROX_SIMPLE);
-            int holes = 0;
-            for (const auto &relation : hierarchy)
-                holes += relation[3] >= 0;
-            if (holes >= 4)
-                continue;
-        }
-        int neighbors = 0;
-        const cv::Rect2d neighborhood(center.x - neighbor_radius, center.y - neighbor_radius,
-                                      neighbor_radius * 2., neighbor_radius * 2.);
-        for (const auto other_index : neighbors_by_position.candidates(neighborhood)) {
-            const int other = static_cast<int>(other_index);
-            if (other != label &&
-                cv::norm(center - componentCentroid(centers, other)) <= neighbor_radius)
-                ++neighbors;
-        }
-        if (neighbors >= 2)
-            continue;
-        const int reach = cvRound(neighbor_radius);
-        const cv::Rect around =
-            cv::Rect(box.x - reach, box.y - reach, box.width + 2 * reach, box.height + 2 * reach) &
-            cv::Rect({}, labels.size());
-        std::array<int, 2> beside{};
-        for (int y = around.y; y < around.br().y && !beside[1]; ++y)
-            for (int x = around.x; x < around.br().x && !beside[1]; ++x)
-                if (const int other = labels.at<int>(y, x);
-                    other && other != label && other != beside[0] && company[other])
-                    beside[beside[0] ? 1 : 0] = other;
-        if (beside[1])
-            continue;
-        cv::Mat component;
-        cv::compare(labels(box), label, component, cv::CMP_EQ);
-        if (!thin && !touching && cv::countNonZero(beside_long(box) & component))
-            continue;
-        result(box).setTo(255, component);
-        ++objects;
-    }
-    if (count)
-        *count = objects;
-    return result;
-}
-
-cv::Mat detail::loneSpecks(const cv::Mat &marks, const cv::Mat &allowed,
-                           const MarkComponents *labelled) {
-    cv::Mat result = cv::Mat::zeros(marks.size(), CV_8U);
-    if (marks.empty() || allowed.size() != marks.size() || !cv::countNonZero(marks))
-        return result;
-    MarkComponents measured;
-    if (!labelled)
-        labelled = &(measured = markComponents(marks));
-    const cv::Mat &labels = labelled->labels, &statistics = labelled->statistics,
-                  &centers = labelled->centers;
-    const cv::Rect bounds = cv::boundingRect(allowed);
-    const double resolution = std::max(1., std::min(bounds.width, bounds.height) / 1600.);
-    const double glyph = resolution * resolution * 25., neighbor_radius = resolution * 50.;
-    cv::Mat clear(marks.size(), CV_8U, cv::Scalar(255));
-    detail::DetectionSpatialIndex specks(neighbor_radius);
-    for (int label = 1; label < labelled->count; ++label) {
-        if (statistics.at<int>(label, cv::CC_STAT_AREA) < glyph) {
-            specks.add(label, componentCentroid(centers, label));
-            continue;
-        }
-        const cv::Rect box = componentBox(statistics, label);
-        cv::Mat component;
-        cv::compare(labels(box), label, component, cv::CMP_EQ);
-        clear(box).setTo(0, component);
-    }
-    cv::Mat to_ink;
-    cv::distanceTransform(clear, to_ink, cv::DIST_L2, 3);
-    for (int label = 1; label < labelled->count; ++label) {
-        if (statistics.at<int>(label, cv::CC_STAT_AREA) >= glyph)
-            continue;
-        const cv::Point2d center = componentCentroid(centers, label);
-        if (to_ink.at<float>(nearestPixel(center, to_ink.size())) <= neighbor_radius)
-            continue;
-        int neighbors = 0;
-        const cv::Rect2d neighborhood(center.x - neighbor_radius, center.y - neighbor_radius,
-                                      neighbor_radius * 2., neighbor_radius * 2.);
-        for (const auto other_index : specks.candidates(neighborhood)) {
-            const int other = static_cast<int>(other_index);
-            if (other != label &&
-                cv::norm(center - componentCentroid(centers, other)) <= neighbor_radius)
-                ++neighbors;
-        }
-        if (neighbors >= 2)
-            continue;
-        const cv::Rect box = componentBox(statistics, label);
-        cv::Mat component;
-        cv::compare(labels(box), label, component, cv::CMP_EQ);
-        result(box).setTo(255, component);
-    }
-    return result;
-}
-
-bool tracesOnly(const cv::Mat &gray, const cv::Mat &marks, const cv::Mat &allowed,
-                double paper_brightness, double edge_band, cv::Rect *content_mark) {
-    return detail::tracesOnly(gray, marks, allowed, paper_brightness, edge_band, content_mark,
-                              nullptr, nullptr);
-}
-bool detail::tracesOnly(const cv::Mat &gray, const cv::Mat &marks, const cv::Mat &allowed,
-                        double paper_brightness, double edge_band, cv::Rect *content_mark,
-                        const MarkComponents *components, const cv::Mat *edge_distance) {
-    if (content_mark)
-        *content_mark = {};
-    if (gray.empty() || gray.size() != marks.size() || allowed.size() != gray.size())
+bool supportBehindLabel(PaperOutline &outline, const Points &clipped, const cv::Mat &gray) {
+    const auto before = cv::boundingRect(roundedPolygon(outline.boundary));
+    const auto after = cv::boundingRect(roundedPolygon(clipped));
+    if (after.empty() || after.width >= .46 * after.height || after.width >= .63 * before.width ||
+        after.height <= .8 * before.height || after.x < before.x + .06 * before.width ||
+        after.br().x > before.br().x - .06 * before.width)
         return false;
-    MarkComponents measured;
-    if (!components)
-        components = &(measured = markComponents(marks));
-    const cv::Mat &labels = components->labels, &statistics = components->statistics,
-                  &centers = components->centers;
-    const int count = components->count;
-    if (count <= 1)
+    if (outline.diagnostics.contains("target_paper_on_sheet"))
         return true;
-    const cv::Mat distance = edge_distance ? *edge_distance : edgeDistance(allowed);
-    const cv::Rect bounds = cv::boundingRect(allowed);
-    const double resolution = std::max(1., std::min(bounds.width, bounds.height) / 1600.);
-    const double speck = resolution * resolution * 9., small = resolution * resolution * 64.;
-    const int ring = std::max(2, cvRound(resolution * 3.));
-    const auto faint = [&](int label, const cv::Rect &box) {
-        const cv::Rect around = cv::Rect(box.x - 4 * ring, box.y - 4 * ring, box.width + 8 * ring,
-                                         box.height + 8 * ring) &
-                                cv::Rect({}, gray.size());
-        cv::Mat component;
-        cv::compare(labels(around), label, component, cv::CMP_EQ);
-        double darkest = 255.;
-        cv::minMaxLoc(gray(around), &darkest, nullptr, nullptr, nullptr, component);
-        cv::Mat near, far;
-        cv::dilate(component, near, cv::Mat::ones(2 * ring + 1, 2 * ring + 1, CV_8U));
-        cv::dilate(component, far, cv::Mat::ones(6 * ring + 1, 6 * ring + 1, CV_8U));
-        cv::Mat paper_ring;
-        cv::bitwise_and(far, ~near, paper_ring);
-        paper_ring &= ~marks(around);
-        paper_ring &= allowed(around);
-        std::vector<uchar> samples;
-        for (int y = 0; y < around.height; ++y)
-            for (int x = 0; x < around.width; ++x)
-                if (paper_ring.at<uchar>(y, x))
-                    samples.push_back(gray(around).at<uchar>(y, x));
-        double paper = paper_brightness;
-        if (samples.size() >= 16) {
-            const std::size_t upper = samples.size() * 3 / 4;
-            std::nth_element(samples.begin(), samples.begin() + upper, samples.end());
-            paper = samples[upper];
-        }
-        if (darkest <= .85 * paper)
-            return false;
-        cv::Mat edge;
-        cv::dilate(component, edge, cv::Mat::ones(3, 3, CV_8U));
-        cv::Mat horizontal, vertical, magnitude;
-        cv::Sobel(gray(around), horizontal, CV_32F, 1, 0, 3);
-        cv::Sobel(gray(around), vertical, CV_32F, 0, 1, 3);
-        cv::magnitude(horizontal, vertical, magnitude);
-        std::vector<float> steps;
-        for (int y = 0; y < around.height; ++y)
-            for (int x = 0; x < around.width; ++x)
-                if (edge.at<uchar>(y, x))
-                    steps.push_back(magnitude.at<float>(y, x) / 4.f);
-        if (steps.empty())
-            return true;
-        const std::size_t ninetieth = steps.size() * 9 / 10;
-        std::nth_element(steps.begin(), steps.begin() + ninetieth, steps.end());
-        return steps[ninetieth] < .4 * (paper - darkest);
-    };
-    const auto at_edge = [&](int label) {
-        return distance.at<float>(nearestPixel(componentCentroid(centers, label), gray.size())) <=
-               3. * edge_band;
-    };
-    const auto thin = [&](const cv::Rect &box, int area) {
-        const double longest = std::max(box.width, box.height);
-        return longest >= 8. * (area / std::max(1., longest));
-    };
-    cv::Mat crease_zone = cv::Mat::zeros(gray.size(), CV_8U);
-    bool crease = false;
-    for (int label = 1; label < count; ++label) {
-        const cv::Rect box = componentBox(statistics, label);
-        const int area = statistics.at<int>(label, cv::CC_STAT_AREA);
-        if (area < speck || !thin(box, area))
-            continue;
-        const bool along_edge = std::max(box.width, box.height) >= 4. * edge_band && at_edge(label);
-        const bool upright = box.height >= .25 * bounds.height && box.width <= .15 * bounds.width;
-        if (!along_edge && !upright)
-            continue;
-        crease = true;
-        const double reach = 3. * edge_band;
-        const cv::Rect zone =
-            cv::Rect(cvRound(box.x - reach), cvRound(box.y - reach), cvRound(box.width + 2 * reach),
-                     cvRound(box.height + 2 * reach)) &
-            cv::Rect({}, gray.size());
-        crease_zone(zone).setTo(255);
-    }
-    const auto fragment = [&](int label, const cv::Rect &box, int area) {
-        if (!crease || !(thin(box, area) || area < small))
-            return false;
-        const cv::Point center = nearestPixel(componentCentroid(centers, label), gray.size());
-        return crease_zone.at<uchar>(center) || at_edge(label);
-    };
-    std::vector<bool> fleck(count, false);
-    {
-        const double glyph = resolution * resolution * 25.;
-        std::array<std::vector<cv::Point2f>, 4> edge_marks;
-        std::array<std::vector<int>, 4> edge_labels;
-        const double breadth = std::sqrt(8. * glyph);
-        for (int label = 1; label < count; ++label) {
-            const int area = statistics.at<int>(label, cv::CC_STAT_AREA);
-            const cv::Point2d center = componentCentroid(centers, label);
-            const std::array<double, 4> from_side{center.x - bounds.x, bounds.br().x - center.x,
-                                                  center.y - bounds.y, bounds.br().y - center.y};
-            const int side = static_cast<int>(std::min_element(from_side.begin(), from_side.end()) -
-                                              from_side.begin());
-            if (from_side[side] > .18 * (side < 2 ? bounds.width : bounds.height))
-                continue;
-            const cv::Rect box = componentBox(statistics, label);
-            const double along = side < 2 ? box.height : box.width,
-                         across = side < 2 ? box.width : box.height;
-            const bool drawn_out = across <= resolution * 30. && area <= breadth * along;
-            if (area < speck || (area > 8. * glyph && !drawn_out))
-                continue;
-            edge_marks[side].emplace_back(center);
-            edge_labels[side].push_back(label);
-        }
-        for (int side = 0; side < 4; ++side) {
-            if (edge_marks[side].size() < 6)
-                continue;
-            const bool vertical = side < 2;
-            cv::Vec4f line;
-            cv::fitLine(edge_marks[side], line, cv::DIST_HUBER, 0., .01, .01);
-            if (std::abs(vertical ? line[0] : line[1]) > .18)
-                continue;
-            std::vector<double> distances, positions, coherent;
-            for (const auto &center : edge_marks[side]) {
-                distances.push_back(
-                    std::abs((center.x - line[2]) * line[1] - (center.y - line[3]) * line[0]));
-                positions.push_back(vertical ? center.y : center.x);
-            }
-            for (std::size_t i = 0; i < distances.size(); ++i)
-                if (distances[i] <= resolution * 15.)
-                    coherent.push_back(positions[i]);
-            const double along = vertical ? bounds.height : bounds.width;
-            if (coherent.size() < edge_marks[side].size() * .7 ||
-                detail::sortedInterpolatedQuantileOrZero(coherent, .95) -
-                        detail::sortedInterpolatedQuantileOrZero(coherent, .05) <
-                    along * .25 ||
-                detail::sortedInterpolatedQuantileOrZero(distances, .5) > resolution * 5.)
-                continue;
-            for (std::size_t i = 0; i < distances.size(); ++i)
-                if (distances[i] <= resolution * 15.)
-                    fleck[edge_labels[side][i]] = true;
-        }
-    }
-    for (int label = 1; label < count; ++label) {
-        const cv::Rect box = componentBox(statistics, label);
-        const int area = statistics.at<int>(label, cv::CC_STAT_AREA);
-        if (area < speck || fleck[label] || faint(label, box) || fragment(label, box, area))
-            continue;
-        if (content_mark)
-            *content_mark = box;
+    const int side = std::min(gray.cols, gray.rows);
+    if (side < 900 || gray.type() != CV_8U)
         return false;
+    std::vector<int> levels;
+    for (int y = side / 100; y < gray.rows; y += side / 50)
+        for (int x = side / 100; x < gray.cols; x += side / 50)
+            levels.push_back(gray.at<uchar>(y, x));
+    const double base = clampedRankQuantileOrNaN(levels, .5);
+    const double light = clampedRankQuantileOrNaN(levels, .99);
+    if (base > 64. || light < base + 105.)
+        return false;
+    const int reach = cvRound(.011 * side) | 1;
+    const auto kernel = cv::getStructuringElement(cv::MORPH_RECT, {reach, reach});
+    const auto regions = [&](double threshold) {
+        cv::Mat mask;
+        cv::threshold(gray, mask, threshold, 255., cv::THRESH_BINARY);
+        cv::morphologyEx(mask, mask, cv::MORPH_CLOSE, kernel);
+        std::vector<std::vector<cv::Point>> contours;
+        cv::findContours(mask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+        return contours;
+    };
+    std::vector<cv::Point> hull;
+    for (const auto &c : regions(base + 70.)) {
+        const auto box = cv::boundingRect(c);
+        if (box.area() < .22 * gray.total() || box.area() > .68 * gray.total() || box.x <= reach ||
+            box.y <= reach || box.br().x >= gray.cols - reach || box.br().y >= gray.rows - reach ||
+            box.x > after.x - .1 * side || box.br().x < after.br().x + .1 * side ||
+            cv::contourArea(c) < .65 * box.area())
+            continue;
+        cv::convexHull(c, hull);
+        if (cv::contourArea(hull) > .87 * box.area())
+            break;
+        hull.clear();
     }
-    return true;
+    if (hull.empty())
+        return false;
+    for (const auto &c : regions(base + .9 * (light - base))) {
+        const auto box = cv::boundingRect(c);
+        if (box.area() < .04 * gray.total() || box.area() > .25 * gray.total() ||
+            box.width < .85 * after.width || cv::contourArea(c) < .7 * box.area() ||
+            std::abs(box.x + .5 * box.width - after.x - .5 * after.width) > .14 * side)
+            continue;
+        const int pad = std::min(box.width, box.height) / 10;
+        const auto inner = box + cv::Point(pad, pad) - cv::Size(2 * pad, 2 * pad);
+        if (cv::countNonZero(gray(inner) < base + 65.) < .003 * inner.area() ||
+            !std::all_of(c.begin(), c.end(),
+                         [&](cv::Point p) { return cv::pointPolygonTest(hull, p, true) > reach; }))
+            continue;
+        auto inside = filledPolygonMask(gray.size(), hull);
+        const int inset = cvRound(.055 * side);
+        cv::erode(inside, inside,
+                  cv::getStructuringElement(cv::MORPH_RECT, {inset * 2 + 1, inset * 2 + 1}));
+        cv::drawContours(inside, std::vector<std::vector<cv::Point>>{c}, 0, 255, cv::FILLED);
+        outline.boundary.assign(hull.begin(), hull.end());
+        outline.content_boundary = contourPoints(inside);
+        outline.observed_mask.release();
+        outline.diagnostics["label_on_backing"] = true;
+        return true;
+    }
+    return false;
 }
+
+std::optional<PaperOutline> colorArtwork(const cv::Mat &image) {
+    const int w = image.cols, h = image.rows;
+    if (image.type() != CV_8UC3 || w < 600 || h < w || h > 2 * w)
+        return {};
+    struct Cell {
+        int dark = 0, light = 0;
+    };
+    std::array<std::array<Cell, 10>, 10> cells{};
+    std::array<int, 3> ground{};
+    std::array<std::array<int, 4>, 3> accents{};
+    int dark = 0, light = 0, color = 0;
+    constexpr int samples = 300;
+    constexpr int count = samples * samples;
+    for (int j = 0; j < samples; ++j) {
+        const auto *row = image.ptr<cv::Vec3b>((2 * j + 1) * h / (2 * samples));
+        for (int i = 0; i < samples; ++i) {
+            const auto v = row[(2 * i + 1) * w / (2 * samples)];
+            const int low = std::min({v[0], v[1], v[2]}), high = std::max({v[0], v[1], v[2]});
+            const int value = (v[0] + 5 * v[1] + 2 * v[2]) / 8;
+            auto &cell = cells[j * 10 / samples][i * 10 / samples];
+            const int channel = v[0] == high ? 0 : v[1] == high ? 1 : 2;
+            color += high - low >= 32;
+            if (high > 110 && high > 2 * std::max(v[(channel + 1) % 3], v[(channel + 2) % 3]))
+                ++accents[channel][(j >= samples / 2) * 2 + (i >= samples / 2)];
+            if (value < 94) {
+                ++cell.dark;
+                ++dark;
+                if (high - low >= 24 && high > 34)
+                    ++ground[channel];
+            } else if (value > 145) {
+                ++cell.light;
+                ++light;
+            }
+        }
+    }
+    if (dark < .18 * count || light < .05 * count || color < .18 * count)
+        return {};
+    std::array<double, 4> box{0., 0., w - 1., h - 1.};
+    const auto peak = std::max_element(ground.begin(), ground.end());
+    const auto partial = [&] {
+        constexpr int area = count / 100;
+        int pattern = 0;
+        for (int y = 1; y < 9; ++y)
+            for (int x = 1; x < 9; ++x) {
+                const auto &cell = cells[y][x];
+                if (cell.light > .035 * area)
+                    return false;
+                pattern += cell.dark > .20 * area && cell.dark < .94 * area;
+            }
+        if (pattern < 28)
+            return false;
+        const auto margins = [&](bool columns) {
+            int first = 0, last = 0;
+            for (int i = 1; i < 9; ++i) {
+                first += (columns ? cells[i].front() : cells.front()[i]).light > .10 * area;
+                last += (columns ? cells[i].back() : cells.back()[i]).light > .10 * area;
+            }
+            return std::max(first, last) >= 7 && std::min(first, last) == 0;
+        };
+        return margins(false) && margins(true);
+    };
+    if (*peak > .56 * count && !partial()) {
+        const int channel = int(peak - ground.begin());
+        for (int n : accents[channel])
+            if (n < .002 * count)
+                return {};
+        const auto field = [&](const cv::Vec3b &v) {
+            const int first = v[(channel + 1) % 3], second = v[(channel + 2) % 3];
+            return v[channel] > 32 && v[channel] * .7 > std::max(first, second) &&
+                   v[channel] >= std::min(first, second) + 20 && v[channel] < 176;
+        };
+        std::array<int, 4> inset{};
+        for (int side = 0; side < 4; ++side) {
+            const bool column = side < 2;
+            const int depth = column ? w : h, length = column ? h : w;
+            std::vector<double> ends;
+            for (int i = length / 10; i < length * 9 / 10; i += std::max(1, length / 200)) {
+                int run = 0;
+                const int limit = std::max(4, depth / 400);
+                for (int j = 0; j < depth / 10; ++j) {
+                    const int at = side % 2 ? depth - 1 - j : j;
+                    const auto v = column ? image.at<cv::Vec3b>(i, at) : image.at<cv::Vec3b>(at, i);
+                    run = field(v) ? run + 1 : 0;
+                    if (run == limit) {
+                        ends.push_back(j + 1 - limit);
+                        break;
+                    }
+                }
+            }
+            if (ends.size() < 100 || sortedInterpolatedQuantileOrZero(ends, .8) -
+                                             sortedInterpolatedQuantileOrZero(ends, .2) >
+                                         .016 * depth)
+                return {};
+            const int edge = cvRound(sortedInterpolatedQuantileOrZero(ends, .1));
+            inset[side] = edge < depth / 70 ? 0 : std::max(0, edge - 2);
+        }
+        box = {double(inset[0]), double(inset[2]), double(w - 1 - inset[1]),
+               double(h - 1 - inset[3])};
+    } else if (*peak <= .56 * count) {
+        if (light < .25 * count)
+            return {};
+        const auto mixed = [](Cell cell) {
+            return std::min(cell.light, cell.dark) >= .03 * count / 100;
+        };
+        std::array<int, 4> contacts{};
+        for (int i = 0; i < 10; ++i) {
+            contacts[0] += mixed(cells[i].front());
+            contacts[1] += mixed(cells[i].back());
+            contacts[2] += mixed(cells.front()[i]);
+            contacts[3] += mixed(cells.back()[i]);
+        }
+        if (*std::min_element(contacts.begin(), contacts.end()) < 5 ||
+            std::accumulate(contacts.begin(), contacts.end(), 0) < 30)
+            return {};
+    }
+    PaperOutline paper;
+    paper.boundary = perimeter(box, 128);
+    paper.content_boundary = paper.boundary;
+    paper.confidence = .9;
+    paper.uncertainty_px = 0.;
+    paper.diagnostics = {{"source", "color artwork across the sheet"}, {"scanned_artwork", true}};
+    return paper;
+}
+
+std::optional<PaperOutline> framedPrint(const cv::Mat &gray) {
+    const int w = gray.cols, h = gray.rows;
+    if (gray.type() != CV_8U || w < 800 || h < w || h > 2 * w)
+        return {};
+    const int depth = h / 40;
+    std::vector<double> tones;
+    for (int y = h / 20; y < h - h / 20; y += std::max(1, h / 100))
+        for (int x = w / 20; x < w - w / 20; x += std::max(1, w / 100))
+            tones.push_back(gray.at<uchar>(y, x));
+    const double base = rankQuantileOrZero(tones, .7);
+    if (base < 107 || rankQuantileOrZero(tones, .9) - rankQuantileOrZero(tones, .55) > 30)
+        return {};
+    const double level = base > 240 ? 130 : base - 50;
+    int last = -1, widest = 0;
+    for (int y = 0; y < depth; ++y) {
+        const auto *row = gray.ptr<uchar>(y);
+        const int n = int(std::count_if(row, row + w, [&](uchar v) { return v < level; }));
+        widest = std::max(widest, n);
+        if (n > .10 * w)
+            last = y;
+    }
+    const bool rim = widest > .60 * w && last >= 2 && last < depth - 1;
+    const auto quiet = [&](int x) {
+        auto strip = gray(cv::Rect(x, h / 18, w / 50, h - 2 * (h / 18)));
+        return cv::countNonZero(strip < level) < (rim ? .13 : .001) * strip.total();
+    };
+    if (!quiet(0) || !quiet(w - w / 50))
+        return {};
+    if (!rim &&
+        (last >= 0 || cv::countNonZero(gray.rowRange(h - depth, h) < level) > .002 * depth * w))
+        return {};
+    cv::Mat ink;
+    cv::threshold(gray, ink, level, 255, cv::THRESH_BINARY_INV);
+    int top = 0;
+    if (rim) {
+        top = last + 1;
+        const int end = top + h / 45;
+        while (top < end && cv::countNonZero(ink.row(top).colRange(w / 12, w - w / 12)) > .002 * w)
+            ++top;
+        if (top == end || cv::countNonZero(ink(cv::Rect(w / 12, top, w - 2 * (w / 12), h / 70))) >
+                              .002 * w * h / 70)
+            return {};
+    }
+    std::vector<std::vector<cv::Point>> contours;
+    cv::findContours(ink, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+    cv::Rect print;
+    cv::Rect details;
+    bool frame = false, left = false, right = false, illustration = false;
+    int ornaments = 0, glyphs = 0;
+    const double area = double(w) * h;
+    for (const auto &c : contours) {
+        auto r = cv::boundingRect(c);
+        if (r.y < top || r.x < .025 * w || r.br().x > .975 * w || r.height < .002 * h)
+            continue;
+        const double enclosed = cv::contourArea(c);
+        if (r.height >= .004 * h && (enclosed >= .0000025 * area || r.height > .010 * h))
+            details |= r;
+        if (enclosed < .000012 * area)
+            continue;
+        print |= r;
+        if (r.height > .60 * h && r.width > .44 * w)
+            frame = true;
+        if (r.height > .54 * h && r.width < .07 * w) {
+            left |= r.x < w / 4;
+            right |= r.x > w * 3 / 4;
+        }
+        if (r.height > .16 * h && r.width > .14 * w && enclosed > .0025 * area) {
+            ++ornaments;
+            illustration |= enclosed > .065 * area;
+        }
+        if (r.height > .005 * h && r.height < .035 * h && r.width > .003 * w && r.width < .035 * w)
+            ++glyphs;
+    }
+    if (print.height < .60 * h || print.width < .54 * w || (rim && print.y < top + h / 70))
+        return {};
+    if (rim ? !(frame || (left && right) || (glyphs >= 100 && print.width > .65 * w))
+            : ornaments < 2 || !illustration)
+        return {};
+    print |= details;
+    if (!rim &&
+        (print.br().y > .977 * h || cv::countNonZero(ink(print)) < .94 * cv::countNonZero(ink)))
+        return {};
+    PaperOutline paper;
+    paper.boundary = perimeter({0., double(top), double(w - 1), double(h - 1)}, 128);
+    paper.content_boundary = perimeter(
+        {double(print.x), double(print.y), double(print.br().x - 1), double(print.br().y - 1)},
+        128);
+    paper.confidence = .93;
+    paper.uncertainty_px = 0.;
+    paper.diagnostics = {{"source", "framed print on continuous paper"},
+                         {"scanned_artwork", true},
+                         {"scanner_rim", rim}};
+    return paper;
+}
+
+bool denseFramedPrint(const cv::Mat &gray) {
+    if (gray.type() != CV_8U || gray.cols < 800 || gray.rows < gray.cols)
+        return false;
+    const int step = std::max(1, gray.cols / 120);
+    int dark = 0, total = 0;
+    for (int y = step / 2; y < gray.rows; y += step) {
+        const auto *row = gray.ptr<uchar>(y);
+        for (int x = step / 2; x < gray.cols; x += step) {
+            dark += row[x] < 128;
+            ++total;
+        }
+    }
+    return dark > .22 * total && dark < .68 * total && framedPrint(gray).has_value();
+}
+
+std::optional<PaperOutline> printedPlate(const cv::Mat &gray) {
+    const int w = gray.cols, h = gray.rows;
+    if (gray.type() != CV_8U || w < 600 || h < w || h > 2 * w)
+        return {};
+    int total = 0, dark = 0, gray_levels = 0;
+    const int step = std::max(1, w / 120);
+    for (int y = step / 2; y < h; y += step) {
+        const auto *row = gray.ptr<uchar>(y);
+        for (int x = step / 2; x < w; x += step) {
+            ++total;
+            dark += row[x] < 128;
+            gray_levels += row[x] > 0 && row[x] < 255;
+        }
+    }
+    if (gray_levels > .18 * total || dark < .2 * total ||
+        (dark > .69 * total && dark < .79 * total))
+        return {};
+    const bool reverse = dark > .79 * total;
+    cv::Mat ink;
+    cv::threshold(gray, ink, 127., 255., reverse ? cv::THRESH_BINARY : cv::THRESH_BINARY_INV);
+    PaperOutline paper;
+    paper.boundary = perimeter({0., 0., double(w - 1), double(h - 1)}, 128);
+    paper.confidence = .94;
+    paper.uncertainty_px = 0.;
+    if (reverse && cv::countNonZero(ink) < .0004 * gray.total()) {
+        paper.diagnostics = {{"frame_filled", true}, {"light_print_scan", true}};
+        return paper;
+    }
+    const cv::Rect inner(w / 5, h / 5, 3 * w / 5, 3 * h / 5);
+    if (!reverse && cv::countNonZero(ink(inner)) < .12 * inner.area())
+        return {};
+    std::vector<std::vector<cv::Point>> contours;
+    cv::findContours(ink, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+    cv::Rect print;
+    bool panel = false, upper_panel = false;
+    int uprights = 0;
+    for (const auto &c : contours) {
+        const auto box = cv::boundingRect(c);
+        if (box.width < .006 * w || box.height < .006 * h)
+            continue;
+        const double area = cv::contourArea(c);
+        if (area < .00004 * gray.total())
+            continue;
+        if (reverse) {
+            if (box.height > .8 * h && box.width > .30 * w && box.x > .015 * w &&
+                box.br().x < .985 * w)
+                ++uprights;
+        } else if (box.width > .87 * w && box.height > .38 * h && area > .3 * gray.total() &&
+                   cv::countNonZero(ink(box)) < .93 * box.area()) {
+            panel = true;
+        }
+        if (box.width > .8 * w && box.y < .02 * h && box.height > .07 * h && box.height < .28 * h)
+            upper_panel = true;
+        print |= box;
+    }
+    if (reverse ? uprights < 2 || print.width < .75 * w
+                : !panel || print.height < (upper_panel ? .72 : .86) * h)
+        return {};
+    paper.content_boundary = perimeter(
+        {double(print.x), double(print.y), double(print.br().x - 1), double(print.br().y - 1)},
+        128);
+    paper.diagnostics = {{"source", "bilevel plate spanning the sheet"},
+                         {"scanned_artwork", true},
+                         {"negative", reverse}};
+    return paper;
+}
+
+std::optional<PaperOutline> scannedArtwork(const cv::Mat &gray) {
+    const int w = gray.cols, h = gray.rows;
+    if (gray.type() != CV_8U || w < 800 || h < w || h > 2 * w)
+        return {};
+    const int depth = h / 40;
+    int widest = 0, start = -1, end = 0;
+    for (int y = 0; y < depth; ++y) {
+        const auto *row = gray.ptr<uchar>(y);
+        const int count = int(std::count_if(row, row + w, [](uchar v) { return v < 100; }));
+        if (count < .83 * w)
+            continue;
+        if (start < 0)
+            start = y;
+        end = y + 1;
+        widest = std::max(widest, count);
+    }
+    const bool rim =
+        start >= 0 && widest >= .89 * w && end - start >= .0018 * w && end - start <= .018 * w;
+    if (!rim) {
+        int mixed = 0, black = 0, count = 0;
+        for (int y = 8; y < h; y += 23)
+            for (int x = 9; x < w; x += 29) {
+                const int v = gray.at<uchar>(y, x);
+                mixed += v > 0 && v < 255;
+                black += v == 0;
+                ++count;
+            }
+        if (mixed > 0 || black < .028 * count || black > .68 * count)
+            return {};
+    }
+    const auto clear = [&](int x) {
+        const auto strip = gray(cv::Rect(x, h / 25, w / 90, h * 9 / 10));
+        return cv::countNonZero(strip < 100) < .004 * strip.total();
+    };
+    if (!clear(0) || !clear(w - w / 90))
+        return {};
+    std::vector<double> samples;
+    for (int i = 1; i < 100; ++i)
+        samples.push_back(gray.at<uchar>(h / 22, w * i / 100));
+    const double tone = upperMedianOrZero(samples);
+    const bool white = !rim || tone > 240 || (tone < 30 && cv::mean(gray.col(0))[0] > 246);
+    if (!white &&
+        (tone < 118 || rankQuantileOrZero(samples, .8) - rankQuantileOrZero(samples, .2) > 31.))
+        return {};
+    cv::Mat ink;
+    cv::threshold(gray, ink, white ? 127. : tone - 45., 255., cv::THRESH_BINARY_INV);
+    std::vector<std::vector<cv::Point>> contours;
+    cv::findContours(ink, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+    cv::Rect art, print;
+    double enclosed = 0.;
+    for (const auto &c : contours) {
+        const auto r = cv::boundingRect(c);
+        const bool large = r.width > .68 * w && r.height > .62 * h;
+        if ((large || (!rim && r.width > .29 * w && r.height > .23 * h)) && r.x > .018 * w &&
+            r.br().x < .982 * w && std::abs(r.x + r.br().x - w) < .19 * w &&
+            r.area() > art.area()) {
+            art = r;
+            enclosed = cv::contourArea(c);
+        }
+        if (r.y >= depth && r.height > .003 * h && r.x > .009 * w && r.br().x < .991 * w &&
+            cv::contourArea(c) > .000025 * gray.total())
+            print |= r;
+    }
+    if (art.empty())
+        return {};
+    if (!rim) {
+        const int inside = cv::countNonZero(ink(art));
+        if (art.y < depth || art.br().y > h - depth || enclosed < .35 * art.area() ||
+            inside < .11 * art.area() || inside > .78 * art.area() ||
+            inside < .985 * cv::countNonZero(ink))
+            return {};
+    }
+    print |= art;
+    const bool joined = rim && art.y < end;
+    if (rim && !joined &&
+        (art.y < end + h / 100 ||
+         cv::countNonZero(ink.rowRange(end + h / 250, std::min(art.y, 2 * depth))) >
+             .02 * depth * w))
+        return {};
+    const int top = joined || !rim ? 0 : end + h / 200;
+    const auto inset = [&](bool right) {
+        if (white)
+            return 0;
+        std::vector<double> profile;
+        const int n = w / 25;
+        for (int i = 0; i < n; ++i) {
+            samples.clear();
+            const int x = right ? w - 1 - i : i;
+            for (int j = 1; j < 50; ++j)
+                samples.push_back(gray.at<uchar>(h * j / 50, x));
+            profile.push_back(upperMedianOrZero(samples));
+        }
+        const double base =
+            upperMedianOrZero(std::vector<double>(profile.begin() + n * 3 / 4, profile.end()));
+        for (int i = n * 3 / 4; i >= 0; --i)
+            if (profile[i] > base + 12.)
+                return i + std::max(2, w / 400);
+        return 0;
+    };
+    const int left = inset(false), right = w - 1 - inset(true);
+    if (left >= print.x || right < print.br().x || top > print.y)
+        return {};
+    PaperOutline paper;
+    paper.boundary = perimeter({double(left), double(top), double(right), double(h - 1)}, 128);
+    paper.content_boundary = perimeter(
+        {double(print.x), double(print.y), double(print.br().x - 1), double(print.br().y - 1)},
+        128);
+    paper.confidence = .94;
+    paper.uncertainty_px = 0.;
+    paper.diagnostics = {{"source", "continuous artwork inside scan margins"},
+                         {"scanned_artwork", true},
+                         {"joined_to_frame", joined},
+                         {"scanner_rim", rim}};
+    return paper;
+}
+
+void protectMarginType(const cv::Mat &image, PaperOutline &paper) {
+    if (image.type() != CV_8UC3 || paper.boundary.size() < 4)
+        return;
+    auto outline = roundedPolygon(paper.boundary);
+    const auto box = cv::boundingRect(outline) & cv::Rect({}, image.size());
+    const int side = std::min(box.width, box.height);
+    if (side < 600)
+        return;
+    const int inset = side / 10;
+    const cv::Rect inner = box + cv::Point(inset, inset) - cv::Size(2 * inset, 2 * inset);
+    cv::Mat hsv;
+    cv::cvtColor(image, hsv, cv::COLOR_BGR2HSV);
+    std::array<int, 180> counts{};
+    const int gap = std::max(4, side / 100);
+    for (int y = inner.y; y < inner.br().y; y += 2) {
+        const auto *row = hsv.ptr<cv::Vec3b>(y);
+        for (int x = inner.x; x < inner.br().x; x += 2) {
+            const auto p = row[x];
+            if (p[1] < 155 || p[2] < 70)
+                continue;
+            const auto paper_nearby = [&](const cv::Vec3b &q) {
+                return q[2] >= p[2] + 20 && q[1] + 50 < p[1];
+            };
+            if (paper_nearby(row[x - gap]) || paper_nearby(row[x + gap]) ||
+                paper_nearby(hsv.at<cv::Vec3b>(y - gap, x)) ||
+                paper_nearby(hsv.at<cv::Vec3b>(y + gap, x)))
+                ++counts[p[0]];
+        }
+    }
+    const int hue = std::max_element(counts.begin(), counts.end()) - counts.begin();
+    const auto related = [hue](int h) {
+        const int difference = std::abs(h - hue);
+        return std::min(difference, 180 - difference) <= 6;
+    };
+    int support = 0;
+    for (int h = 0; h < 180; ++h)
+        if (related(h))
+            support += counts[h];
+    if (support < .0015 * inner.area() || support > .045 * inner.area())
+        return;
+    const auto region =
+        (box + cv::Size(2 * gap, 2 * gap) - cv::Point(gap, gap)) & cv::Rect({}, image.size());
+    cv::Mat mask = cv::Mat::zeros(region.size(), CV_8U);
+    for (int y = 0; y < region.height; ++y) {
+        const auto *row = hsv.ptr<cv::Vec3b>(y + region.y) + region.x;
+        auto *ink = mask.ptr<uchar>(y);
+        for (int x = 0; x < region.width; ++x)
+            if (row[x][1] >= 136 && row[x][2] >= 60 && related(row[x][0]))
+                ink[x] = 255;
+    }
+    hsv.release();
+    cv::morphologyEx(mask, mask, cv::MORPH_OPEN, cv::Mat::ones(3, 3, CV_8U));
+    std::vector<std::vector<cv::Point>> marks;
+    cv::findContours(mask, marks, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE, region.tl());
+    std::vector<cv::Rect> letters;
+    for (const auto &mark : marks) {
+        const auto b = cv::boundingRect(mark);
+        if (b.height < .006 * side || b.height > .055 * side || b.width < .12 * b.height ||
+            b.width > 2.4 * b.height || cv::contourArea(mark) < .13 * b.area())
+            continue;
+        const double d = cv::pointPolygonTest(outline, .5 * (b.tl() + b.br()), true);
+        if (d > 0. && d < .055 * side)
+            letters.push_back(b);
+    }
+    if (letters.size() < 3 || letters.size() > 120)
+        return;
+    const int pad = std::max(2, side / 700);
+    const cv::Rect limits(0, 0, image.cols - 1, image.rows - 1);
+    for (const auto &b : letters) {
+        const auto aligned = [&](cv::Rect peer) {
+            return std::abs(peer.x - b.x) < 6 * b.height &&
+                   std::abs(peer.br().y - b.br().y) < .26 * b.height &&
+                   std::abs(peer.height - b.height) < .4 * b.height;
+        };
+        if (std::count_if(letters.begin(), letters.end(), aligned) < 3)
+            continue;
+        const auto mark = (b + cv::Size(2 * pad, 2 * pad) - cv::Point(pad, pad)) & limits;
+        paper.diagnostics["margin_type"].push_back({mark.x, mark.y, mark.width, mark.height});
+        outline.insert(outline.end(),
+                       {mark.tl(), {mark.x, mark.br().y}, mark.br(), {mark.br().x, mark.y}});
+    }
+    if (paper.diagnostics.contains("margin_type")) {
+        std::vector<cv::Point> hull;
+        cv::convexHull(outline, hull);
+        paper.boundary.assign(hull.begin(), hull.end());
+    }
+}
+
+std::optional<PaperOutline> darkSheet(const cv::Mat &gray, const PageModel &model,
+                                      const DocumentEvidence &evidence) {
+    if (evidence.text_baselines.size() < 3 || evidence.reference_boundary != "paper edges" ||
+        evidence.physical_page_edges.size() != 4 || gray.type() != CV_8U || gray.empty())
+        return {};
+    std::array<double, 4> edges;
+    std::array<double, 4> spans;
+    for (int i = 0; i < 4; ++i) {
+        const auto found = evidence.physical_page_edges.find(side_names[i]);
+        if (found == evidence.physical_page_edges.end() || found->second.size() < 20)
+            return {};
+        std::vector<double> along, across;
+        for (const auto &p : model.inverse(found->second)) {
+            if (!finite(p))
+                return {};
+            along.push_back(i % 2 ? p.x : p.y);
+            across.push_back(i % 2 ? p.y : p.x);
+        }
+        spans[i] = clampedRankQuantileOrNaN(along, .95) - clampedRankQuantileOrNaN(along, .05);
+        edges[i] = clampedRankQuantileOrNaN(across, i < 2 ? .95 : .05);
+    }
+    const double w = edges[2] - edges[0], h = edges[3] - edges[1];
+    if (!(w > 0. && h > 0.))
+        return {};
+    for (const auto &line : evidence.text_baselines)
+        for (const auto &p : model.inverse(line))
+            if (!(p.x > edges[0] && p.x < edges[2] && p.y > edges[1] && p.y < edges[3]))
+                return {};
+    int changes = 0, dark = 0;
+    const auto sample = [&](double x, double y) {
+        const auto q = model.forward(cv::Point2d(x, y));
+        if (!(q.x >= 0 && q.x < gray.cols && q.y >= 0 && q.y < gray.rows))
+            return -1;
+        return int(gray.at<uchar>(int(q.y), int(q.x)));
+    };
+    for (int i = 0; i < 4; ++i) {
+        if (spans[i] < .65 * (i % 2 ? w : h))
+            return {};
+        int transitions = 0;
+        for (int j = 1; j < 40; ++j) {
+            const auto probe = [&](double t) {
+                const double d = (i < 2 ? t : -t) * std::min(w, h);
+                return i % 2 ? sample(edges[0] + j * w / 40., edges[i] + d)
+                             : sample(edges[i] + d, edges[1] + j * h / 40.);
+            };
+            const int inside = probe(.025), outside = probe(-.035);
+            if (inside < 0)
+                return {};
+            transitions += outside > inside + 35;
+            dark += inside < 112;
+        }
+        changes += transitions >= 24;
+    }
+    if (changes < 3 || dark < 115)
+        return {};
+    PaperOutline result;
+    result.boundary = model.forward(perimeter(edges, 64));
+    for (const auto &p : result.boundary)
+        if (!(p.x >= 0 && p.x < gray.cols && p.y >= 0 && p.y < gray.rows))
+            return {};
+    result.confidence = .9;
+    result.uncertainty_px = .004 * std::min(gray.cols, gray.rows);
+    result.diagnostics = {{"source", "light print on a measured dark sheet"},
+                          {"dark_sheet", true},
+                          {"contrasting_edges", changes}};
+    return result;
+}
+
+std::optional<PaperOutline> labeledCover(const cv::Mat &image, const cv::Mat &gray,
+                                         const PageModel &model) {
+    const int side = std::min(image.cols, image.rows);
+    if (image.type() != CV_8UC3 || gray.type() != CV_8U || side < 900 ||
+        image.size() != gray.size())
+        return {};
+    std::vector<int> samples;
+    for (int y = side / 100; y < gray.rows; y += side / 50)
+        for (int x = side / 100; x < gray.cols; x += side / 50)
+            samples.push_back(gray.at<uchar>(y, x));
+    const double base = clampedRankQuantileOrNaN(samples, .5);
+    if (base > 112. || std::count_if(samples.begin(), samples.end(), [&](int p) {
+                           return p > std::max(115., base + 85.);
+                       }) < .045 * samples.size())
+        return {};
+    const auto close = [&](cv::Mat &m, double scale) {
+        const int n = cvRound(side * scale) | 1;
+        cv::morphologyEx(m, m, cv::MORPH_CLOSE, cv::getStructuringElement(cv::MORPH_RECT, {n, n}));
+    };
+    cv::Mat mask;
+    cv::Rect label;
+    std::vector<cv::Point> hull;
+    for (double contrast : {100., 32.}) {
+        cv::inRange(image,
+                    cv::Scalar(std::max(52., base + contrast), std::max(95., base + contrast * .8),
+                               std::max(115., base + contrast)),
+                    cv::Scalar::all(255), mask);
+        close(mask, .007);
+        std::vector<std::vector<cv::Point>> contours;
+        cv::findContours(mask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+        for (const auto &c : contours) {
+            const auto box = cv::boundingRect(c);
+            if (box.area() <= .05 * image.total() || box.area() >= .28 * image.total() ||
+                cv::contourArea(c) <= .72 * box.area() || box.height <= .17 * side ||
+                box.width <= .22 * side || box.x == 0 || box.y == 0 || box.br().x == image.cols ||
+                box.br().y == image.rows || box.area() <= label.area())
+                continue;
+            const int pad = std::min(box.width, box.height) / 10;
+            const cv::Rect inside(box.x + pad, box.y + pad, box.width - 2 * pad,
+                                  box.height - 2 * pad);
+            const int ink = cv::countNonZero(gray(inside) < base + 55.);
+            if (ink >= .004 * inside.area() && ink <= .35 * inside.area()) {
+                label = box;
+                cv::convexHull(c, hull);
+            }
+        }
+        if (!label.empty())
+            break;
+    }
+    if (label.empty())
+        return {};
+    const double bright = std::max(125., base + 110.);
+    for (int y = 0; y < image.rows; ++y) {
+        const auto *src = image.ptr<cv::Vec3b>(y);
+        auto *out = mask.ptr<uchar>(y);
+        for (int x = 0; x < image.cols; ++x) {
+            const auto p = src[x];
+            out[x] = (p[2] > bright && p[1] > 80 && p[2] - p[0] > 70) ||
+                             (p[0] > bright && p[1] > bright && p[2] > bright)
+                         ? 255
+                         : 0;
+        }
+    }
+    close(mask, .002);
+    const auto rows = coverRows(mask, gray, model, label);
+    if (rows.size() < 2 || rows.size() > 8)
+        return {};
+    const auto a = model.inverse(cv::Point2d(image.cols * .25, image.rows * .5));
+    const auto b = model.inverse(cv::Point2d(image.cols * .75, image.rows * .5));
+    const double unit = (b.x - a.x) * 2. * side / image.cols;
+    if (!(unit > 0.) || !std::isfinite(unit))
+        return {};
+    cv::Rect2d text = rows.front().box;
+    int letters = 0;
+    for (const auto &row : rows) {
+        text |= row.box;
+        letters += row.letters;
+    }
+    if (letters < 10 || text.height < .18 * unit || text.width < .25 * unit)
+        return {};
+    auto low = text.tl(), high = text.br();
+    for (const auto &v : hull) {
+        const auto p = model.inverse(cv::Point2d(v));
+        if (!finite(p))
+            return {};
+        low.x = std::min(low.x, p.x);
+        low.y = std::min(low.y, p.y);
+        high.x = std::max(high.x, p.x);
+        high.y = std::max(high.y, p.y);
+    }
+    const cv::Rect2d marks(low, high);
+    if (marks.height < .5 * unit || marks.height > 1.85 * unit || marks.width < .34 * unit ||
+        marks.width > unit)
+        return {};
+    std::array<double, 4> edges;
+    for (int i = 0; i < 4; ++i)
+        edges[i] = coverEdge(image, model, marks, i, unit);
+    PaperOutline result;
+    result.boundary = model.forward(perimeter(edges, 64));
+    for (const auto &p : result.boundary)
+        if (!(p.x >= 0 && p.x < image.cols && p.y >= 0 && p.y < image.rows))
+            return {};
+    result.content_boundary =
+        model.forward(perimeter({marks.x - .005 * unit, marks.y - .005 * unit,
+                                 marks.br().x + .005 * unit, marks.br().y + .005 * unit},
+                                32));
+    result.diagnostics = {{"method", "light lettering and a printed label"},
+                          {"labeled_cover", true},
+                          {"letter_count", letters},
+                          {"letter_rows", rows.size()}};
+    result.confidence = .9;
+    return result;
+}
+} // namespace detail
 } // namespace dewarper

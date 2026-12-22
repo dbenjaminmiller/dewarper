@@ -54,6 +54,18 @@ void plainDialogButtons(wxWindow *dialog) {
 #endif
 }
 
+void arrangeDialogButtons(wxDialog *dialog, wxStdDialogButtonSizer *buttons) {
+    plainDialogButtons(dialog);
+    buttons->Realize();
+#ifdef __WXOSX__
+    // wxWidgets indents the row at both ends; AppKit's buttons meet the dialog's margins.
+    buttons->Remove(static_cast<int>(buttons->GetItemCount()) - 1);
+    buttons->Remove(0);
+    if (auto *alternative = buttons->GetNegativeButton())
+        buttons->GetItem(alternative)->SetFlag(wxALIGN_CENTRE);
+#endif
+}
+
 wxBitmapBundle rotateIcon(wxWindow *window, bool clockwise) {
 #ifdef __WXOSX__
     (void)window;

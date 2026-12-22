@@ -62,9 +62,8 @@ std::pair<double, double> span(const Glyph &glyph, cv::Point2d direction) {
     return {low, high};
 }
 
-std::pair<int, int> textLines(const cv::Mat &own, double smallest, double least) {
-    cv::Mat labels, stats, centroids;
-    const int count = cv::connectedComponentsWithStats(own, labels, stats, centroids, 8);
+std::pair<int, int> textLines(const cv::Mat &labels, const cv::Mat &stats, const cv::Mat &centroids,
+                              int count, double smallest, double least) {
     std::vector<Glyph> glyphs;
     for (int label = 1; label < count; ++label) {
         const cv::Rect box = componentBox(stats, label);
@@ -192,8 +191,9 @@ Region measureRegion(const cv::Mat &own, const cv::Rect &box, const StampEvidenc
         if (!biggest ||
             stats.at<int>(label, cv::CC_STAT_AREA) > stats.at<int>(biggest, cv::CC_STAT_AREA))
             biggest = label;
-    std::tie(region.longest, region.lined) = textLines(
-        region.own, std::max(4., long_side / 700), std::max(long_side / 500, 2.5 * evidence.pen));
+    std::tie(region.longest, region.lined) =
+        textLines(labels, stats, centroids, count, std::max(4., long_side / 700),
+                  std::max(long_side / 500, 2.5 * evidence.pen));
     if (biggest) {
         const int pixels = stats.at<int>(biggest, cv::CC_STAT_AREA);
         region.largest = double(pixels) / region.ink;
@@ -245,33 +245,77 @@ std::vector<FoundStamp> findStamps(const StampEvidence &evidence) {
     });
     {
         cv::Mat labels, stats, centroids;
-        const int count = cv::connectedComponentsWithStats(tinted, labels, stats, centroids, 8);
+        const int count = detail::connectedComponentsWithStats(tinted, labels, stats, centroids, 8);
         const double least = std::max(12. * resolution * resolution, pen * pen / 2);
-        for (int y = 0; y < size.height; ++y)
-            for (int x = 0; x < size.width; ++x)
-                if (const int label = labels.at<int>(y, x);
-                    label && label < count && stats.at<int>(label, cv::CC_STAT_AREA) < least)
-                    tinted.at<std::uint8_t>(y, x) = 0;
+        parallelChunks(size.height, 64, [&](int begin, int end) {
+            for (int y = begin; y < end; ++y) {
+                const auto *lp = labels.ptr<int>(y);
+                auto *tp = tinted.ptr<std::uint8_t>(y);
+                for (int x = 0; x < size.width; ++x)
+                    if (const int label = lp[x];
+                        label && label < count && stats.at<int>(label, cv::CC_STAT_AREA) < least)
+                        tp[x] = 0;
+            }
+        });
     }
-    std::vector<FoundStamp> found;
+    std::array<std::uint8_t, 6> active_sectors{};
+    cv::Mat sector_bits = cv::Mat::zeros(size, CV_8U);
+    constexpr int kChunk = 64;
+    const int chunks = (size.height + kChunk - 1) / kChunk;
+    std::vector<std::uint8_t> chunk_active(chunks, 0);
+    std::array<double, 6> centres{};
+    for (int sector = 0; sector < 6; ++sector)
+        centres[sector] = sector * CV_PI / 3 - CV_PI;
+    parallelTasks(chunks, [&](int idx) {
+        const int begin = idx * kChunk, end = std::min(size.height, begin + kChunk);
+        std::uint8_t mask_seen = 0;
+        for (int y = begin; y < end; ++y) {
+            const auto *t = tinted.ptr<std::uint8_t>(y);
+            const auto *a = angle.ptr<float>(y);
+            auto *sb = sector_bits.ptr<std::uint8_t>(y);
+            for (int x = 0; x < size.width; ++x) {
+                if (!t[x])
+                    continue;
+                std::uint8_t bits = 0;
+                const double ang = a[x];
+                for (int sector = 0; sector < 6; ++sector)
+                    if (std::abs(std::remainder(ang - centres[sector], 2 * CV_PI)) <= .9)
+                        bits |= static_cast<std::uint8_t>(1u << sector);
+                sb[x] = bits;
+                mask_seen |= bits;
+            }
+        }
+        chunk_active[idx] = mask_seen;
+    });
+    std::uint8_t any_sector = 0;
+    for (std::uint8_t m : chunk_active)
+        any_sector |= m;
+    if (!any_sector)
+        return {};
+    std::vector<int> non_empty;
+    for (int sector = 0; sector < 6; ++sector)
+        if (any_sector & (1u << sector)) {
+            active_sectors[sector] = 1;
+            non_empty.push_back(sector);
+        }
     const int reach = static_cast<int>(std::lround(std::fmax(8., std::fmin(9 * pen, long_side))));
     const cv::Mat join =
         cv::getStructuringElement(cv::MORPH_ELLIPSE, {2 * reach + 1, 2 * reach + 1});
-    for (int sector = 0; sector < 6; ++sector) {
-        const double centre = sector * CV_PI / 3 - CV_PI;
-        cv::Mat own(size, CV_8U);
-        for (int y = 0; y < size.height; ++y) {
-            const auto *t = tinted.ptr<std::uint8_t>(y);
-            const auto *a = angle.ptr<float>(y);
-            auto *o = own.ptr<std::uint8_t>(y);
-            for (int x = 0; x < size.width; ++x)
-                o[x] = t[x] && std::abs(std::remainder(a[x] - centre, 2 * CV_PI)) <= .9 ? 255 : 0;
-        }
-        if (!cv::countNonZero(own))
-            continue;
-        cv::Mat closed, labels, stats, centroids;
+    std::vector<FoundStamp> found;
+    cv::Mat own(size, CV_8U), closed, labels, stats, centroids;
+    for (const int sector : non_empty) {
+        const std::uint8_t bit = static_cast<std::uint8_t>(1u << sector);
+        parallelChunks(size.height, 64, [&](int begin, int end) {
+            for (int y = begin; y < end; ++y) {
+                const auto *sb = sector_bits.ptr<std::uint8_t>(y);
+                auto *o = own.ptr<std::uint8_t>(y);
+                for (int x = 0; x < size.width; ++x)
+                    o[x] = (sb[x] & bit) ? 255 : 0;
+            }
+        });
         detail::morphologyEx(own, closed, cv::MORPH_CLOSE, join);
-        const int count = cv::connectedComponentsWithStats(closed, labels, stats, centroids, 8);
+        const int count = detail::connectedComponentsWithStats(closed, labels, stats, centroids, 8);
+        auto &local = found;
         for (int label = 1; label < count; ++label) {
             const cv::Rect box = componentBox(stats, label);
             if (std::max(box.width, box.height) < 12 * pen ||
@@ -346,7 +390,7 @@ std::vector<FoundStamp> findStamps(const StampEvidence &evidence) {
             for (auto &point : points)
                 point += box.tl();
             cv::convexHull(points, entry.outline);
-            found.push_back(std::move(entry));
+            local.push_back(std::move(entry));
         }
     }
     std::sort(found.begin(), found.end(), [](const auto &a, const auto &b) {
